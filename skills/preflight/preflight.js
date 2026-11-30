@@ -298,7 +298,7 @@ const RULES = {
     'pr-quality': laneMeta['pr-quality']?.checkerRules?.length ? {
         ...Object.fromEntries(laneMeta['pr-quality'].checkerRules.map(r => [r, '검사기가 낸 rule 그대로'])),
         'missing-pr-body-sections': '본문 초안이 주어졌는데 요약 성격·검증 성격 섹션 중 하나가 없다',
-        'gate-exposure': '본문·제목이 이 머신 전용 게이트(lane 이름·게이트 통과·영수증 등)를 드러낸다',
+        'gate-exposure': '본문·제목이 lane 이름 밖의 표현(게이트 통과·영수증 등)으로 이 머신 전용 게이트를 드러낸다. lane 이름은 검사기의 body/gate-terms 다',
         'other': '위 어디에도 맞지 않는다',
     } : null,
     // vault 규칙의 구체 값(enum·형식·한도)은 vault 마다 다르다 — 어휘는 위반의 **종류**만 가른다.

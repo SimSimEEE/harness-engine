@@ -28,8 +28,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 # shellcheck source=lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-PF_BRANCH="$(pf_branch "${REPO:-.}")" RULES_ONLY=$RULES_ONLY JSON=$JSON REPO="$REPO" BASE="$BASE" TITLE="$TITLE" BODYF="$BODYF" python3 <<'ZZEND'
+PF_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$PF_SELF_DIR/lib.sh"
+PF_SELF_DIR="$PF_SELF_DIR" PF_BRANCH="$(pf_branch "${REPO:-.}")" RULES_ONLY=$RULES_ONLY JSON=$JSON REPO="$REPO" BASE="$BASE" TITLE="$TITLE" BODYF="$BODYF" python3 <<'ZZEND'
 import os, re, subprocess, sys, json
 
 REPO=os.environ['REPO']; BASE=os.environ['BASE']
@@ -53,7 +54,7 @@ def _json_out(obj,**kw):
 # 이 목록 밖의 rule 은 add() 가 거부한다 — 워크플로가 이 목록을 지적 id 어휘로 쓰므로, 목록에 없는
 # rule 을 내면 그 지적은 스키마에 맞는 rule 을 못 받는다.
 RULES=('branch/name','base/branch','base/unresolved','commits/empty','commit/format','commit/language',
-       'title/format','title/case','title/language','body/not-provided','body/unreadable')
+       'title/format','title/case','title/language','body/not-provided','body/unreadable','body/gate-terms')
 if os.environ.get('RULES_ONLY')=='1':
     print(_json_out(list(RULES))); sys.exit(0)
 
@@ -157,13 +158,72 @@ else:
             ("읽을 수 없다" if body_provided is None else "비어 있다") +
             " — 본문 검사를 의도했는데 할 수 없다")
         body_provided = False
+# ── 본문·제목의 lane 이름 — 리뷰어는 이 도구를 모른다 (agents/pr-quality.md § 개인 게이트 노출 금지).
+# 결정론으로 잡는 것은 **lane 이름뿐**이다. 실측(2026-11-30, 한 작성자의 PR 본문): 서비스 레포 897건 중 lane 이름 2건,
+# vault 434건 중 9건 — 모두 위반이었다. 반면 `영수증`(결제·투표)·`preflight`(CORS)·`lane`(CLI 플래그)·
+# `게이트 통과`(업무 관문)는 서비스 레포에서 걸린 것이 전부 정상 용어였다 — 이것들은 에이전트가 문맥으로
+# 판정한다(어휘 gate-exposure).
+# lane 목록은 워크플로의 MAPPING 키에서 뜬다 — 손으로 적으면 lane 이 늘 때 갈린다.
+def _lane_names():
+    try:
+        src=open(os.path.join(os.environ.get('PF_SELF_DIR',''),'preflight.js'),encoding='utf-8').read()
+    except OSError:
+        return []
+    m=re.search(r'^const MAPPING = \{\n(.*?)^\};', src, re.M|re.S)
+    return re.findall(r"^\s*'([a-z0-9][a-z0-9-]*)'\s*:", m.group(1), re.M) if m else []
+lanes=_lane_names()
+gate_fix=("도구 이름을 빼고 검증은 누구나 재현할 수 있는 형태(명령과 결과 — `jest 12/12`, `<요청> → <응답>`)로 적는다. "
+          "게이트가 결함을 찾았으면 결함과 수정만 적는다")
+if not lanes:
+    # 목록을 못 뜨면 검사를 건너뛴 것을 통과로 보이게 하지 않는다 — 설치가 깨진 것이라 막는다.
+    add('body/gate-terms', f"lane 목록을 `{os.path.join(os.environ.get('PF_SELF_DIR',''),'preflight.js')}` 의 "
+        "`const MAPPING = {` 에서 읽지 못했다 — 본문·제목의 lane 이름을 검사하지 못했다",
+        fix="preflight.js 가 검사기와 같은 디렉터리에 있고 MAPPING 선언 형태가 그대로인지 확인한다")
+else:
+    texts=[]
+    if TITLE: texts.append(('제목',TITLE))
+    if body_provided:
+        texts.append(('본문',open(BODYF,encoding='utf-8',errors='replace').read()))
+    hits={}   # lane → [위치]
+    for where,text in texts:
+        for i,line in enumerate(text.splitlines(),1):
+            for ln in lanes:
+                mm=re.search(rf'(?<![A-Za-z0-9_-]){re.escape(ln)}(?![A-Za-z0-9_-])', line, re.I)
+                if mm:
+                    a=max(0,mm.start()-20)
+                    loc=where if where=='제목' else f'{where} {i}행'
+                    hits.setdefault(ln,[]).append(f"{loc}: …{line[a:mm.end()+20].strip()}…")
+    # lane 을 하나라도 정의하는 레포(`agents/<lane>.md` 가 하나 이상 있다)는 게이트 레포다 — 거기서는 lane 이름이
+    # 변경 대상이라 막지 않는다. lane 별로 보지 않는 이유: 엔진 위 오버레이는 일부 lane 만 덮고 나머지를 물려받아
+    # 자기 agents/ 에 없는 lane 이름도 정당하게 쓴다. 실측: lane 을 정의한 레포 171건 중 31건 본문에 lane 이름이
+    # 있었고 전부 게이트 자신을 고치는 PR 이었다.
+    gate_repo=any(os.path.isfile(os.path.join(REPO,'agents',f'{ln}.md')) for ln in lanes)
+    # vault 에서 `vault-sync` 는 vault 동기화 도구의 이름이기도 하다(`chore(vault-sync): …` 제목, `managed: vault-sync`).
+    # 실측: vault PR 636건(전 작성자·전 상태) 중 26건이 `vault-sync` 를 썼고 24건은 다른 작성자의 도구 이름 용례였다.
+    # 한 작성자의 vault 434건 중 lane 이름 위반 9건에는 `vault-sync` 만 든 것이 없다 — 여기서 내려도 잡던 것을 잃지 않는다.
+    # 다른 lane 이름은 vault 에서도 막는다.
+    def _advisory(ln):
+        if gate_repo: return "이 레포는 lane 을 정의하는 게이트 레포라(agents/) 변경 대상 지칭이면 정상이다"
+        if is_wiki and ln=='vault-sync': return "vault 에서 `vault-sync` 는 동기화 도구의 이름이기도 하다 — 그 도구를 가리키면 정상이다"
+        return ''
+    for blk in (True,False):
+        names=[n for n in hits if bool(_advisory(n))!=blk]
+        if not names: continue
+        allocs=[l for n in names for l in hits[n]]
+        locs='; '.join(allocs[:5]) + (f" 외 {len(allocs)-5}곳" if len(allocs)>5 else '')
+        why='' if blk else ' · ' + _advisory(names[0])
+        add('body/gate-terms',
+            f"PR {'·'.join(sorted({l.split(':')[0].split(' ')[0] for l in allocs}))}에 "
+            f"이 머신 전용 게이트의 lane 이름이 있다 ({', '.join(f'`{n}`' for n in names)}) — {locs}{why}",
+            blocking=blk, fix=gate_fix if blk else "그 뜻이 아니면 " + gate_fix)
+
 body_note = ("본문 섹션 판단은 이 검사기 범위 밖이다 (의미 판단 — 에이전트 몫)" if body_provided
              else "본문 초안이 없어 본문 섹션은 아무도 검사하지 않는다")
 
 blocking=[f for f in findings if f['blocking']]
 out={'repo':REPO,'kind':kind,'branch':branch,'base':BASE,'expectedBase':expected_base,
      'errorCount':len(blocking),'warnCount':len(findings)-len(blocking),
-     'bodyProvided':body_provided,'findings':findings,'notChecked':body_note}
+     'bodyProvided':body_provided,'laneNames':lanes,'findings':findings,'notChecked':body_note}
 if os.environ.get('JSON')=='1':
     print(_json_out(out,indent=2))
 else:

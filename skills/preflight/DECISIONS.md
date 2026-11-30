@@ -772,3 +772,27 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **회귀**: `meta-test/engine.sh` WR-l(지어낸 -1·1 보고, 표식 없는 `recorded:`, 다른 표식 → NOT_RUN · 표식+`recorded:`+0 → RECORDED · 표식+거부+1 → REFUSED · null → ERROR)과
   WR-f(명령을 돌리지 않는 스텁 → `recorded.status` NOT_RUN · next 가 메인 기록 안내).
 - **어디**: `receipt.sh`, `preflight.js`(`autoRecordStatus`·기록 프롬프트·주석), `SKILL.md` § 4. `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관).
+
+### PR 본문·제목의 lane 이름은 검사기가 막는다 — `body/gate-terms`
+
+- **왜**: 개인 게이트 노출 금지(`agents/pr-quality.md`)가 lane 의 판단(어휘 `gate-exposure`)에만 있어 같은 부류의 본문이 실행마다 통과·차단으로 갈렸다.
+- **실측(2026-11-30, 한 작성자의 PR 본문)**: lane 을 정의하는 레포 2곳 171건 중 31건에 lane 이름 — 전부 게이트 자신을 고치는 PR.
+  서비스 레포 897건 중 lane 이름 2건 — 둘 다 위반. vault 434건 중 9건 — 모두 위반이고 모두 초기(9월) PR. 서비스 레포에서 `영수증`·`preflight`·`lane`·`게이트 통과` 가
+  걸린 것은 전부 정상 용어(결제·투표 영수증, CORS preflight, CLI 의 `--lane`, 업무 관문)였다.
+  vault PR 636건(전 작성자·전 상태) 중 26건이 `vault-sync` 를 썼고 그중 24건은 다른 작성자가 vault 동기화 도구 이름(`chore(vault-sync): …`·`managed: vault-sync`)으로 쓴 것이다.
+  위 vault 위반 9건 중 `vault-sync` 만 든 것은 없다.
+- **무엇**:
+  - `pr-format-check.sh` 에 rule `body/gate-terms`. 넘긴 본문과 제목에서 lane 이름을 `(?<![A-Za-z0-9_-])이름(?![A-Za-z0-9_-])` 로 찾고, 이름·위치(제목 / 본문 N행)·주변 글을 보인다.
+  - lane 목록은 `preflight.js` 의 `const MAPPING = {` 키에서 뜬다(출력 `laneNames`). 못 뜨면 검사를 건너뛴 것을 통과로 보이지 않게 blocking 지적 하나를 낸다.
+  - 대상 레포가 lane 을 하나라도 정의하면(`agents/<lane>.md` 가 하나 이상) 게이트 레포로 보고 모든 lane 이름을 blocking=false 로 낸다 — lane 이름이 변경 대상이다.
+    lane 별로 보지 않는다: 엔진 위 오버레이는 일부 lane 만 덮고(10개 중 8개 정의한 예가 있다) 나머지를 물려받아 자기 agents/ 에 없는 lane 이름도 정당하게 쓴다.
+    구조로 판정한다(`is_wiki` 와 같은 방식).
+  - vault 모양 레포(`VAULT_RULES.md`)에서는 `vault-sync` 만 blocking=false 다 — 동기화 도구의 이름이기도 하다. 다른 lane 이름은 vault 에서도 막는다.
+    위 실측상 이 예외로 놓치는 위반은 없다.
+  - 에이전트 정의와 어휘 `gate-exposure` 설명은 lane 이름 밖의 표현만 맡는다고 고쳤다.
+- **검증**: 머지 PR 본문 1304건(게이트 레포 171 · 그 밖 1133, vault 는 머지 300건 상한)을 검사기로 다시 돌리면(게이트 레포는 lane 파일 8개만 둔 디렉터리,
+  vault 는 `VAULT_RULES.md` 를 둔 디렉터리로 흉내) 그 밖의 레포 blocking 2 · 게이트 레포 advisory 31 · 나머지 지적 없음.
+- **하지 않은 것**: `게이트 통과`·`게이트 라운드`·`blocking N건`·`waived`·`영수증` 은 결정론으로 막지 않는다(위 실측상 오탐). `QA lane waived` 처럼 lane 이름 없이
+  게이트를 드러내는 문장은 검사기가 잡지 않고 에이전트 판단에 남는다. vault 문서의 같은 규칙(`agents/vault-linter.md`·`vault-sync.md`)은 이 검사기가 보지 않는다.
+- **회귀**: `meta-test/engine.sh` 「PR 본문·제목의 lane 이름 (body/gate-terms)」 — 차단·lane 정의 레포 advisory·일부 lane 만 정의한 레포의 다른 lane 이름 advisory·vault 의 `vault-sync` advisory·vault 의 다른 lane 이름 차단·보통 용어 무지적·제목·MAPPING 키 대조(10개)·`--rules`·MAPPING 못 읽음.
+- **어디**: `pr-format-check.sh`, `preflight.js`(어휘 설명), `agents/pr-quality.md`. `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관).

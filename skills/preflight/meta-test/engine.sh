@@ -1043,6 +1043,78 @@ grep -q "포맷 검사는" "$HOME/.claude/skills/preflight/preflight.js" \
 grep -qF "손으로 다시 세지 마라" "$HOME/.claude/agents/pr-quality.md" \
   && ok "pr-quality 가 재판정하지 않는다" || ng "중복 판정이 남아 있다" "pr-quality.md"
 
+echo "== PR 본문·제목의 lane 이름 (body/gate-terms) =="
+# lane 이름만 결정론으로 막는다. 실측(2026-11-30): 서비스 레포 PR 897건 중 lane 이름 2건·vault 434건 중 9건은
+# 모두 위반, `영수증`·CORS `preflight`·`--lane`·업무 `게이트 통과` 는 걸린 것이 전부 정상 용어였다. lane 을 하나라도
+# 정의한 레포(게이트 레포 — 오버레이는 일부만 정의한다)에서는 lane 이름이 변경 대상이라(171건 중 31건) 막지 않는다.
+_gtrepo(){ # <dir> — develop 기준·규약 브랜치·규약 커밋만 있는 깨끗한 레포
+  git init -q -b develop "$1"; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+  echo base > "$1/a.txt"; git -C "$1" add -A; git -C "$1" "$G" -qm "chore: base"
+  git -C "$1" update-ref refs/remotes/origin/develop "$(git -C "$1" rev-parse HEAD)"
+  git -C "$1" checkout -q -b feat/gate-terms; echo x >> "$1/a.txt"; git -C "$1" add -A; git -C "$1" "$G" -qm "feat: add x"
+}
+_gt(){ # <json> <기대: block|warn|none> — body/gate-terms 지적의 모양
+  python3 -c 'import json,sys
+d=json.loads(sys.argv[1]); f=[x for x in d["findings"] if x["rule"]=="body/gate-terms"]
+w=sys.argv[2]
+ok={"none":not f,"block":len(f)==1 and f[0]["blocking"] is True,"warn":len(f)==1 and f[0]["blocking"] is False}[w]
+sys.exit(0 if ok else 1)' "$1" "$2"
+}
+GT="$T/gt-plain"; _gtrepo "$GT"
+GTA="$T/gt-agents"; _gtrepo "$GTA"; mkdir -p "$GTA/agents"; echo x > "$GTA/agents/secret-scanner.md"
+printf '## 요약\n환불 금액 검증\n\n## 검증\n- secret-scanner PASS\n' > "$T/gt-lane.md"
+O=$("$PC" --json "$GT" --body-file "$T/gt-lane.md" 2>/dev/null); _rc=$?
+_gt "$O" block && [ "$_rc" -eq 1 ] && case "$O" in *"본문 5행"*secret-scanner*) true;; *) false;; esac \
+  && ok "lane 을 정의하지 않은 레포의 본문 lane 이름은 막는다 (이름·행 번호를 보인다)" || ng "본문 lane 이름을 막지 않는다 [rc=$_rc]" "body/gate-terms blocking · 본문 5행"
+O=$("$PC" --json "$GTA" --body-file "$T/gt-lane.md" 2>/dev/null); _rc=$?
+_gt "$O" warn && [ "$_rc" -eq 0 ] \
+  && ok "그 lane 을 정의하는 레포(agents/<lane>.md)에서는 advisory 다" || ng "lane 정의 레포에서도 막는다 [rc=$_rc]" "body/gate-terms warn · exit 0"
+# 오버레이처럼 일부 lane 만 정의한 레포도 게이트 레포다 — 자기 agents/ 에 없는 lane 이름도 advisory 다.
+printf '## 요약\n검토 기준 수정\n\n## 검증\n- qa-reviewer 정의의 심사 축 문구\n' > "$T/gt-other.md"
+O=$("$PC" --json "$GTA" --body-file "$T/gt-other.md" 2>/dev/null); _rc=$?
+_gt "$O" warn && [ "$_rc" -eq 0 ] \
+  && ok "lane 을 하나라도 정의한 레포에서는 정의하지 않은 lane 이름도 advisory 다 (오버레이)" || ng "일부 lane 만 정의한 게이트 레포에서 막는다 [rc=$_rc]" "body/gate-terms warn · exit 0"
+printf '## 요약\n`--lane none` 플래그, CORS preflight 응답, 결제 영수증 재발행, 게이트 통과 시각\n\n## 검증\n- test-runner-ish · xsecret-scanner · secret_scanner_v2 · pr-quality-bot\n' > "$T/gt-clean.md"
+O=$("$PC" --json "$GT" --body-file "$T/gt-clean.md" 2>/dev/null); _rc=$?
+_gt "$O" none && [ "$_rc" -eq 0 ] \
+  && ok "보통 용어(--lane·CORS preflight·영수증·게이트 통과)와 lane 이름을 품은 다른 토큰은 잡지 않는다" || ng "lane 이름 아닌 것을 잡았다 [rc=$_rc]" "지적 없음 · exit 0"
+O=$("$PC" --json "$GT" --title "fix: qa-reviewer 문구 수정" 2>/dev/null)
+_gt "$O" block && case "$O" in *"제목:"*qa-reviewer*) true;; *) false;; esac \
+  && ok "PR 제목의 lane 이름도 막는다" || ng "제목의 lane 이름을 놓친다" "body/gate-terms 제목"
+# vault 에서 `vault-sync` 는 동기화 도구 이름이기도 하다 — 그 이름만 advisory, 다른 lane 이름은 vault 에서도 막는다.
+GTV="$T/gt-vault"; git init -q -b master "$GTV"; git -C "$GTV" config user.email t@t; git -C "$GTV" config user.name t
+echo rules > "$GTV/VAULT_RULES.md"; git -C "$GTV" add -A; git -C "$GTV" "$G" -qm "chore: base"
+git -C "$GTV" update-ref refs/remotes/origin/master "$(git -C "$GTV" rev-parse HEAD)"
+git -C "$GTV" checkout -q -b chore/2026-11-30-sync; echo x > "$GTV/n.md"; git -C "$GTV" add -A; git -C "$GTV" "$G" -qm "chore: sync notes"
+O=$("$PC" --json "$GTV" --title "chore(vault-sync): 상류 배포" 2>/dev/null); _rc=$?
+_gt "$O" warn && [ "$_rc" -eq 0 ] \
+  && ok "vault 의 vault-sync(동기화 도구 이름)는 advisory 다" || ng "vault 의 동기화 도구 이름을 막는다 [rc=$_rc]" "body/gate-terms warn · exit 0"
+O=$("$PC" --json "$GTV" --body-file "$T/gt-lane.md" 2>/dev/null); _rc=$?
+_gt "$O" block && [ "$_rc" -eq 1 ] \
+  && ok "vault 에서도 다른 lane 이름(secret-scanner)은 막는다" || ng "vault 의 lane 이름을 막지 않는다 [rc=$_rc]" "body/gate-terms blocking · exit 1"
+# lane 목록은 워크플로 MAPPING 의 키 그대로다 — 정규식이 아니라 객체를 평가해 대조한다.
+python3 - "$O" "$HOME/.claude/skills/preflight/preflight.js" <<'ZGT' 2>"$T/py.err" \
+  && ok "lane 목록은 MAPPING 키에서 뜬다 (10개 · secret-scanner·qa-reviewer 포함)" || ng "검사기 lane 목록이 MAPPING 과 다르다$(_diag "$T/py.err")" "MAPPING 키와 같은 10개"
+import json, re, subprocess, sys
+got = json.loads(sys.argv[1])['laneNames']
+src = open(sys.argv[2], encoding='utf-8').read()
+blk = src[src.index('const MAPPING = {') + len('const MAPPING = '):]
+blk = blk[:blk.index('\n};') + 2]
+keys = json.loads(subprocess.run(['node', '-e', 'process.stdout.write(JSON.stringify(Object.keys(eval("(" + require("fs").readFileSync(0, "utf8") + ")"))))'],
+                                 input=blk, capture_output=True, text=True, check=True).stdout)
+assert got == keys, (got, keys)
+assert {'secret-scanner', 'qa-reviewer'} <= set(got) and len(got) == 10, got
+ZGT
+"$PC" --rules | python3 -c 'import json,sys; sys.exit(0 if "body/gate-terms" in json.load(sys.stdin) else 1)' \
+  && ok "--rules 가 body/gate-terms 를 낸다 (지적 id 어휘)" || ng "--rules 에 body/gate-terms 가 없다" "body/gate-terms"
+# 목록을 못 뜨면 건너뛰지 않는다 — 깨끗한 본문이어도 막는다.
+GTS="$T/gt-nomap"; mkdir -p "$GTS"
+cp "$(readlink -f "$PC" 2>/dev/null || echo "$PC")" "$GTS/pr-format-check.sh"; cp "$HOME/.claude/skills/preflight/lib.sh" "$GTS/lib.sh"
+sed 's/^const MAPPING = {/const MAPPING_RENAMED = {/' "$HOME/.claude/skills/preflight/preflight.js" > "$GTS/preflight.js"
+O=$(bash "$GTS/pr-format-check.sh" --json "$GT" --body-file "$T/gt-clean.md" 2>/dev/null); _rc=$?
+_gt "$O" block && [ "$_rc" -eq 1 ] && case "$O" in *"lane 목록을"*) true;; *) false;; esac \
+  && ok "MAPPING 을 못 읽으면 body/gate-terms 로 막는다 (조용히 건너뛰지 않는다)" || ng "lane 목록 실패가 통과로 보인다 [rc=$_rc]" "body/gate-terms blocking · exit 1"
+
 echo "== 관측 로그에 lane 상태가 남는가 =="
 grep -q "laneDetail" "$HOME/.claude/skills/preflight/receipt.sh" \
   && ok "record 가 lane 상태·사유를 로그에 남긴다" || ng "이름만 남아 나중에 못 센다" "laneDetail"

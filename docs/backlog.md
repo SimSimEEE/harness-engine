@@ -432,28 +432,6 @@ grep -n 'missing=gap' skills/preflight/receipt.sh
 
 이관: 2026-11-26 오버레이 백로그에서.
 
-### PR 본문의 게이트 노출 판정이 실행마다 갈린다
-`agents/pr-quality.md` § 개인 게이트 노출 금지 · 2026-11-06
-
-규칙은 lane 이름을 본문에 쓰면 위반이라고 못박는다. 그런데 lane 이름이 11번 든 본문이 통과하고
-같은 부류의 다른 본문은 막혔다. 결정론 검사가 아니라 lane 의 판단(어휘 `gate-exposure`)에 맡겨져 있어서다 —
-`pr-format-check.sh` 에는 이 어휘 검사가 없다. 오버레이 시절 머지된 PR 52건 중 13건 본문에 lane 이름·`영수증`
-같은 표현이 남아 있었다(2026-11-06 집계, 재확인 안 함).
-
-재현:
-
-```bash
-gh pr list -R <레포> --state merged --limit 200 --json number,body \
-  -q '.[] | select(.body|test("secret-scanner|vault-linter|pr-quality|test-runner|qa-runner|qa-reviewer|게이트 통과|게이트 라운드|영수증")) | .number'
-```
-
-→ 닫는 방법: 금지 어휘를 `pr-format-check.sh` 의 결정론 규칙으로 옮긴다. 어휘 정본은 `classify.sh` 의
-lane 목록에서 파생시킨다(손으로 적으면 갈린다). `eval/fixtures/body-gate-terms.sh` 가 이 판정의 고정 입력이다.
-**먼저 셀 것**: 걸린 본문이 게이트 자신을 고치는 PR 에 몰려 있는지 — 몰려 있으면 "변경 대상이 lane 정의일 때" 의
-표기 방법을 규칙에 같이 적어야 한다.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### 주석 하나가 고치기 전 형태를 설명한다
 `skills/preflight/meta-test/engine.sh` · 입력 생성 실패 픽스처 위 · 2026-11-09
 
@@ -1151,6 +1129,24 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### PR 본문의 게이트 노출 판정이 실행마다 갈린다 — 닫힘 (2026-11-30)
+`agents/pr-quality.md` § 개인 게이트 노출 금지는 lane 이름을 본문에 쓰면 위반이라고 못박았는데, 판정이 lane 의 판단(어휘 `gate-exposure`)에만
+있어서 lane 이름이 11번 든 본문이 통과하고 같은 부류의 다른 본문은 막혔다.
+
+**실측 (2026-11-30)**: 한 작성자의 PR 본문. lane 을 정의하는 레포 2곳 171건 중 31건에 lane 이름이 있었고 전부 게이트 자신을 고치는 PR 이었다.
+서비스 레포 897건 중 lane 이름이 든 본문은 2건이고 둘 다 위반, vault 434건 중 9건도 모두 위반(모두 9월)이었다. 반면 `영수증`(결제·투표)·`preflight`(CORS)·
+`lane`(CLI 플래그)·`게이트 통과`(업무 관문)는 서비스 레포에서 걸린 것이 전부 정상 용어였다 — 결정론으로 막으면 오탐이다.
+vault 에서는 `vault-sync` 가 동기화 도구의 이름이기도 하다 — vault PR 636건(전 작성자·전 상태) 중 26건이 썼고 24건이 다른 작성자의 도구 이름 용례였다.
+
+닫힘: `pr-format-check.sh` 에 `body/gate-terms` — 본문(넘겼을 때)·제목의 lane 이름을 토큰 경계(`[A-Za-z0-9_-]` 가 앞뒤에 붙지 않는다)로 찾아 막는다.
+lane 목록은 `preflight.js` 의 `MAPPING` 키에서 뜨고, 못 뜨면 건너뛰지 않고 막는다. 대상 레포가 lane 을 하나라도 정의하면(`agents/<lane>.md` 가 하나 이상 — 일부 lane 만 덮는 오버레이 포함) 게이트 레포로 보고 모든 lane 이름을 advisory 로 낸다.
+vault 모양 레포(`VAULT_RULES.md`)에서는 `vault-sync` 만 advisory 다 — 위 vault 위반 9건 중 `vault-sync` 만 든 것은 없어 이 예외로 놓치는 것이 없다.
+머지 본문 1304건(vault 는 머지 300건 상한)을 검사기로 다시 돌리면(게이트 레포는 lane 파일 8개, vault 는 `VAULT_RULES.md` 를 둔 디렉터리로 흉내) 그 밖의 레포 blocking 2 · 게이트 레포 advisory 31 로 실측과 같다.
+`skills/preflight/DECISIONS.md` 2026-11-30 「PR 본문·제목의 lane 이름은 검사기가 막는다」, 회귀 `meta-test/engine.sh` 「PR 본문·제목의 lane 이름 (body/gate-terms)」.
+
+한계: lane 이름 밖의 표현(`게이트 통과`·`게이트 라운드`·`blocking N건`·`waived`·`영수증`)은 여전히 에이전트가 문맥으로 판정한다 — `QA lane waived` 처럼
+lane 이름 없이 게이트를 드러내는 문장은 검사기가 잡지 않는다.
 
 ### 한 명령 안의 커밋 호출은 첫 번째 하나만 판정된다 — 닫힘 (2026-11-26)
 훅은 경로 해석 재료(`C_DIR`·`CD_DIR`)를 첫 커밋 호출 하나에서만 냈다. 같은 Bash 호출의 둘째 커밋(`git -C /a commit && git -C /b commit`, 따옴표 친
