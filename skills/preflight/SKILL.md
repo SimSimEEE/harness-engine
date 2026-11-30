@@ -368,7 +368,8 @@ FAIL 이든 참고만 남은 PASS 든 같다. 그래야 결과의 `recurrence` �
 
 **워크플로 결과의 `recorded.status` 가 `RECORDED` 면 기록은 끝났다** — PASS 면 워크플로의 기록 에이전트가 아래와 같은
 검사로 `receipt.sh record` 를 이미 돌렸다(로그·영수증 `via: workflow`). record 를 다시 부르지 말고 커밋 전 보고(§ 3)를 거쳐
-커밋으로 간다(별도 Bash 호출). `REFUSED`·`ERROR`·`SKIPPED` 면 아래 절차대로 메인이 기록한다 — `recorded.output` 에 거부 사유가 있다.
+커밋으로 간다(별도 Bash 호출). `REFUSED`·`ERROR`·`NOT_RUN`·`SKIPPED` 면 아래 절차대로 메인이 기록한다 — `recorded.output` 에 거부 사유가 있다.
+`NOT_RUN` 은 기록 에이전트가 명령을 돌리지 않았다는 뜻이다(receipt.sh 의 실행 표식 줄이 없다) — receipt.sh 의 거부가 아니다.
 근거는 DECISIONS.md 「워크플로 안에서 기록」.
 
 ```bash
