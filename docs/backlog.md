@@ -943,6 +943,41 @@ grep -n 'hj.exists()' make-harness-view.sh                                    # 
 
 2026-11-26.
 
+### 기록 에이전트 미실행 비율을 다시 잰다 (#37 후속)
+위치: `skills/preflight/preflight.js` 기록 프롬프트·`autoRecordStatus`, `receipt.sh` 실행 표식(CONTRACT `record-ran-stamp`).
+
+#38 에서 미실행을 `NOT_RUN` 으로 따로 표시하고 프롬프트에 "검증은 receipt.sh 가 한다" 를 더했다. 보강 전에는 212회 중 3회(모두 haiku)가
+명령을 돌리지 않았다. 보강 뒤 첫 반나절(2026-11-30)은 14회 중 1회 미실행이었고, 결과는 `NOT_RUN` 으로 제대로 표시됐다.
+그 1회의 사유는 "사용자 요청에 기록 승인이 없다" 로, 보강한 문구가 다루지 않는 이유였다. 표본이 작아 비율은 아직 판단하지 않는다.
+
+→ 닫는 방법: 보강 뒤 기록 단계를 100회 이상 모아 `NOT_RUN` 수를 센다. 0 이면 닫는다. 0 이 아니면 기록 에이전트 모델을 올리거나
+`NOT_RUN` 일 때 한 번만 다시 부르는 안을 비교한다(다시 부르기는 지금 "재시도하지 마라" 지시와 충돌하니 DECISIONS 에 근거를 남긴다).
+
+```bash
+# 워크플로 journal 에서 기록 에이전트(label record) 결과 중 실행 표식 줄이 없는 것을 센다
+python3 - <<'EOF'
+import json, glob, os
+SINCE = 1795998118  # #38 머지(2026-11-30T00:21:58Z) 이후만 — 그 전 기록에는 표식이 없다
+n = bad = 0
+for f in [g for g in glob.glob('<CLAUDE_HOME>/projects/*/*/subagents/workflows/wf_*/journal.jsonl') if os.path.getmtime(g) > SINCE]:
+    rows = [json.loads(l) for l in open(f) if l.strip()]
+    keys = {r['key'] for r in rows if r.get('type') == 'started' and r.get('label') == 'record'}
+    for r in rows:
+        if r.get('type') == 'result' and r.get('key') in keys and isinstance(r.get('result'), dict):
+            out = str(r['result'].get('stdout', '')) + str(r['result'].get('stderr', ''))
+            n += 1; bad += 'pf-record-ran=' not in out
+print(n, bad)
+EOF
+```
+
+### 실행 표식 줄을 지우는 변이가 검증되지 않았다
+위치: `skills/preflight/receipt.sh` CONTRACT `record-ran-stamp`, `meta-test/engine.sh` WR-f.
+
+`autoRecordStatus` 쪽 변이(`!ran` 분기 끄기)는 WR-l 이 잡는 것을 확인했다. 반대쪽, receipt.sh 의 `echo "pf-record-ran=…"` 를 지우는
+변이는 돌리지 않았다. 지우면 WR-f pass(RECORDED 기대)가 NOT_RUN 으로 깨져야 한다.
+
+→ 닫는 방법: 그 한 줄을 지운 복사본으로 WR-f 를 한 번 돌린다. 깨지지 않으면 receipt.sh 출력의 첫 줄이 표식인지 보는 단언을 더한다.
+
 ## 관측 중 — 데이터가 쌓이면 판단한다
 
 ### `hook-unavailable` 빈도
