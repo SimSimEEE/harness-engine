@@ -1400,12 +1400,105 @@ def _round_digest():
         basis = f'head:{head_sha}'
     return hashlib.sha1(f"{basis}:{bd}".encode()).hexdigest(), extra
 _rdig, _rextra = _round_digest()
+
+# CONTRACT: lane-inputs-log-only
+# lane 별 입력 다이제스트 — lane 캐시(같은 입력이면 다시 돌리지 않음)의 적중률을 재려고 round 이벤트에만 싣는다.
+# 분류 artifact·stdout 에는 넣지 않는다: artifact 의 sha256 이 워크플로 인자·영수증 대조에 쓰여 거기 번진다.
+# 판정에 쓰지 않는다. 계산이 실패하면 그 lane 에 error 를 남기고 stderr 로 알린 뒤 분류는 그대로 간다.
+# 대상: commit·all 은 인덱스, pr 은 HEAD. 기준: commit·all 은 HEAD, pr 은 merge-base. 없는 경로·기준은 '-'.
+# t 는 대상만, d 는 기준+대상(리뷰어는 diff 를 본다). 모든 해시에 ENGINE_VERSION 과 lane 정의 파일 내용을 섞는다.
+# basis 와 그 근거는 DECISIONS.md 2026-11-30 「lane 입력 다이제스트」. 집계는 lane-cache-measure.py.
+_LI_TREE = ('test-runner',)
+_LI_ROUND = ('pr-quality', 'requirements-tracer')
+_LI_UNCACHEABLE = ('qa-runner', 'qa-reviewer', 'vault-sync', 'crossrepo-impact')
+
+def _lane_inputs():
+    import hashlib
+    def _h(*parts):
+        return hashlib.sha1('\0'.join(parts).encode('utf-8', 'surrogateescape')).hexdigest()
+    def _fh(p):
+        """파일 내용의 git blob 해시. 없으면 '-'. 그 밖의 읽기 실패는 올린다(lane error)."""
+        try:
+            b = Path(p).read_bytes()
+        except FileNotFoundError:
+            return '-'
+        return hashlib.sha1(b'blob %d\0' % len(b) + b).hexdigest()
+    def _gs(*a):
+        # 레포 루트에서 부른다 — ls-files·ls-tree 는 cwd 기준 하위 트리·상대경로를 내고, selected 경로는 루트 기준이다.
+        p = subprocess.run(['git', '-C', root, *a], capture_output=True, **_DEC)
+        if p.returncode != 0:
+            raise RuntimeError(f'git {a[0]} rc={p.returncode}: {(p.stderr or "").strip()[:120]}')
+        return p.stdout
+    def _recs(out):
+        for rec in out.split('\0'):
+            if rec:
+                info, path = rec.split('\t', 1)
+                yield info.split(), path
+    _cache = {}
+    def _once(key, fn):
+        if key not in _cache:
+            _cache[key] = fn()
+        return _cache[key]
+    tgt_rev = ('HEAD' if has_head else None) if MODE == 'pr' else ''          # '' = 인덱스
+    base_rev = (base_merge or None) if MODE == 'pr' else ('HEAD' if has_head else None)
+    def _blobs(rev):
+        if rev is None:
+            return {}
+        if rev == '':
+            # "<mode> <sha> <stage>\t<path>" — 병합 상태는 위 write-tree 가 이미 확인했다.
+            return {p: i[1] for i, p in _recs(_gs('ls-files', '-s', '-z')) if i[2] == '0'}
+        return {p: i[2] for i, p in _recs(_gs('ls-tree', '-r', '-z', rev))}  # "<mode> <type> <sha>\t<path>"
+    def _tree(rev):
+        if rev is None:
+            return '-'
+        return (index_tree or '-') if rev == '' else (_gs('rev-parse', '--verify', '-q', f'{rev}^{{tree}}').strip() or '-')
+    eng = _fh(Path(os.environ['SELFDIR']) / 'ENGINE_VERSION')
+    agents = Path(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')) / 'agents'
+    base_id = (base_merge or '-') if MODE == 'pr' else (head_sha or '-')
+    out = {}
+    for lane in sorted(selected):
+        basis = ('tree' if lane in _LI_TREE else 'round' if lane in _LI_ROUND
+                 else 'uncacheable' if lane in _LI_UNCACHEABLE else 'files')
+        try:
+            if basis == 'uncacheable':
+                out[lane] = {'basis': basis, 't': None, 'd': None}
+                continue
+            salt = _h(eng, _fh(os.path.realpath(agents / f'{lane}.md')))
+            if basis == 'files':
+                tgt = _once('tgt', lambda: _blobs(tgt_rev))
+                base = _once('base', lambda: _blobs(base_rev))
+                files = sorted(set(selected[lane] or []))
+                t = _h(salt, 'files', '\n'.join(f'{f}\0{tgt.get(f, "-")}' for f in files))
+                d = _h(salt, 'files', '\n'.join(f'{f}\0{base.get(f, "-")}\0{tgt.get(f, "-")}' for f in files))
+            elif basis == 'tree':
+                tt = _once('ttree', lambda: _tree(tgt_rev))
+                bt = _once('btree', lambda: _tree(base_rev))
+                t = _h(salt, 'tree', tt)
+                d = _h(salt, 'tree', bt, tt)
+            else:
+                if not _rdig:
+                    raise RuntimeError('roundDigest 가 비었다')
+                pb = _fh(plan['path']) if lane == 'requirements-tracer' and plan.get('path') else '-'
+                t = _h(salt, 'round', _rdig, pb)
+                d = _h(salt, 'round', base_id, _rdig, pb)
+            out[lane] = {'basis': basis, 't': t, 'd': d}
+        except Exception as e:
+            out[lane] = {'basis': basis, 'error': f'{type(e).__name__}: {e}'[:200]}
+            print(f'laneInputs 계산 실패 ({lane}): {out[lane]["error"]}', file=sys.stderr)
+    return out
+try:
+    _linputs = _lane_inputs()
+except Exception as _e:   # 루프 밖의 실패(경로 해석 등)도 분류를 멈추지 않는다
+    _linputs = {l: {'basis': None, 'error': f'{type(_e).__name__}: {_e}'[:200]} for l in sorted(selected)}
+    print(f'laneInputs 계산 실패: {type(_e).__name__}: {_e}', file=sys.stderr)
+
 _pf_log('round',
         {'event': 'round', 'outcome': 'classified',
          'kind': MODE, 'repo': str(R), 'branch': branch, 'head': head_sha,
          'contentDigest': cdigest, 'roundDigest': _rdig, **_rextra,
          'classificationId': classification_id,
-         'lanes': sorted(selected), 'files': len(changed), 'paths': changed[:_PATHS_CAP]})
+         'lanes': sorted(selected), 'files': len(changed), 'paths': changed[:_PATHS_CAP],
+         'laneInputs': _linputs})
 
 # ── 사실 주장 검사 (claim-check ①②). lane 이 아니라 분류기가 직접 돈다 — 결정론이라 LLM 이 필요 없다.
 # 판정에 개입하지 않는다(경고층): 4축 실측 전이다. 근거는 DECISIONS.md 2026-11-06.

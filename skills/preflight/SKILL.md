@@ -627,7 +627,11 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
   세려는 값이 "이 변경에 몇 라운드가 들었는가" 인데 `record` 는 통과한 라운드만 보므로 거기 두면
   셀 수 없다. **결말은 말하지 않는다** — 그건 `record`·`verify` 의 자리다. 집계는
   `repo`+`branch`+`head` 로 묶고 그 안의 서로 다른 `contentDigest` 가짓수를 센다
-  (세는 명령은 `docs/backlog.md` 의 `기준을 고치는 비용` 항목에 있다)
+  (세는 명령은 `docs/backlog.md` 의 `기준을 고치는 비용` 항목에 있다).
+  `laneInputs` 는 선택된 lane 마다 `{basis, t, d}`(계산 실패면 `{basis, error}`) — lane 캐시 적중률 측정용이며 분류 artifact 에는 없다.
+  `t` 는 대상(커밋: 인덱스, PR: HEAD)만, `d` 는 기준(커밋: HEAD, PR: merge-base)까지 섞은 입력 해시, basis 는
+  `files`·`tree`(test-runner)·`round`(pr-quality·requirements-tracer)·`uncacheable`(t·d null). 집계:
+  `python3 $P/lane-cache-measure.py --since <YYYY-MM-DD> [--json]`
 
 위 두 이벤트는 `receipt.sh` 도 훅도 아닌 **`classify.sh`** 가 직접 남긴다 — 게이트 통과를
 기다리지 않아야 하는 것들이다. `event: hook` 셋은 훅이 남긴다.

@@ -3104,6 +3104,117 @@ python3 -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1]) if json
 "$CL" "$PRD/r" pr "--body-file=" >/dev/null 2>&1; _rc=$?
 [ "$_rc" = 2 ] && ok "값 없는 --body-file= 은 거부한다 (붙였다고 믿는데 안 붙는 플래그가 되지 않게)" || ng "빈 --body-file= 이 조용히 넘어간다 (rc=$_rc)" "rc=2"
 
+echo "== lane 입력 다이제스트 (laneInputs) =="
+# lane 캐시 적중률을 재려고 round 이벤트에만 싣는다(CONTRACT: lane-inputs-log-only). 측정이 성립하려면 같은 인덱스는
+# 같은 키, lane 파일이 바뀌면 다른 키, lane 밖 파일만 바뀌면 files basis lane 의 키는 그대로여야 한다.
+# secret-scanner 는 모든 변경 파일이 입력이라 lane 밖 파일이 없다 — 어느 파일이 바뀌어도 키가 바뀐다.
+LI="$T/laneinputs"; mkdir -p "$LI/r" "$LI/cfg/agents"
+git init -q -b main "$LI/r"; git -C "$LI/r" config user.email t@t; git -C "$LI/r" config user.name t
+printf 'function f() { return 1; }\n' > "$LI/r/a.js"; printf 'n\n' > "$LI/r/n.txt"
+git -C "$LI/r" add -A; git -C "$LI/r" "$G" -qm init
+printf 'code-reviewer v1\n' > "$LI/cfg/agents/code-reviewer.md"
+LIL="$T/laneinputs.jsonl"; : > "$LIL"
+_li(){ PF_LOG="$LIL" CLAUDE_CONFIG_DIR="$LI/cfg" "$CL" "${1:-$LI/r}" "$G" --review 2>"$T/li.err"; }   # 인자: 분류를 부를 디렉터리
+# _lij <식> — round 이벤트의 laneInputs 목록(e)에 대한 python 식을 낸다
+_lij(){ python3 - "$LIL" "$1" 2>"$T/py.err" <<'ZLI'
+import json, sys
+e = [d['laneInputs'] for d in map(json.loads, open(sys.argv[1])) if d.get('event') == 'round']
+print(eval(sys.argv[2]))
+ZLI
+}
+printf 'function f() { return 2; }\n' > "$LI/r/a.js"; printf 'n2\n' > "$LI/r/n.txt"; git -C "$LI/r" add -A
+_li_o0=$(_li); _li >/dev/null                                                   # e[0]·e[1]: 같은 인덱스
+[ "$(_lij 'len(e) == 2 and e[0] == e[1] and e[0]["code-reviewer"]["basis"] == "files" and bool(e[0]["code-reviewer"]["t"]) and bool(e[0]["code-reviewer"]["d"]) and bool(e[0]["secret-scanner"]["t"])'; _pytb $LINENO)" = True ] \
+  && ok "같은 인덱스를 두 번 분류하면 laneInputs 가 같다" || ng "laneInputs 가 결정적이지 않다 ($(_lij 'e'))" "e[0] == e[1] · code-reviewer files t·d"
+printf 'n3\n' > "$LI/r/n.txt"; git -C "$LI/r" add -A; _li >/dev/null             # e[2]: lane 밖 파일만
+[ "$(_lij 'e[2]["code-reviewer"]["t"] == e[1]["code-reviewer"]["t"] and e[2]["secret-scanner"]["t"] != e[1]["secret-scanner"]["t"]'; _pytb $LINENO)" = True ] \
+  && ok "lane 밖 파일만 바뀌면 files basis lane 의 t 는 그대로다 (모든 변경이 입력인 secret-scanner 는 바뀐다)" \
+  || ng "lane 밖 변경이 lane 입력을 바꾼다 ($(_lij 'e[1:3]'))" "code-reviewer t 동일 · secret-scanner t 다름"
+printf 'function f() { return 3; }\n' > "$LI/r/a.js"; git -C "$LI/r" add -A; _li >/dev/null   # e[3]: lane 파일
+[ "$(_lij 'e[3]["code-reviewer"]["t"] != e[2]["code-reviewer"]["t"] and e[3]["code-reviewer"]["d"] != e[2]["code-reviewer"]["d"]'; _pytb $LINENO)" = True ] \
+  && ok "lane 파일 하나를 바꾸면 그 lane 의 t·d 가 바뀐다" || ng "lane 파일 변경이 입력 키에 안 보인다 ($(_lij 'e[2:4]'))" "code-reviewer t·d 다름"
+printf 'code-reviewer v2\n' > "$LI/cfg/agents/code-reviewer.md"; _li_o4=$(_li)  # e[4]: 정의만
+[ "$(_lij 'e[4]["code-reviewer"]["t"] != e[3]["code-reviewer"]["t"] and e[4]["secret-scanner"] == e[3]["secret-scanner"]'; _pytb $LINENO)" = True ] \
+  && ok "lane 정의 파일이 바뀌면 그 lane 만 다른 입력이다" || ng "정의 변경이 입력 키에 안 섞인다 ($(_lij 'e[3:5]'))" "code-reviewer t 다름 · secret-scanner 동일"
+[ -n "$_li_o0" ] && ! printf '%s' "$_li_o0" | grep -q laneInputs && ! grep -q laneInputs "$LI/r/.git/claude-preflight.classify.json" \
+  && ok "laneInputs 는 로그에만 있다 (분류 stdout·artifact 에 없다)" || ng "laneInputs 가 분류 artifact 로 번졌다" "stdout·classify.json 에 laneInputs 없음"
+# 레포 하위 디렉터리에서 불러도 입력 키는 같다 — blob 목록을 cwd 기준으로 읽으면 하위 트리·상대경로만 나와
+# 루트 기준인 lane 파일 경로가 전부 '-' 로 떨어진다.
+mkdir -p "$LI/r/sub"; printf 'function g() { return 1; }\n' > "$LI/r/sub/c.js"; git -C "$LI/r" add -A
+_li_o4=$(_li); _li "$LI/r/sub" >/dev/null                                       # e[5] 루트 · e[6] 하위 디렉터리
+[ "$(_lij 'len(e) == 7 and e[5] == e[6] and e[5]["code-reviewer"]["t"] != e[4]["code-reviewer"]["t"]'; _pytb $LINENO)" = True ] \
+  && ok "하위 디렉터리에서 분류해도 laneInputs 가 루트에서 부른 것과 같다" || ng "분류 위치에 따라 lane 입력 키가 갈린다 ($(_lij 'e[5:7]'))" "e[5] == e[6]"
+# 계산 실패(정의 경로가 디렉터리 — 읽기 오류)는 그 lane 의 error 로 남고 분류는 같은 결과로 끝난다.
+rm -f "$LI/cfg/agents/code-reviewer.md"; mkdir "$LI/cfg/agents/code-reviewer.md"
+_li_o5=$(_li); _li_rc=$?                                                        # e[7]
+[ "$_li_rc" = 0 ] && [ "$(printf '%s' "$_li_o4" | _nononce)" = "$(printf '%s' "$_li_o5" | _nononce)" ] \
+  && [ "$(_lij '"error" in e[7]["code-reviewer"] and "t" not in e[7]["code-reviewer"] and e[7]["code-reviewer"]["basis"] == "files" and bool(e[7]["secret-scanner"]["t"])'; _pytb $LINENO)" = True ] \
+  && grep -q 'laneInputs 계산 실패 (code-reviewer)' "$T/li.err" \
+  && ok "laneInputs 계산이 실패해도 분류는 같고, 실패는 그 lane 의 error 와 stderr 로 보인다" \
+  || ng "계산 실패가 분류를 바꾸거나 조용하다 (rc=$_li_rc · $(_lij 'e[-1]'))$(_diag "$T/li.err")" "rc=0 · 같은 stdout · code-reviewer error · stderr"
+
+# 집계 스크립트 — 픽스처 로그로 hitAny·hitPass·출처·분모·제외 규칙을 고정한다.
+LCM="$HOME/.claude/skills/preflight/lane-cache-measure.py"
+LCL="$T/lane-cache.jsonl"
+python3 - "$LCL" <<'ZLC'
+import json, sys
+T0 = 1795000000   # 2026-11 중순
+def rnd(ts, repo, kind, cid, li): return {'ts': ts, 'event': 'round', 'kind': kind, 'repo': repo, 'branch': 'b', 'classificationId': cid, 'roundDigest': cid, 'laneInputs': li}
+def rec(ts, repo, kind, cid, ld): return {'ts': ts, 'event': 'record', 'outcome': 'recorded', 'kind': kind, 'repo': repo, 'branch': 'b', 'classificationId': cid, 'laneDetail': ld}
+CR = lambda t, d: {'basis': 'files', 't': t, 'd': d}
+ev = [
+    rnd(1000, '/x/old', 'commit', 'o', {'code-reviewer': CR('K1', 'D0')}),                        # --since 로 빠진다
+    rnd(T0, '/x/r', 'commit', 'c1', {'code-reviewer': CR('K1', 'D1'), 'secret-scanner': CR('S1', 'SD1'),
+                                     'qa-runner': {'basis': 'uncacheable', 't': None, 'd': None}}),
+    rec(T0 + 1, '/x/r', 'commit', 'c1', {'code-reviewer': {'status': 'PASS'}, 'secret-scanner': {'status': 'FAIL'}}),
+    rnd(T0 + 2, '/x/r', 'commit', 'c2', {'code-reviewer': CR('K1', 'D1'), 'secret-scanner': CR('S1', 'SD1')}),   # 같은 kind 재라운드
+    rnd(T0 + 2, '/x/r', 'commit', 'c2', {'code-reviewer': CR('K1', 'D1'), 'secret-scanner': CR('S1', 'SD1')}),   # 같은 roundDigest 재분류 — 합친다
+    rnd(T0 + 3, '/x/r', 'pr', 'c3', {'code-reviewer': CR('K1', 'D9')}),                           # commit → pr 이월(t 만)
+    rec(T0 + 4, '/x/r', 'pr', 'c-other', {'code-reviewer': {'status': 'PASS'}}),                   # classificationId 불일치
+    rnd(T0 + 5, '/var/folders/zz/T/fx', 'commit', 'f', {'code-reviewer': CR('K1', 'D1'), 'x': {'basis': 'files', 'error': 'boom'}}),
+    rnd(T0 + 6, '/x/w', 'commit', 'w1', {'vault-linter': CR('V1', 'VD1')}),
+    rec(T0 + 7, '/x/w', 'commit', 'w1', {'vault-linter': {'status': 'PASS', 'waived': True, 'originalStatus': 'WARNING'}}),
+    rnd(T0 + 8, '/x/w', 'commit', 'w2', {'vault-linter': CR('V1', 'VD1')}),                       # waived PASS 뒤 같은 입력
+]
+open(sys.argv[1], 'w').write(''.join(json.dumps(e) + '\n' for e in ev) + 'not json\n')
+ZLC
+_lcm(){ python3 "$LCM" --log "$LCL" --json "$@" 2>"$T/lcm.err"; }
+_lcm --since 2026-11-01 > "$T/lcm1.json"; _lcm_rc=$?
+[ "$_lcm_rc" = 0 ] && python3 - "$T/lcm1.json" 2>"$T/py.err" <<'ZLC1'
+import json, sys
+r = json.load(open(sys.argv[1]))
+cr, ss = r['lanes']['code-reviewer'], r['lanes']['secret-scanner']
+ok = (cr['t']['rounds'] == 3 and cr['t']['hitAny'] == 2 and cr['t']['hitPass'] == 2
+      and cr['t']['hitPassBy'] == {'sameKind': 1, 'commitToPr': 1}
+      and cr['d']['rounds'] == 3 and cr['d']['hitPass'] == 1 and cr['d']['hitPassBy'] == {'sameKind': 1}
+      and ss['t']['rounds'] == 2 and ss['t']['hitAny'] == 1 and ss['t']['hitPass'] == 0
+      and 'qa-runner' not in r['lanes']
+      and r['estimatedSavings']['t']['hitPass'] == 2 and r['estimatedSavings']['t']['denominator'] == 7
+      and r['estimatedSavings']['d']['denominator'] == 7 and r['estimatedSavings']['d']['hitPass'] == 1
+      and r['counts'].get('joinMismatch') == 1 and r['counts'].get('recordsJoined') == 2
+      and r['counts'].get('fixtureSkipped') == 1 and r['counts'].get('badLines') == 1)
+sys.exit(0 if ok else 1)
+ZLC1
+[ $? -eq 0 ] && ok "집계: hitAny·hitPass(같은 kind · commit→pr)·분모·classificationId 불일치·픽스처 제외를 센다" \
+  || ng "집계가 픽스처 로그와 어긋난다 (rc=$_lcm_rc)$(_diag "$T/lcm.err")$(_diag "$T/py.err")" "code-reviewer t 2/3 (1/1) · d 1/3 · 절감 t 2/7"
+# _lcj <식> — 위 집계 결과(r)에 대한 python 식
+_lcj(){ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$T/lcm1.json" "$1" 2>"$T/py.err"; }
+# 분모는 라운드다 — 같은 (repo, branch, kind, roundDigest) 재분류 이벤트는 한 라운드로 합친다.
+[ "$(_lcj 'r["counts"].get("roundEvents"), r["counts"].get("rounds"), r["counts"].get("mergedEvents"), r["lanes"]["code-reviewer"]["t"]["rounds"], r["lanes"]["secret-scanner"]["t"]["rounds"]'; _pytb $LINENO)" = "(6, 5, 1, 3, 2)" ] \
+  && ok "집계: 같은 roundDigest 재분류는 한 라운드로 합치고 합친 이벤트 수를 따로 낸다" \
+  || ng "집계 분모가 라운드가 아니라 이벤트다 ($(_lcj 'r["counts"]'))" "(roundEvents, rounds, mergedEvents, cr t rounds, ss t rounds) = (6, 5, 1, 3, 2)"
+# waived PASS 는 원래 WARNING 이라 캐시할 PASS 가 아니다 — hitPass 가 아니라 hitWaived.
+[ "$(_lcj 'r["lanes"]["vault-linter"]["t"]["rounds"], r["lanes"]["vault-linter"]["t"]["hitPass"], r["lanes"]["vault-linter"]["t"]["hitWaived"], r["total"]["t"]["hitWaived"]'; _pytb $LINENO)" = "(2, 0, 1, 1)" ] \
+  && ok "집계: waived PASS 와 같은 입력은 hitPass 가 아니라 hitWaived 로 센다" \
+  || ng "waived PASS 가 캐시 적중으로 세진다 ($(_lcj 'r["lanes"].get("vault-linter")'))" "vault-linter t: rounds 2 · hitPass 0 · hitWaived 1"
+[ "$(_lcm --since 2026-11-01 --include-fixtures | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["lanes"]["code-reviewer"]["t"]["rounds"], r["laneErrors"])' 2>"$T/py.err")" = "4 {'x': 1}" ] \
+  && [ "$(_lcm | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["lanes"]["code-reviewer"]["t"]["rounds"], r["lanes"]["code-reviewer"]["t"]["hitAny"])' 2>"$T/py.err")" = "4 3" ] \
+  && ok "집계: --include-fixtures 는 픽스처를, --since 없이는 옛 라운드를 센다 (계산 실패 lane 은 따로)" \
+  || ng "집계의 제외 옵션이 동작하지 않는다" "fixtures: 4 {'x': 1} · since 없음: 4 3"
+printf '{"ts": 1, "event": "round", "repo": "/x", "branch": "b", "kind": "commit"}\n' > "$T/lane-cache-none.jsonl"
+python3 "$LCM" --log "$T/lane-cache-none.jsonl" > "$T/lcm-none.out" 2>&1 && grep -q 'laneInputs 있는 라운드 0' "$T/lcm-none.out" \
+  && ok "집계: laneInputs 가 없는 로그는 0 이라고 말하고 정상 종료한다" || ng "laneInputs 없는 로그에서 집계가 실패한다$(_diag "$T/lcm-none.out")" "rc=0 · 'laneInputs 있는 라운드 0'"
+
 echo "== 계약 검사기: 두 조건이 독립인가 =="
 # 하나로 묶으면 선언이 있는 순간 쓰기 지시를 아예 안 본다 — 검사기가 잡겠다고 적어 둔
 # 바로 그 모순(읽기 전용 선언 + 쓰기 지시)이 구조적으로 검출 불가가 된다.

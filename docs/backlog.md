@@ -10,6 +10,20 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### lane 캐시를 넣을지 — 적중률을 먼저 잰다
+위치: `skills/preflight/classify.sh` round 이벤트의 `laneInputs` · 집계 `skills/preflight/lane-cache-measure.py`.
+
+PR 게이트가 커밋 게이트에서 이미 PASS 한 lane 을 같은 입력으로 다시 돈다. 같은 입력이면 lane 을 건너뛰는 캐시를 넣기 전에,
+캐시가 실제로 맞을 라운드가 얼마나 되는지 센다. 2026-11-30 부터 round 이벤트에 lane 별 입력 해시가 남는다(판정 불개입).
+
+필드가 생기기 전 로그를 `lane-cache-measure.py --since 2026-11-16` 으로 세면 laneInputs 있는 라운드 0 이다 — 수치는 2026-12-01 이후 로그로만 낸다.
+
+**다시 셀 것 (2026-12-08 이후)**: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-01` — lane·변형(t/d)별 hitPass 와
+추정 절감(hitPass (라운드, lane) / non-null (라운드, lane), 분모 같이), hitPass 의 출처(같은 kind 재라운드 / commit→pr 이월).
+
+→ 판단 기준: hitPass 비율이 낮으면 lane 캐시를 넣지 않는다 — 결속·무효화 규칙이 늘리는 표면이 절감보다 크다.
+높으면 t·d 중 어느 변형으로 결속할지(리뷰어가 diff 를 보므로 d 가 보수적이다)와 그 lane 들을 정해 설계 항목을 연다.
+
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
 
