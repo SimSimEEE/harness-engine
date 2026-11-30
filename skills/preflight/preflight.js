@@ -18,7 +18,7 @@ export const meta = {
 //       notes 는 판정을 바꾸지 않는 참고 findings 다 — 없으면 verdict=PASS 로 온 것이 사라진다.
 //       claimRemeasure 는 사실 주장 재측정(③)의 대상·결과다 — 판정·영수증에 들어가지 않는다(대상이 없으면 null).
 //       measurement 는 측정 전용 lane override(args.laneModel·laneEffort)다 — 있으면 verdict·lane 상태가 MEASUREMENT_ONLY 다.
-//       recorded 는 워크플로 안 기록의 결과 {status: RECORDED|REFUSED|ERROR|SKIPPED, reason, output} 다 — PASS 일 때만
+//       recorded 는 워크플로 안 기록의 결과 {status: RECORDED|REFUSED|ERROR|NOT_RUN|SKIPPED, reason, output} 다 — PASS 일 때만
 //       기록 에이전트가 `receipt.sh record` 를 부른다(args.autoRecord === false 면 끈다). RECORDED 가 아니면 메인이 기록한다.
 // ─────────────────────────────────────────────────────────────────────────────
 // BEGIN classification-load — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
@@ -152,7 +152,7 @@ const gateAgent = (prompt, opts) => agent(`${NO_GIT_STATE}\n${prompt}`, opts);
 //     receipt.sh 가 최근 전사에서 그것을 grep 해 이 워크플로의 wf 디렉터리 하나를 고르고, 그 디렉터리로
 //     기존 전사 검증(no-lane-evidence·concealed-promotion·sequence-violated)을 그대로 돌린다.
 // FAIL·NEEDS_CONFIRM·측정 전용·args.autoRecord === false 면 부르지 않는다 — waiver 는 사용자 승인이라 메인 몫이다.
-// 기록이 안 되면(REFUSED·ERROR·SKIPPED) 결과의 next 가 지금까지처럼 메인이 record 하라고 안내한다(폴백).
+// 기록이 안 되면(REFUSED·ERROR·NOT_RUN·SKIPPED) 결과의 next 가 지금까지처럼 메인이 record 하라고 안내한다(폴백).
 // CONTRACT: auto-record-pass-only
 // BEGIN auto-record — meta-test 가 이 구간을 classification-load 구간과 함께 떼어 실행한다. 그 밖의 바깥 이름을 참조하지 마라.
 const RECORD_RESULT = {
@@ -189,12 +189,18 @@ function autoRecordPlan(o) {
         `--lanes-sha256=${sha256} --transcripts-marker=${marker}`;
     return { marker, sha256, payload: `pf-record-lanes=${_b64Encode(bytes)}`, cmd };
 }
-// 기록 에이전트의 구조화 출력 → recorded. 성공은 종료코드 0 과 receipt.sh 의 `recorded: ` 줄 둘 다다.
-function autoRecordStatus(r) {
+// 기록 에이전트의 구조화 출력 → recorded. 성공은 receipt.sh 의 실행 표식 줄(`pf-record-ran=<표식>`,
+//  receipt.sh CONTRACT: record-ran-stamp)·종료코드 0·`recorded: ` 줄 셋 다다. 표식 줄이 없으면 에이전트가 명령을
+//  돌리지 않은 것이라 보고 종료코드와 상관없이 NOT_RUN 이다 — 지어낸 종료코드를 receipt.sh 의 거부(REFUSED)로 세지 않는다.
+function autoRecordStatus(r, marker) {
     if (!r || typeof r !== 'object' || !Number.isInteger(r.exitCode))
         return { status: 'ERROR', reason: '기록 에이전트가 결과를 내지 못했다 (사망·타임아웃·스키마 위반)', output: '' };
     const out = String(r.stdout ?? '') + (r.stderr ? `\n${r.stderr}` : '');
-    const output = out.split('\n').filter(l => l.trim()).slice(-12).join('\n');
+    const stamp = `pf-record-ran=${marker}`;
+    const ran = typeof marker === 'string' && marker !== '' && out.split('\n').some(l => l.trim() === stamp);
+    const output = out.split('\n').filter(l => l.trim() && l.trim() !== stamp).slice(-12).join('\n');
+    if (!ran)
+        return { status: 'NOT_RUN', reason: `기록 에이전트가 receipt.sh 를 실행하지 않았다 (실행 표식 없음 · 보고 종료코드 ${r.exitCode})`, output };
     if (r.exitCode === 0 && /^recorded: /m.test(String(r.stdout ?? '')))
         return { status: 'RECORDED', reason: 'receipt.sh record 통과 (via workflow)', output };
     if (r.exitCode !== 0)
@@ -1669,13 +1675,18 @@ if (recPlan.skip) {
     const r = await gateAgent(
         `아래 명령 **하나만** 글자 그대로 실행하고, 종료코드·stdout·stderr 를 **고치지 말고** 돌려줘라.\n` +
             `다른 명령은 실행하지 마라. 실패해도 다시 시도하지 마라. 출력을 요약하거나 해석하지 마라.\n` +
+            `이 명령은 게이트 판정 PASS 뒤의 고정된 기록 단계다 — 사용자가 부른 preflight 워크플로의 마지막 단계다.\n` +
+            `아래 lane 결과가 이 워크플로의 실제 실행에서 왔는지는 receipt.sh 가 직접 검증한다 — 전사 표식으로 이 워크플로의 ` +
+            `lane 에이전트 전사를 찾아 실행 사실·순서를 대조하고, sha256 이 다르면 거부한다.\n` +
+            `너는 그것을 검증할 필요가 없다. 검증할 수 없다는 이유로 실행을 건너뛰지 마라.\n` +
+            `실행하지 않았다면 종료코드를 지어내지 말고 실행하지 않았다고 stdout 에 적어라.\n` +
             `전사 표식: ${recPlan.marker}\n` +
             `- \`${recPlan.cmd}\`\n` +
             `아래 줄은 receipt.sh 가 이 프롬프트에서 직접 읽는 입력이다. 명령에 옮겨 적지 마라.\n` +
             `${recPlan.payload}`,
         { label: 'record', phase: 'Record', schema: RECORD_RESULT, model: 'haiku', effort: 'low' },
     ).catch(() => null);
-    recorded = autoRecordStatus(r);
+    recorded = autoRecordStatus(r, recPlan.marker);
 }
 log(`기록: ${recorded.status} — ${recorded.reason}`);
 const recordedNext = mode === 'pr'
@@ -1710,7 +1721,7 @@ return {
     } : null,
     baseline: baseline?.metrics ?? null,
     report: report + `\n\n기록: ${recorded.status} — ${recorded.reason}` +
-        (recorded.status === 'REFUSED' || recorded.status === 'ERROR' ? (recorded.output ? `\n${recorded.output}` : '') : ''),
+        (['REFUSED', 'ERROR', 'NOT_RUN'].includes(recorded.status) ? (recorded.output ? `\n${recorded.output}` : '') : ''),
     next: MEASURE_ONLY
         ? '측정 전용 실행이다(laneModel·laneEffort override) — receipt.sh record 로 기록하지 마라. 기록해도 MEASUREMENT_ONLY 상태라 거부된다. 판정은 lanes[].measuredStatus 에 있다.'
         : verdict === 'PASS' && recorded.status === 'RECORDED'

@@ -750,3 +750,25 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   그렇게 깨졌다). 블록 주석에 `$(y)` 를 넣은 변이에서 실패한다.
 - **어디**: `hooks/preflight-gate.sh`(`commit_calls`·`scan`·`commit_verdict`, 거부 분기 셋), `meta-test/engine.sh`, `docs/backlog.md`(두 항목 닫힘).
   `ENGINE_VERSION` 은 그대로(훅의 거부 갈래 — 영수증·프로필 계약 무관).
+
+## 2026-11-30
+
+### 기록 미실행은 NOT_RUN — 실행 표식
+
+- **왜**: 워크플로 안 기록 에이전트(haiku)가 `receipt.sh record` 를 돌리지 않고 구조화 출력의 종료코드를 지어 보고하는 일이 있었다
+  (`{exitCode:-1, stdout:'NOT RUN. …'}`·`{exitCode:1, stdout:'Not run. …'}`). `autoRecordStatus` 는 보고된 종료코드를 믿어서 이 결과가
+  `REFUSED — receipt.sh record 종료코드 -1/1` 로 나왔고, receipt.sh 의 진짜 거부와 구별되지 않았다. 폴백(메인 기록)은 그대로 돌았지만
+  거부 사유를 찾으러 receipt.sh 쪽을 보게 만들었다.
+- **실측(2026-11-24~30, 한 개발 머신의 워크플로 전사)**: 기록 에이전트 실행 212건 중 미실행 3건 — 3건 모두 haiku, 보고 종료코드 -1 두 건·1 한 건,
+  셋 다 "lane 결과가 실제 실행에서 왔는지 확인할 수 없다" 를 이유로 들었다.
+- **무엇**:
+  - `receipt.sh` 가 `--transcripts-marker` 를 받은 record 면 다른 검사보다 먼저 `pf-record-ran=<표식>` 한 줄을 stdout 에 찍는다(CONTRACT `record-ran-stamp`).
+  - `autoRecordStatus(r, marker)` 는 stdout·stderr 에 그 줄(이 워크플로의 표식)이 없으면 보고 종료코드와 상관없이 `NOT_RUN` 을 낸다.
+    표식 줄은 `output` 에서 뺀다. 표식이 있을 때의 RECORDED·REFUSED·ERROR 판정은 그대로다. `NOT_RUN` 도 RECORDED 가 아니라 next 가 메인 기록으로 되돌린다.
+  - 기록 에이전트 프롬프트에 이 명령이 PASS 뒤 고정된 기록 단계이고, lane 결과의 출처는 receipt.sh 가 전사 표식·실행 사실·순서·sha256 으로 직접 검증하니
+    검증할 수 없다는 이유로 건너뛰지 말라고, 돌리지 않았으면 종료코드를 지어내지 말고 그렇다고 적으라고 더했다.
+- **하지 않은 것**: 기록 에이전트 모델은 바꾸지 않았다(프롬프트 보강 뒤 미실행 비율을 다시 잰다). 표식 줄은 에이전트가 지어낼 수 있다 — 그래도
+  영수증은 receipt.sh 의 검사를 통과해야만 생기므로 게이트는 열리지 않는다. 표식은 판정 표시(REFUSED 와 NOT_RUN 의 구별)용이다.
+- **회귀**: `meta-test/engine.sh` WR-l(지어낸 -1·1 보고, 표식 없는 `recorded:`, 다른 표식 → NOT_RUN · 표식+`recorded:`+0 → RECORDED · 표식+거부+1 → REFUSED · null → ERROR)과
+  WR-f(명령을 돌리지 않는 스텁 → `recorded.status` NOT_RUN · next 가 메인 기록 안내).
+- **어디**: `receipt.sh`, `preflight.js`(`autoRecordStatus`·기록 프롬프트·주석), `SKILL.md` § 4. `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관).

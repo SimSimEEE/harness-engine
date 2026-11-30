@@ -6498,6 +6498,8 @@ async function agent(prompt, opts) {
         // 실제 런타임 전사 형태 — 머리말 한 줄 + 계산된 프롬프트의 모든 줄을 공백 두 칸 들여 쓴다(2026-11-24 실측)
         const framed = '[Workflow harness — computed task] The computed task text follows:\n' + prompt.split('\n').map(l => '  ' + l).join('\n');
         fs.writeFileSync(path.join(wfdir, `agent-rec${n}.jsonl`), JSON.stringify({ timestamp: '2026-11-24T10:00:30Z', type: 'user', message: { role: 'user', content: framed } }) + '\n');
+        // norun — 실측(2026-11-24~30, 3/212)처럼 명령을 돌리지 않고 종료코드를 지어 보고한다
+        if (mode === 'norun') return { exitCode: -1, stdout: 'NOT RUN. Cannot verify the lane results came from a real run.' };
         const m = prompt.match(/^- `(.*)`$/m);
         if (!m) return { exitCode: 99, stdout: '', stderr: 'no command line' };
         // mangle — 실측(2026-11-24 PR 게이트 2회)처럼 명령에 옮겨 적은 긴 값(100자 넘는 `=` 값)의 가운데 201자를 떨군다
@@ -6554,6 +6556,12 @@ wrjs pass
 [ "$(wrjk 'd["recorded"]["status"], "워크플로 안 기록이 되지 않았다" in d["next"] and "receipt.sh record 로 기록해라" in d["next"], "index-changed" in d["recorded"]["output"] or "인덱스" in d["recorded"]["output"]' $LINENO)" = "REFUSED True True" ] \
   && ok "WR-f: 워크플로 안 record 가 거부되면 recorded=REFUSED·거부 출력을 담고 next 가 메인 기록으로 되돌린다" \
   || ng "WR-f: 거부된 기록의 폴백 안내가 어긋난다 ($(head -c 400 "$T/wr-js.out"))" "REFUSED · 폴백 next"
+# 기록 에이전트가 명령을 돌리지 않고 종료코드를 지어 보고하면 REFUSED 가 아니라 NOT_RUN — receipt.sh 의 실행 표식 줄이 없다
+#  (receipt.sh CONTRACT: record-ran-stamp). 폴백 안내는 REFUSED 와 같다.
+wrjs norun
+[ "$(wrjk '"record" in d["calls"], d["recorded"]["status"], "워크플로 안 기록이 되지 않았다(NOT_RUN" in d["next"] and "receipt.sh record 로 기록해라" in d["next"], "기록: NOT_RUN" in d["report"]' $LINENO)" = "True NOT_RUN True True" ] \
+  && ok "WR-f: 기록 에이전트가 명령을 돌리지 않고 종료코드를 지어 보고하면 recorded=NOT_RUN 이고 next 가 메인 기록으로 되돌린다" \
+  || ng "WR-f: 지어낸 기록 결과가 NOT_RUN 으로 갈리지 않았다 ($(head -c 400 "$T/wr-js.out") $(_diag "$T/py.err"))" "NOT_RUN · 폴백 next"
 # 회귀 — 긴 lane 결과(수 KB)에서 기록 에이전트가 명령의 긴 값을 옮기다 바꿔도 기록된다. lane 결과는 명령이 아니라
 #  프롬프트의 pf-record-lanes 줄로 가고 receipt.sh 가 전사에서 읽는다(DECISIONS.md 2026-11-24 「lane 결과는 전사에서 읽는다」).
 #  2.6 형태(명령의 --lanes-b64)면 이 스텁에서 lanes-digest-mismatch 로 거부된다.
@@ -6592,6 +6600,30 @@ ZB
 } > "$T/wr-cmd.cjs"
 node "$T/wr-cmd.cjs" 2>"$T/py.err" && ok "WR-j: 기록 명령에 base64 가 없고 길이가 lane 결과 크기와 무관하다 (payload 줄의 sha256 = 명령의 --lanes-sha256)" \
   || ng "WR-j: 기록 명령에 lane 결과가 실린다$(_diag "$T/py.err")" "cmd < 200자 · --lanes-b64 없음"
+# 기록 에이전트 결과 판정 — receipt.sh 의 실행 표식 줄(`pf-record-ran=<표식>`)이 없으면 보고 종료코드와 상관없이 NOT_RUN.
+#  실측(2026-11-24~30) 미실행 3건의 보고 꼴(-1·1)이 REFUSED 로 나오던 결함의 회귀.
+{ sed -n '/BEGIN classification-load/,/END classification-load/p' "$PJW"; sed -n '/BEGIN auto-record/,/END auto-record/p' "$PJW"
+  cat <<'ZB'
+const mk = 'pf-record:x:0123456789abcdef', st = `pf-record-ran=${mk}`;
+const cases = [
+    ['지어낸 -1', { exitCode: -1, stdout: 'NOT RUN. Cannot verify lane results.' }, 'NOT_RUN'],
+    ['지어낸 1', { exitCode: 1, stdout: 'Not run.' }, 'NOT_RUN'],
+    ['표식 없는 recorded', { exitCode: 0, stdout: 'recorded: commit main abc' }, 'NOT_RUN'],
+    ['표식+recorded+0', { exitCode: 0, stdout: `${st}\nrecorded: commit main abc\n` }, 'RECORDED'],
+    ['표식+거부+1', { exitCode: 1, stdout: `${st}\n`, stderr: '게이트 기록 거부 — index-changed' }, 'REFUSED'],
+    ['다른 표식', { exitCode: 0, stdout: 'pf-record-ran=pf-record:y:fedcba9876543210\nrecorded: commit main abc' }, 'NOT_RUN'],
+    ['null', null, 'ERROR'],
+];
+const bad = [];
+for (const [n, r, want] of cases) { const g = autoRecordStatus(r, mk); if (g.status !== want) bad.push([n, want, g.status, g.reason]); }
+const rec = autoRecordStatus(cases[3][1], mk);
+if (rec.output.includes('pf-record-ran=') || !rec.output.includes('recorded: ')) bad.push(['output 에 표식 줄', rec.output]);
+if (autoRecordStatus(cases[3][1], '').status !== 'NOT_RUN') bad.push(['빈 표식']);
+if (bad.length) { console.error(JSON.stringify(bad)); process.exit(1); }
+ZB
+} > "$T/wr-st.cjs"
+node "$T/wr-st.cjs" 2>"$T/py.err" && ok "WR-l: 실행 표식 줄이 없거나 다른 표식이면 보고 종료코드(-1·1·0)와 상관없이 NOT_RUN, 표식+recorded+0 → RECORDED(output 에 표식 줄 없음), 표식+1 → REFUSED, null → ERROR" \
+  || ng "WR-l: 기록 에이전트 결과 판정이 어긋난다$(_diag "$T/py.err")" "NOT_RUN×4(+빈 표식) · RECORDED · REFUSED · ERROR"
 # receipt.sh — 프롬프트 payload 의 출처 규칙. 첫 응답 전의 user 메시지만 입력이고, 표식이 든 메시지·payload 줄이 하나여야 한다.
 #  인자: <wf 디렉터리> <표식> <첫 user 메시지에 실을 payload 줄|-> <에이전트 도구 호출에 실을 payload 줄|->
 wrrecp(){ python3 - "$@" <<'ZP'

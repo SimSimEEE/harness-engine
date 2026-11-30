@@ -58,6 +58,11 @@ cmd="${1:-}"; kind="${2:-}"; dir="${3:-$PWD}"; lanes="${4:-}"; classify="${5:-}"
 if [ "$cmd" != record ] && [ $((_opt_b64 + _opt_sha + _opt_marker)) -gt 0 ]; then
     echo "--lanes-b64·--lanes-sha256·--transcripts-marker 는 record 만 받는다" >&2; exit 2
 fi
+# CONTRACT: record-ran-stamp
+# 워크플로 안 기록이면 맨 먼저 실행 표식 줄을 찍는다. preflight.js autoRecordStatus 는 이 줄이 없는 결과를 NOT_RUN 으로
+#  본다 — 기록 에이전트가 명령을 돌리지 않고 종료코드를 지어 보고하면 receipt.sh 의 거부와 구별되지 않았다(실측 3/212, 11-24~30).
+#  이 줄은 판정 표시용이다. 영수증은 아래 검사를 통과해야만 생기므로 줄을 지어내도 게이트는 열리지 않는다.
+[ "$_opt_marker" = 1 ] && echo "pf-record-ran=$tmarker"
 
 gitdir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || { echo "not a git repo"; exit 1; }
 receipt="$gitdir/claude-preflight.json"
