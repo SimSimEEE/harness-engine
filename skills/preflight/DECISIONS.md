@@ -753,6 +753,28 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 
 ## 2026-11-30
 
+### lane 입력 다이제스트 — 로그에만 싣는다
+
+- **왜**: lane 캐시(같은 입력이면 lane 을 다시 돌리지 않음)를 넣을지 정하기 전에 적중률을 재야 한다. 재라운드와 PR 게이트가
+  커밋 게이트에서 PASS 한 lane 을 같은 입력으로 다시 도는지는 지금 로그로 셀 수 없다(lane 별 입력이 남지 않는다).
+- **무엇**: `classify.sh` 의 round 이벤트에 `laneInputs`(CONTRACT `lane-inputs-log-only`) — 선택된 lane 마다 `basis` 와 해시 두 변형
+  `t`(대상만)·`d`(기준+대상). 모든 해시에 `ENGINE_VERSION` 내용과 lane 정의 파일(`${CLAUDE_CONFIG_DIR:-~/.claude}/agents/<lane>.md` 실경로) 내용을
+  섞는다 — 정의가 바뀌면 다른 입력이다. blob 은 `git ls-files -s`·`git ls-tree -r` 한 번씩으로 읽는다. 집계는 `lane-cache-measure.py`.
+- **basis 분류 근거**:
+  - `files`(기본 — code-reviewer·secret-scanner·vault-linter·카테고리·프로필이 더한 lane): 그 lane 이 받는 파일 목록의 내용이 입력이다.
+  - `tree`(test-runner): 테스트는 바뀐 파일만이 아니라 트리 전체에 의존한다 — 스냅숏 트리 sha.
+  - `round`(pr-quality·requirements-tracer): 본문·커밋 메시지·브랜치 전체(+ 계획 파일)에 의존한다 — 기존 `roundDigest`.
+  - `uncacheable`(qa-runner·qa-reviewer·vault-sync·crossrepo-impact): 배포 상태·원격·다른 레포에 의존해 레포 내용으로 입력을 정할 수 없다 — null.
+- **왜 artifact 가 아니라 로그인가**: 분류 artifact 의 sha256 은 워크플로 인자(`classificationSha256`)와 기록 단계 대조에 쓰인다. 거기 넣으면
+  측정용 필드가 워크플로·영수증 계약으로 번진다. 측정에는 로그로 충분하고, 로그는 판정에 개입하지 않는다(`_pf_log` 원칙). 계산 실패는 그 lane 의
+  `error` 와 stderr 로 남고 분류는 그대로 간다.
+- **집계의 PASS 결합**: record 이벤트의 `classificationId` 는 branch+contentDigest 라 PR 모드에서 본문만 고친 라운드들이 같은 값을 가져 라운드를
+  가리키지 못한다. 그래서 같은 repo+branch+kind 의 record 직전 마지막 round 를 그 record 의 라운드로 보고, `classificationId` 는 대조에만 쓴다(불일치는 결합하지 않고 센다).
+- **회귀**: `meta-test/engine.sh` 「lane 입력 다이제스트 (laneInputs)」 — 결정성 · lane 밖 파일만 바뀌면 files lane 의 t 유지(secret-scanner 는 바뀜) ·
+  lane 파일 변경 · 정의 변경 · artifact·stdout 미포함 · 계산 실패 · 집계 픽스처 로그.
+- **어디**: `classify.sh`, `lane-cache-measure.py`, `SKILL.md`(관측 로그), `docs/backlog.md`(측정 항목). `ENGINE_VERSION` 은 그대로(관측 로그 필드와 측정 도구 —
+  영수증·프로필 계약 무관). README 하네스 뷰는 입력(agents·훅 등록)이 그대로라 바뀌지 않는다.
+
 ### 기록 미실행은 NOT_RUN — 실행 표식
 
 - **왜**: 워크플로 안 기록 에이전트(haiku)가 `receipt.sh record` 를 돌리지 않고 구조화 출력의 종료코드를 지어 보고하는 일이 있었다
