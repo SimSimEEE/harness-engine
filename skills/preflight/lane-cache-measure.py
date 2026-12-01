@@ -8,20 +8,28 @@ usage: lane-cache-measure.py [--log <경로>] [--since YYYY-MM-DD] [--include-fi
 
 라운드: round 이벤트를 (repo, branch, kind, roundDigest) 로 합친 것이다(classify.sh CONTRACT round-logged-at-classify 의
   dedupe 규칙 — 고친 것 없는 재분류는 같은 라운드다). 앞서 나온 키의 이벤트는 mergedEvents 로만 센다.
+  kind 는 분류 모드 그대로다 — `all` 라운드와 같은 내용의 `commit` 라운드는 합치지 않는다. 고르는 lane 집합이
+  달라(all 은 secret-scanner 가 늘 돈다) 한 라운드의 laneInputs 로 다른 라운드를 대신할 수 없다.
   roundDigest 가 없는 이벤트는 각자 한 라운드다. 라운드의 laneInputs 는 그 키에서 처음 laneInputs 를 가진 이벤트의 것이다.
 
 대상: laneInputs 가 있는 라운드. lane·변형(t 대상만 / d 기준+대상)마다
   rounds     그 변형 키가 null 이 아닌 (라운드, lane) 수 — 분모. round 이벤트 수가 아니다
   hitAny     같은 lane·같은 키가 앞선 라운드에 있었다
   hitPass    같은 lane·같은 키의 앞선 라운드가 그 lane PASS 로 기록됐고, 그 기록이 지금 라운드보다 앞이다
-             출처별로 나눈다: sameKind(같은 kind 의 재라운드) · commitToPr(commit 라운드 → pr 라운드 이월) · other
+             출처별로 나눈다: sameKind(같은 kind 의 재라운드) · commitToPr(commit 라운드 → pr 라운드 이월) · other.
+             출처 판정에서 `all` 라운드는 commit 쪽으로 본다(all 분류는 commit 기록에만 쓰인다 — pf_ok_modes) —
+             all↔commit 은 sameKind, all → pr 은 commitToPr 다
   hitWaived  hitPass 가 아니면서 같은 키의 앞선 라운드가 waived PASS(`laneDetail[lane].waived`)로만 기록됐다 —
              원래 판정이 WARNING 이라 캐시해도 되는 PASS 가 아니므로 hitPass 에 넣지 않는다
   추정 절감 = hitPass 합 / rounds 합 — 분모를 늘 같이 낸다.
 
 PASS 결합 규칙 (record 이벤트에는 라운드를 가리키는 키가 없다):
   record 이벤트(`event=record, outcome=recorded`)의 `laneDetail[lane].status == "PASS"` 를 그 record 와 같은
-  repo+branch+kind 에서 **record 직전의 마지막 round 이벤트가 속한 라운드**(laneInputs 유무와 무관)의 PASS 로 본다.
+  repo+branch 에서, record 의 kind 를 받는 분류 모드(lib.sh `pf_ok_modes` 출력 — commit 은 `all commit`,
+  pr 은 `pr`) 중 어느 것이든 **record 직전의 마지막 round 이벤트가 속한 라운드**(laneInputs 유무와 무관)의
+  PASS 로 본다. round 의 kind 는 분류 모드라 `all` 일 수 있고 receipt.sh 는 그 기록을 kind=commit 으로 남기므로,
+  record 의 kind 하나로만 찾으면 `all` 라운드를 못 찾는다. 모드 집합은 이 스크립트에 적지 않고 같은 디렉터리의
+  lib.sh 를 source 해 얻는다(못 얻으면 rc=2).
   합쳐진 재분류 이벤트가 직전이면 그 이벤트가 합쳐진 라운드다.
   record 의 `classificationId` 는 branch+contentDigest 라 한 라운드를 가리키지 못한다 — PR 모드에서 본문만 고친
   라운드들이 같은 값을 갖는다. 그래서 결합 키로 쓰지 않고 대조에만 쓴다: 직전 라운드와 값이 다르면 결합하지 않고
@@ -33,6 +41,7 @@ import collections
 import datetime
 import json
 import os
+import subprocess
 import sys
 
 FIXTURE_PREFIXES = ('/private/var/folders/', '/var/folders/')
@@ -59,18 +68,37 @@ def _since_ts(s):
     return int(d.timestamp())
 
 
+LIB_SH = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib.sh')
+
+
+def _ok_modes_from_lib(kind):
+    """record kind 를 받는 분류 모드 집합 — 정본은 lib.sh `pf_ok_modes`. 여기 다시 적지 않는다."""
+    p = subprocess.run(['bash', '-c', '. "$1" && pf_ok_modes "$2"', '_', LIB_SH, str(kind)],
+                       capture_output=True, text=True)
+    modes = tuple(p.stdout.split())
+    if p.returncode != 0 or not modes:
+        raise RuntimeError(f'pf_ok_modes {kind!r} 를 못 얻었다 ({LIB_SH}, rc={p.returncode}): {p.stderr.strip()[:200]}')
+    return modes
+
+
+def _side(kind):
+    """hitPass 출처 판정용 — `all` 분류는 commit 기록에만 쓰이므로 commit 쪽으로 본다."""
+    return 'commit' if kind == 'all' else kind
+
+
 def _is_fixture(repo):
     return isinstance(repo, str) and repo.startswith(FIXTURE_PREFIXES)
 
 
-def measure(lines, since=None, include_fixtures=False):
+def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_lib):
     stats = collections.defaultdict(lambda: {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0,
                                                  'hitPassBy': collections.Counter()} for v in VARIANTS})
     errors = collections.Counter()
     seen = set()                                  # (lane, variant, key)
     passed = collections.defaultdict(set)         # (lane, variant, key) -> {round kind}
     waived = set()                                # (lane, variant, key) — waived PASS 로 기록된 키
-    last_round = {}                               # (repo, branch, kind) -> 라운드(대표 이벤트)
+    last_round = {}                               # (repo, branch, 분류 모드) -> (줄 순번, 라운드 대표 이벤트)
+    modes_of = {}                                 # record kind -> 받는 분류 모드 (pf_ok_modes 캐시)
     canon = {}                                    # (repo, branch, kind, roundDigest) -> 라운드(대표 이벤트)
     counted = set()                               # laneInputs 를 이미 센 라운드 키
     n = collections.Counter()
@@ -103,7 +131,7 @@ def measure(lines, since=None, include_fixtures=False):
                 n['rounds'] += 1
                 canon[rk] = e
             r = canon[rk]
-            last_round[rk[:3]] = r
+            last_round[rk[:3]] = (n['roundEvents'], r)
             li = r.get('laneInputs')
             if not isinstance(li, dict) or rk in counted:
                 continue
@@ -127,7 +155,7 @@ def measure(lines, since=None, include_fixtures=False):
                     kinds = passed.get(key)
                     if kinds:
                         s['hitPass'] += 1
-                        kind = e.get('kind')
+                        kind = _side(e.get('kind'))
                         src = ('sameKind' if kind in kinds
                                else 'commitToPr' if kind == 'pr' and 'commit' in kinds else 'other')
                         s['hitPassBy'][src] += 1
@@ -136,7 +164,12 @@ def measure(lines, since=None, include_fixtures=False):
                     seen.add(key)
         elif ev == 'record' and e.get('outcome') == 'recorded':
             n['records'] += 1
-            r = last_round.get((e.get('repo'), e.get('branch'), e.get('kind')))
+            kind = e.get('kind')
+            if kind not in modes_of:
+                modes_of[kind] = ok_modes(kind)
+            cands = [last_round[k] for k in ((e.get('repo'), e.get('branch'), m) for m in modes_of[kind])
+                     if k in last_round]
+            r = max(cands, key=lambda c: c[0])[1] if cands else None
             if r is None:
                 n['joinMissing'] += 1
                 continue
@@ -158,7 +191,7 @@ def measure(lines, since=None, include_fixtures=False):
                         if det.get('waived'):
                             waived.add((lane, v, rec[v]))
                         else:
-                            passed[(lane, v, rec[v])].add(r.get('kind'))
+                            passed[(lane, v, rec[v])].add(_side(r.get('kind')))
     lanes = {}
     tot = {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0, 'hitPassBy': collections.Counter()} for v in VARIANTS}
     for lane in sorted(stats):
@@ -213,7 +246,11 @@ def main(argv=None):
         print(f'로그를 못 읽었다: {a.log} ({e})', file=sys.stderr)
         return 1
     with f:
-        res = measure(f, _since_ts(a.since), a.include_fixtures)
+        try:
+            res = measure(f, _since_ts(a.since), a.include_fixtures)
+        except RuntimeError as e:
+            print(f'집계 실패: {e}', file=sys.stderr)
+            return 2
     res['log'] = a.log
     res['since'] = a.since
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else report(res))
