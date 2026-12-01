@@ -221,7 +221,8 @@ function autoRecordStatus(r, marker) {
 // 판정의 정본은 result.json 이고 그 실행 증거는 기록 단계(receipt.sh → tests-evidence.py)가 메인 세션 전사로 본다 — 여기는 결속만 본다.
 // CONTRACT: tests-synth-bound-to-classification
 // BEGIN tests-synth — meta-test 가 이 구간을 classification-load 구간과 함께 떼어 실행한다. 그 밖의 바깥 이름을 참조하지 마라.
-const TESTS_INVENTORY_CAP = 400;   // tracer 프롬프트에 싣는 테스트 목록 상한 — 넘으면 실패한 것 먼저, 나머지는 resultsPath 로 읽게 한다
+const TESTS_INVENTORY_CAP = 400;   // tracer 프롬프트에 싣는 테스트 목록 상한 — 넘으면 실패한 것 먼저, 나머지는 resultsPath 로 읽게 한다.
+                                   //  preflight-run.sh after-tests 도 같은 값으로 데이터 스크립트를 자른다
 async function loadTests(t, workflowFn, c) {
     if (t == null) return null;
     if (!t || typeof t !== 'object' || typeof t.nonce !== 'string' || typeof t.script !== 'string' || !t.script.trim()
@@ -249,6 +250,8 @@ async function loadTests(t, workflowFn, c) {
     const ptItems = Array.isArray(pt?.items) ? pt.items : [];
     const closedTested = ptItems.filter(i => i?.status === 'closed').map(i => ({
         ref: i.ref, test: (i.test ?? []).join(', '), ran: true, passed: true, evidence: `inventory: ${i.evidence ?? ''}`, deterministic: true }));
+    // after-tests 가 데이터 스크립트 크기 한도 때문에 이미 잘랐으면 inventoryTotal 이 전체 건수다
+    const total = Number.isInteger(r.inventoryTotal) && r.inventoryTotal > inv.length ? r.inventoryTotal : inv.length;
     const shown = inv.length > TESTS_INVENTORY_CAP
         ? [...inv.filter(x => !x.passed), ...inv.filter(x => x.passed)].slice(0, TESTS_INVENTORY_CAP) : inv;
     return {
@@ -262,7 +265,10 @@ async function loadTests(t, workflowFn, c) {
             ...(pt ? { planTests: { planId: pt.planId, inventoryComplete: pt.inventoryComplete,
                                     items: ptItems.map(i => ({ ref: i.ref, status: i.status, test: i.test, evidence: i.evidence })) } } : {}),
             inventory: shown,
-            ...(shown.length < inv.length ? { inventoryTotal: inv.length, inventoryNote: `전체 ${inv.length}건 중 ${shown.length}건 — 전체는 ${r.resultsPath}/result.json 의 inventory` } : {}),
+            // 데이터 스크립트 예산 때문에 findings 도 잘렸으면 그 사실과 원본 자리를 함께 싣는다
+            ...(Number.isInteger(r.findingsTotal) && r.findingsTotal > (r.findings ?? []).length
+                ? { findingsTotal: r.findingsTotal, findingsNote: `참고 지적 전체 ${r.findingsTotal}건 중 ${(r.findings ?? []).length}건 — 전체는 ${r.resultsPath}/result.json 의 findings` } : {}),
+            ...(shown.length < total ? { inventoryTotal: total, inventoryNote: `전체 ${total}건 중 ${shown.length}건(실패 → 변경 테스트 파일 → 나머지 순) — 전체는 ${r.resultsPath}/result.json 의 inventory` } : {}),
         },
     };
 }

@@ -26,6 +26,8 @@
 #     PASS     → {"action":"workflow", scriptPath, args(+tests:{nonce,resultSha256,script,sha256}), selected, summary}
 #                args.tests.script 는 워크플로가 workflow({scriptPath}) 로 읽는 데이터 스크립트다 — status·tree·non-blocking findings·
 #                metrics·mutations·inventory 를 담는다(분류 데이터 스크립트와 같은 이유로 바이트가 모델을 거치지 않게 한다).
+#                inventory 는 실패 → 이 분류의 test-runner 파일 → 나머지 순 앞 400건이고, 잘랐으면 inventoryTotal 을 단다 —
+#                workflow({scriptPath}) 한도(UTF-8 524,288바이트) 안에 들게 한다.
 #     FALLBACK → {"action":"workflow", …, args(+testsFallback:{nonce,resultSha256,runner})} — 러너를 정하지 못했다. test-runner 에이전트가 돈다.
 #     FAIL     → {"action":"tests-failed", round, nonce, resultsPath, failed[{rule,file,symbol,summary,log,tail}], findingIds,
 #                 recurrence, priorFile, next} — 워크플로를 띄우지 않는다. 그 nonce 의 스냅숏은 거둔다.
@@ -204,6 +206,11 @@ def recurrence(prior, current, files):
     return {'recurred': [k for k in pri if k in cur], 'resolved': [k for k in gone if seen(k)],
             'unchecked': [k for k in gone if not seen(k)], 'new': [k for k in current if k not in set(pri)]}
 
+# 데이터 스크립트 크기 — workflow({scriptPath}) 는 UTF-8 524,288바이트까지 받는다(2026-12-01 실측: 524,288 통과·524,289 거부,
+#  한글 180,000자 = 539,850바이트 거부 → 글자가 아니라 바이트). 예산은 여유를 둔 값이다.
+TESTS_DATA_BUDGET = 480_000
+TESTS_INVENTORY_CAP = 400   # preflight.js TESTS_INVENTORY_CAP 과 같은 값 — tracer 프롬프트에 싣는 상한
+
 def tail(path, n=8, cap=800):
     try:
         t = open(path, 'rb').read()[-20000:].decode('utf-8', 'replace')
@@ -302,18 +309,41 @@ if st == 'PASS':
                                                           else f"new {len(x.get('new') or [])} preexisting {len(x.get('preexisting') or [])}"))
     for su in res.get('suites') or []:
         parts.append(f"{su.get('name')}: exit {su.get('exit')} {su.get('summary') or ''}".strip())
-    payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
-               'findings': [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs],
-               'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'), 'inventory': res.get('inventory') or [],
-               'resultsPath': c['resultDir'],
-               # 결정론으로 닫힌 계획 테스트 항목 — preflight.js 가 tracer 의 상류 보고(tested[]·planTests)에 싣는다
-               **({'planTests': plan_tests} if plan_tests else {})}
-    text = json.dumps(payload, ensure_ascii=False)
-    body = ('export const meta = { name: "preflight-tests-data", '
-            'description: "run-tests result digest carried as one string literal (no agents)" };\n'
-            f'return {json.dumps(text, ensure_ascii=True)};\n')
+    # 데이터 스크립트는 workflow({scriptPath}) 의 크기 한도(UTF-8 524,288바이트, 2026-12-01 실측) 안에 들어야 한다. inventory 는
+    #  실패 → 이 분류의 test-runner 파일 → 나머지 순으로 앞 TESTS_INVENTORY_CAP 건만 싣고, 전체 건수를 inventoryTotal 로 단다
+    #  (전체는 resultsPath/result.json — 그 바이트는 resultSha256 으로 결속돼 있다). 그래도 예산을 넘으면 inventory·findings 를 반씩 줄인다.
+    inv = res.get('inventory') or []
+    tfs = set(state.get('testFiles') or [])
+    inv_sorted = ([x for x in inv if not x.get('passed')] + [x for x in inv if x.get('passed') and x.get('file') in tfs]
+                  + [x for x in inv if x.get('passed') and x.get('file') not in tfs])
+    keep_inv = min(len(inv), TESTS_INVENTORY_CAP)
+    fl = [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs]
+    keep_fs = len(fl)
+    while True:
+        payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
+                   'findings': fl[:keep_fs], 'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'),
+                   'inventory': inv_sorted[:keep_inv], 'resultsPath': c['resultDir'],
+                   # 결정론으로 닫힌 계획 테스트 항목 — preflight.js 가 tracer 의 상류 보고(tested[]·planTests)에 싣는다
+                   **({'planTests': plan_tests} if plan_tests else {})}
+        if keep_inv < len(inv):
+            payload['inventoryTotal'] = len(inv)
+        if keep_fs < len(fl):
+            payload['findingsTotal'] = len(fl)
+        text = json.dumps(payload, ensure_ascii=False)
+        # ensure_ascii=False — 한도는 바이트라 한글을 \uXXXX(6바이트)로 풀지 않고 UTF-8(3바이트)로 둔다
+        body = ('export const meta = { name: "preflight-tests-data", '
+                'description: "run-tests result digest carried as one string literal (no agents)" };\n'
+                f'return {json.dumps(text, ensure_ascii=False)};\n').encode('utf-8')
+        if len(body) <= TESTS_DATA_BUDGET:
+            break
+        if keep_inv > 0:
+            keep_inv //= 2
+        elif keep_fs > 0:
+            keep_fs //= 2
+        else:
+            die(f'테스트 결과 데이터 스크립트가 inventory·findings 없이도 {len(body)}바이트다(예산 {TESTS_DATA_BUDGET}) — mutations 를 확인해라')
     dest = os.path.join(os.path.realpath(state['clsDir']), 'claude-preflight.tests.wf.js')
-    write_atomic(dest, body.encode('ascii'))
+    write_atomic(dest, body)
     o = json.loads(json.dumps(wfo))
     o['args']['tests'] = {'nonce': nonce, 'resultSha256': sha, 'script': dest,
                           'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}

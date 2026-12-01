@@ -968,6 +968,14 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   결과 객체 동일성(`r === testsIn.report`)으로 갈랐는데 실제 Workflow 런타임은 thunk 결과를 복사해 넘겨 표시가 빠졌고, 기록이 `tests-marker-missing` 으로
   거부됐다(메인의 실제 끝-대-끝 1회). meta-test 스텁도 결과를 JSON 왕복해 넘기게 바꿨다. 에이전트가 구조화 출력에 via 를 적어도 표시가 되지 않는다.
   requirements-tracer 는 합성 보고(tested[] = 변이 하네스 결과, inventory 는 400건 상한 — 실패 먼저, 전체는 resultsPath)를 상류 보고로 받는다.
+- **데이터 스크립트 크기 한도**: `workflow({scriptPath})` 는 UTF-8 **524,288바이트**까지 받는다(실측: 524,288B 통과·524,289B 거부, 한글 180,000자 =
+  539,850B 거부 — 글자가 아니라 바이트). 처음 구현은 inventory 전체를 싣고 리터럴을 `ensure_ascii=True` 로 써서 jest 7,096건(한국어 이름) 레포에서
+  1,250,203B(inventory 1,174,536B)가 돼 적재가 실패했고, test-runner 가 ERROR → tracer 의 test 항목이 MISSING 으로 게이트가 FAIL 했다.
+  이제 after-tests 가 inventory 를 **실패 → 이 분류의 test-runner 파일 → 나머지** 순 앞 400건(preflight.js 상한과 같은 값)만 싣고 잘랐으면
+  `inventoryTotal` 을 단다. 리터럴은 `ensure_ascii=False`(UTF-8) 로 쓰고, 그래도 예산 480,000B 를 넘으면 inventory·findings 를 반씩 줄인다(`findingsTotal` — 합성 보고가 `findingsNote` 로 원본 자리를 함께 싣는다).
+  전체 목록은 `resultsPath/result.json` 에 있고 그 바이트는 `resultSha256` 으로 결속돼 있어 무결성 대조는 그대로다. 합성 lane 은 `inventoryTotal` 을
+  전체 건수로 보고한다. 「claim 관련 항목만」 안은 택하지 않았다 — claim 과 테스트 이름의 대조는 tracer 의 판단이라 엔진이 미리 고르면 빠뜨릴 수 있다.
+  대신 변경 테스트 파일을 앞에 두고 나머지는 result.json 으로 읽게 했다. meta-test TW19.
 - **표시 우회 차단**: 실행 방식은 분류 artifact 의 `laneMeta.test-runner.testsMode` 에 둔다(PF_TESTS → 프로필 `testsMode` → 기본 deterministic,
   근거는 `testsModeBasis`). 기록은 결정론 모드인데 표시가 없으면 `tests-evidence.py verify` 를 `expect=FALLBACK` 으로 불러 그 nonce 의 실행이
   정본 명령으로 돌았고 결과가 FALLBACK 이라는 증거가 있을 때만 에이전트 경로 기록을 받는다. 아니면 `tests-marker-missing`(`cause` 에 검증 사유 —
