@@ -818,3 +818,28 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   게이트를 드러내는 문장은 검사기가 잡지 않고 에이전트 판단에 남는다. vault 문서의 같은 규칙(`agents/vault-linter.md`·`vault-sync.md`)은 이 검사기가 보지 않는다.
 - **회귀**: `meta-test/engine.sh` 「PR 본문·제목의 lane 이름 (body/gate-terms)」 — 차단·lane 정의 레포 advisory·일부 lane 만 정의한 레포의 다른 lane 이름 advisory·vault 의 `vault-sync` advisory·vault 의 다른 lane 이름 차단·보통 용어 무지적·제목·MAPPING 키 대조(10개)·`--rules`·MAPPING 못 읽음.
 - **어디**: `pr-format-check.sh`, `preflight.js`(어휘 설명), `agents/pr-quality.md`. `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관).
+
+### 분류기는 레포 루트에서 git 을 부른다 — 하위 디렉터리 호출의 스냅숏 어긋남
+
+- **왜**: `classify.sh` 의 git 헬퍼는 받은 디렉터리로 `git -C` 를 한다. 그 디렉터리가 레포 하위 디렉터리면 `ls-files`·`ls-tree -r` 는
+  하위 트리만 상대경로로 내고 `diff … -- <경로>` 의 pathspec 도 cwd 기준이 된다. 변경 목록(`diff --name-only`)은 루트 기준이라 스냅숏
+  목록(SNAP)과 어긋났다. 스크래치 레포(루트 `package.json` test 스크립트 + `src/x.ts` 로직 변경 + 루트 미추적 파일)를 `sub/` 에서
+  분류하면 루트 호출과 비교해 `untrackedCount` 1→0, test-runner `tscOnly` false→true, 기준선 커밋 있음→null 이었다(commit·pr 둘 다).
+  `category.sh`(같은 코드)는 이 엔진 레포를 `skills/` 에서 조회하면 shell-tool 이 아니라 generic 으로 답했다.
+- **집합(스크래치 레포에서 루트 vs `sub` 실행으로 확인)**:
+  - cwd 기준: `ls-files`(`-z`·`--others`·`-s`), `ls-tree -r`, `diff … -- <경로>` 의 pathspec, `<rev>:./<경로>`(이 파일은 쓰지 않는다).
+  - 루트 기준: `diff --name-only`(`--cached`·범위), `diff-index`·`diff-tree` 출력, `cat-file` 의 `:<경로>`·`<rev>:<경로>`(`./` 없이).
+  - 무관: `rev-parse`(`--show-toplevel`·`HEAD^{tree}`), `write-tree`, `merge-base`, `log`(경로 없음), `symbolic-ref`, `remote get-url`.
+    `rev-parse --git-common-dir` 은 상대경로(`../.git`)를 내지만 코드가 받은 디렉터리로 결합해 같은 경로가 된다.
+  - 분류기 안 자리: SNAP(`ls-files`/`ls-tree`) → `snap_has`·`snap_read`·`snap_under` 를 쓰는 판정 전부(카테고리 소속, package.json·tsconfig·
+    pytest 설정·테스트 파일 탐지, 기준선), `untracked_count`, `diff -- <경로>`(의존성 줄 판정·로직 판정·QA 줄 수), `pf_index_digest` 의 HEAD 없는 분기(`ls-files -s`).
+    `_lane_inputs` 는 이미 루트로 부르고 있었다.
+- **무엇**: 루트를 구한 직후 `DIR = root` 로 정규화했다(안 A) — 이후의 git 호출과 `DIR` 를 받는 하위 도구(plan.sh·secret-scan.sh·claim-verify.sh·
+  `pf_index_digest`·mutate.sh `--origin` 문자열)가 전부 루트에서 돈다. 자리마다 루트로 돌리는 안(B)은 고칠 곳이 여덟 자리(위 cwd 기준 호출)이고 다음에 더하는
+  호출이 같은 결함을 다시 낸다. 안 A 에서 바뀌는 출력은 없다: artifact 의 `repo` 는 원래 루트(`R`)였고, artifact 위치는 bash 단계의
+  `--absolute-git-dir`(cwd 무관)이며, 하위 도구는 모두 스스로 루트를 구하거나 cwd 무관한 명령만 쓴다. 하위 디렉터리 호출의 artifact 가 루트 호출과 같아질 뿐이다.
+- **훅**: `category-context.sh`·`preflight-gate.sh` 는 이미 `--show-toplevel` 로 루트를 넘긴다. `receipt.sh` 는 받은 디렉터리를 그대로
+  `classify.sh category` 에 넘기므로 이 수정으로 함께 닫힌다.
+- **회귀**: `meta-test/engine.sh` 「classify: 레포 하위 디렉터리에서 불러도 루트와 같은 분류」 — commit·pr 에서 runNonce 를 뺀 artifact 동일
+  (루트 값 `untrackedCount` 1 · `tscOnly` false · 기준선 있음) · `category.sh` 하위 디렉터리 조회가 shell-tool.
+- **어디**: `classify.sh`. `ENGINE_VERSION` 은 그대로(루트 호출 결과는 그대로, 영수증·프로필 계약 무관).
