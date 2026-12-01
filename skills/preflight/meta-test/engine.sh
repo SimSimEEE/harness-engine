@@ -2861,9 +2861,9 @@ _pp=$(node "$T/stub-prompts.cjs" "$PJ" "$RV/c4.json" 2>/dev/null)
 # 기록 단계: 확정된 하네스를 test-runner 가 부르지 않으면 거부한다 (suite-not-run)
 python3 -c 'import json,sys; json.dump({"planId":"rv-1","cmd":"true","mutations":[{"name":"K","refs":["R1/test#1"],"patches":[{"file":"src/modules/a/api.ts","find":"x = 2","replace":"x = 3"}]}]}, open(sys.argv[1],"w"))' "$_rvm"
 VAULT_DIR="$RV/no-vault" VAULT_EXEMPT="rvchain/origin" "$CL" "$RV/r" pr > "$RV/c3.json" 2>/dev/null
-_mutr(){ python3 - "$RV/c3.json" "$1" "$2" <<'ZT'
+_mutr(){ python3 - "$RV/c3.json" "$1" "$2" "${3:-}" <<'ZT'
 import json, os, sys
-cj, d, trcmd = sys.argv[1:4]
+cj, d, trcmd, trres = sys.argv[1:5]
 os.makedirs(d, exist_ok=True)
 c = json.load(open(cj))
 lanes = list(dict.fromkeys(list(c["selected"]) + [l for ch in c["sequential"] for l in ch]))
@@ -2874,6 +2874,8 @@ for l in lanes:
     cmd = trcmd if l == "test-runner" else "grep -n x src/"
     rows = [row(t0, {"type": "tool_use", "id": l + "a", "name": "Bash", "input": {"command": cmd}}),
             row(rep, {"type": "tool_use", "id": "o_" + l, "name": "StructuredOutput", "input": {"lane": l, "verdict": "PASS", "findings": []}})]
+    if l == "test-runner" and trres:   # 셋째 인자: 회귀 명령 호출의 오류 결과 content(JSON)
+        rows.insert(1, row(t0, {"type": "tool_result", "tool_use_id": l + "a", "is_error": True, "content": json.loads(trres)}))
     open(os.path.join(d, f"agent-{l}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 ZT
   _ml=$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); L=list(c["selected"]); [L.extend(ch) for ch in c.get("sequential") or []]; print(json.dumps({l:{"status":"PASS"} for l in dict.fromkeys(L)}))' "$RV/c3.json")
@@ -2883,6 +2885,16 @@ case "$(_mutr "$T/mu-skip" "npx jest")" in refused:suite-not-run) ok "test-runne
   *) ng "변이를 돌리지 않은 게이트가 기록된다 ($(_mutr "$T/mu-skip" "npx jest"))" "refused:suite-not-run";; esac
 case "$(_mutr "$T/mu-run" "bash $MU --origin $RV/r $_rvm /tmp/wt-x")" in recorded:*) ok "하네스를 부른 게이트는 기록된다";;
   *) ng "하네스를 부른 게이트를 거부한다 ($(_mutr "$T/mu-run" "bash $MU --origin $RV/r $_rvm /tmp/wt-x"))" "recorded";; esac
+# 오류 결과: 종료코드로 끝난 호출은 실행이고, 권한 거부처럼 돌지 않은 호출은 실행이 아니다 (content 는 문자열·블록 목록 둘 다)
+_mud='"Permission for this action was denied by the safety check."'
+case "$(_mutr "$T/mu-deny" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" "$_mud")" in refused:suite-not-run) ok "권한 거부로 끝난 하네스 호출은 실행으로 세지 않는다";;
+  *) ng "거부된 하네스 호출을 실행으로 센다 ($(_mutr "$T/mu-deny" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" "$_mud"))" "refused:suite-not-run";; esac
+case "$(_mutr "$T/mu-deny-l" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" "[{\"type\": \"text\", \"text\": $_mud}]")" in refused:suite-not-run) ok "블록 목록 형태의 거부 결과도 실행으로 세지 않는다";;
+  *) ng "블록 목록 형태의 거부 결과를 실행으로 센다" "refused:suite-not-run";; esac
+case "$(_mutr "$T/mu-exit" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" '"Exit code 1\nFAIL x"')" in recorded:*) ok "0 아닌 종료코드로 끝난 하네스 호출은 실행으로 센다";;
+  *) ng "종료코드로 끝난 하네스 호출을 실행에서 뺀다 ($(_mutr "$T/mu-exit" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" '"Exit code 1\nFAIL x"'))" "recorded";; esac
+case "$(_mutr "$T/mu-exit-l" "bash $MU --origin $RV/r $_rvm /tmp/wt-x" '[{"type": "text", "text": "Exit code 1\nFAIL x"}]')" in recorded:*) ok "블록 목록 형태의 종료코드 결과도 실행으로 센다";;
+  *) ng "블록 목록 형태의 종료코드 결과를 실행에서 뺀다" "recorded";; esac
 rm -f "$_rvm"
 unset PF_PLANS
 

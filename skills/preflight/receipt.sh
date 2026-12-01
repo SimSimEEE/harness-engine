@@ -749,6 +749,17 @@ def _origin_read(name, inp, origin):
             return 1
     return 0
 
+# 오류로 끝난 호출 중 실행된 것은 결과가 `Exit code N` 으로 시작한다(0 아닌 종료). 그 밖의 오류 결과
+# (권한 거부·분류기 차단·입력 검증 실패)는 명령이 돌지 않은 것이다. 실측: test-runner 스위트 호출 4,426건 중
+# 오류 결과 62건 — 56건은 종료코드 결과라 실행으로 세고, 6건은 미실행이라 뺀다.
+_EXITED = re.compile(r'\s*Exit code \d+')
+def _result_text(c):
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return ''.join(x.get('text') or '' for x in c if isinstance(x, dict) and x.get('type') == 'text')
+    return ''
+
 def _scan_transcripts(d):
     """워크플로 전사에서 lane 별 실행 사실을 뽑는다. {lane: {calls, errors, first, last}}"""
     import glob as _g
@@ -763,7 +774,7 @@ def _scan_transcripts(d):
         # lane 귀속은 **수락된 출력**에만 근거한다. 거절된 호출의 lane 을 받으면 baseline 이
         # lane="test-runner" 로 거절당한 전사의 도구호출이 test-runner 증거에 합산돼
         # no-lane-evidence 가 우회된다. 수락된 것이 하나도 없으면 이 전사는 귀속하지 않는다.
-        cmds = []      # 실행한 명령 — 회귀 명령이 실제로 돌았는지 기록 단계가 본다
+        cmds = {}      # tool_use_id → 실행한 명령 — 회귀 명령이 실제로 돌았는지 기록 단계가 본다
         cand = {}      # tool_use_id → (timestamp, verdict)
         rejected = set()
         try: lines = open(f, errors='ignore').read().splitlines()
@@ -801,7 +812,7 @@ def _scan_transcripts(d):
                         # 규칙·근거·실측은 _LIVE 정의. 히어독 본문은 파일로 쓰인 것이라 뺀다.
                         _cmd = (b.get('input') or {}).get('command') or ''
                         if isinstance(_cmd, str) and _cmd:
-                            cmds.append(_HEREDOC.sub(' ', _cmd))
+                            cmds[b.get('id') or f'_pos{len(cmds)}'] = _HEREDOC.sub(' ', _cmd)
                         if isinstance(_cmd, str) and _LIVE.search(_HEREDOC.sub(' ', _cmd)):
                             live += 1
                         # 크롬 세션 — 규칙은 _LIVE 정의 위. 호스트는 Bash 쪽과 같이 보지 않는다.
@@ -814,6 +825,9 @@ def _scan_transcripts(d):
                 elif b.get('type') == 'tool_result' and b.get('is_error'):
                     errors += 1
                     if b.get('tool_use_id') in cand: rejected.add(b['tool_use_id'])
+                    # CONTRACT: suites-run-is-counted — 실행되지 않은 호출은 명령에서 뺀다 (_EXITED 정의 참고)
+                    elif b.get('tool_use_id') in cmds and not _EXITED.match(_result_text(b.get('content'))):
+                        del cmds[b['tool_use_id']]
         # CONTRACT: rejected-excluded
         accepted = [v for k, v in cand.items() if k not in rejected]
         # 판정 자신의 시각으로 고른다. 도구호출 시각(last)을 쓰면 판정 시각과 어긋난다.
@@ -825,7 +839,7 @@ def _scan_transcripts(d):
         if lane:
             e = out.setdefault(lane, {'calls': 0, 'errors': 0, 'live': 0, 'originReads': 0, 'first': None, 'last': None, 'reported': None, 'reportedAt': '', 'cmds': []})
             e['calls'] += calls; e['errors'] += errors; e['live'] += live; e['originReads'] += oreads
-            e['cmds'].extend(cmds)
+            e['cmds'].extend(cmds.values())
             # 한 lane 에 전사가 여럿인 경우는 **재실행·재시도**다 — 시간 축이라 나중 것이 맞다.
             # 동률이면 심각도로 가른다 (fail-closed) — 그러지 않으면 glob 순서가 판정을 바꾼다.
             if reported:
