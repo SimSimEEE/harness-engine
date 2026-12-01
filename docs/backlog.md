@@ -24,6 +24,18 @@ PR 게이트가 커밋 게이트에서 이미 PASS 한 lane 을 같은 입력으
 → 판단 기준: hitPass 비율이 낮으면 lane 캐시를 넣지 않는다 — 결속·무효화 규칙이 늘리는 표면이 절감보다 크다.
 높으면 t·d 중 어느 변형으로 결속할지(리뷰어가 diff 를 보므로 d 가 보수적이다)와 그 lane 들을 정해 설계 항목을 연다.
 
+**중간 실측 (2026-12-01, 이틀치 — 판단은 12-08 재측정 뒤)**: 라운드 133 · 작업 디렉터리 47곳.
+
+```bash
+$ python3 skills/preflight/lane-cache-measure.py --since 2026-12-01
+추정 절감(t) = hitPass (라운드, lane) / non-null (라운드, lane) = 59/265 (22.3%)
+추정 절감(d) = hitPass (라운드, lane) / non-null (라운드, lane) = 55/265 (20.8%)
+```
+
+- hitPass 는 전부 commit→pr 이월이고 같은 kind 재라운드는 0 — 캐시가 맞는 자리는 "커밋 게이트에서 PASS 한 트리를 PR 게이트가 다시 돈다" 하나다.
+- lane 별(t): test-runner 32/93 (34.4%) · code-reviewer 18/68 (26.5%) · secret-scanner 6/24 · vault-linter 3/14 · pr-quality·requirements-tracer 0.
+- 시간은 test-runner 가 가장 무겁지만 로그에 lane 소요 시간이 없어 시간 절감은 재지 못했다 — 라운드 수 비율이 시간 비율과 같다고 보지 않는다.
+
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
 
