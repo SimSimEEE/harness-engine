@@ -187,6 +187,21 @@ def run_one(job):
     # 실행마다 고유 runId — 없으면 겹친 실행이 분류의 runNonce 로 같은 스냅숏 폴더를 쓴다
     args['runId'] = f'flip-{tag}-{n}-{i}'
     args['autoRecord'] = False   # 측정 실행은 영수증을 남기지 않는다(워크플로 안 기록을 끈다)
+    # 스냅숏은 워크플로가 만들지 않는다 — prepare 와 같은 함수(preflight-run.sh snapshots)로 실행마다 따로 만든다.
+    #  겹친 실행이 한 체크아웃을 나눠 쓰면 test-runner·변이 하네스가 서로의 파일을 건드린다. 기록을 하지 않으므로 끝나면 여기서 지운다.
+    made = []
+    cls = args.get('classification') or {}
+    if (cls.get('snapshot') or {}).get('checkout'):
+        cf = os.path.join(base, f'run-{i}.cls.json')
+        json.dump(cls, open(cf, 'w'), ensure_ascii=False)
+        sp = subprocess.run(['bash', os.path.join(wfdir, 'preflight-run.sh'), 'snapshots', cls['repo'], cf], capture_output=True, text=True)
+        try:
+            got = json.loads(sp.stdout) if sp.returncode == 0 else {}
+        except ValueError:
+            got = {}
+        if not got: got = {'snapshots': {}, 'snapshotError': f'preflight-run.sh snapshots 실패: {(sp.stderr or "").strip()[-200:]}'}
+        args.update(got)
+        made = [x['path'] for x in (got.get('snapshots') or {}).values()]
     wr = os.path.join(base, f'run-{i}.wf.js')
     # 인자는 리터럴로 담는다 — 헤드리스 세션에 JSON 을 중계시키면 문자열로 넘어가 워크플로가 args 를 못 읽는다
     open(wr, 'w').write(
@@ -202,9 +217,13 @@ def run_one(job):
            '--add-dir', OUT, '--add-dir', wfdir]
     if agents_file: cmd += ['--agents', agents_file]
     log = os.path.join(logs, f'run-{n}-{i}.log')
-    with open(log, 'w') as lf:
-        rc = subprocess.run(cmd, cwd=OUT, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
-        lf.write(f'\nexit={rc}\n')
+    try:
+        with open(log, 'w') as lf:
+            rc = subprocess.run(cmd, cwd=OUT, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+            lf.write(f'\nexit={rc}\n')
+    finally:
+        for sp in made:
+            subprocess.run(['bash', os.path.join(wfdir, 'snapshot.sh'), 'remove', cls['repo'], sp], capture_output=True)
     return n, i, res, log, valid(res)
 
 print(f'실행 {len(todo)}건 (입력 {len(names)}개 × k={k}, 읽히는 결과 제외) · 동시 {jobs} · 모델 {model}'

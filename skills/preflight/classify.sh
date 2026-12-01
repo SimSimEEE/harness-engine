@@ -145,7 +145,7 @@ untracked_count = len(git_z('ls-files', '--others', '--exclude-standard', '-z'))
 _SNAP_REV = 'HEAD' if MODE == 'pr' else ''          # '' 는 인덱스(`:경로`)다
 SNAP = set(git_z('ls-tree', '-r', '--name-only', '-z', 'HEAD') if MODE == 'pr' and has_head
            else [] if MODE == 'pr' else git_z('ls-files', '-z'))
-# 회귀 명령 안의 스냅숏 경로 자리. 워크플로가 snapshot.sh 로 만든 경로로 바꿔 넣는다(preflight.js 와 같은 값).
+# 회귀 명령 안의 스냅숏 경로 자리. 워크플로가 prepare 에게서 받은 스냅숏 경로(args.snapshots)로 바꿔 넣는다(preflight.js 와 같은 값).
 SNAP_TOKEN = '<스냅숏>'
 def snap_has(rel):
     return rel in SNAP
@@ -1300,7 +1300,8 @@ if MODE != 'pr' and not index_tree:
     sys.exit(1)
 
 # ── 스냅숏(#8 P2): lane 이 내용을 읽고 명령을 돌릴 체크아웃. 분류기는 **무엇을** 풀지만 정한다 —
-#    만들고 대조하고 지우는 것은 워크플로가 snapshot.sh 로 한다(분류기를 여러 번 돌려도 부수효과가 없다).
+#    만드는 것은 preflight-run.sh prepare(snapshot.sh create), 받은 값의 대조는 워크플로, 지우는 것은 기록 성공·다음 prepare 다
+#    (DECISIONS.md 2026-12-01 「스냅숏은 prepare 가 만든다」). 분류기 자신은 만들지 않는다(여러 번 돌려도 부수효과가 없다).
 #    tree: 커밋 모드는 인덱스 트리, PR 모드는 HEAD 트리(D1). checkout: 명령을 돌릴 lane(test-runner)이
 #    있을 때만 체크아웃을 만든다 — 나머지 lane 은 트리 참조(`git show <tree>:<경로>`)로 읽는다.
 #    baseline: tsc/jest 기준선을 잴 커밋. 스냅숏에 package.json 이 있을 때만 의미가 있다.
@@ -1574,7 +1575,7 @@ _payload_obj = {
     'indexTree': index_tree,
     # 인덱스에 없는 미추적 파일 수. 정보일 뿐 판정에 쓰지 않는다(#8 D2).
     'untrackedCount': untracked_count,
-    # lane 이 읽을 스냅숏 — 무엇을 풀지(트리)와 체크아웃이 필요한지. 경로는 워크플로가 만든다.
+    # lane 이 읽을 스냅숏 — 무엇을 풀지(트리)와 체크아웃이 필요한지. 경로는 preflight-run.sh prepare 가 만들어 args.snapshots 로 넘긴다.
     'snapshot': snapshot_info,
     'hasHead': has_head,
     'head': head_sha,

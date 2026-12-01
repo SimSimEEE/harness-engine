@@ -1402,6 +1402,18 @@ if wt_diff:
     if len(wt_diff) > 20: print(f"    … 외 {len(wt_diff) - 20}개")
     print("  고친 뒤 `git add` 를 잊은 내 파일이 있으면 add 하고 classify.sh 부터 다시 실행해라 (분류 뒤 인덱스가 바뀌면 재분류).")
 PY
+    _rc=$?
+    # CONTRACT: record-reaps-own-snapshots
+    # 기록이 성공하면 그 분류의 스냅숏(prepare 가 runNonce 로 등록한 것)을 지운다 — 워크플로는 셸이 없어 스스로 지우지 못한다.
+    #  key 는 이 기록이 쓴 분류의 runNonce 라 같은 레포에서 겹쳐 도는 다른 분류의 스냅숏은 고르지 않는다.
+    #  정리 결과는 stderr 로만 낸다(stdout 의 `recorded:` 줄 계약 무관). 실패해도 기록은 이미 끝났다 — 남은 것은 다음 prepare 의 나이 기준 정리가 거둔다.
+    if [ "$_rc" = 0 ]; then
+        _snkey=$(CLS="$classify" python3 -c 'import json,os
+try: print(str(json.loads(os.environ["CLS"]).get("runNonce") or ""))
+except Exception: print("")' 2>/dev/null)
+        [ -z "$_snkey" ] || "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/snapshot.sh" reap "$dir" "--key=$_snkey" >&2
+    fi
+    exit "$_rc"
     ;;
 report)
     # 머지 확인을 요청할 때 함께 보이는 한 덩어리 (SKILL § 0). 판정하지 않고 기록된 것을 말한다.
