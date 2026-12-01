@@ -12,6 +12,9 @@
 #       prepare 가 메인에 낼 명령과 기록 단계가 전사에서 찾는 명령이 이 함수 하나에서 나온다. 엔진 경로는 이 파일의 **실경로**
 #       (심링크를 푼 디렉터리)다 — 설치 심링크로 부른 prepare 와 레포 경로로 부른 receipt.sh 가 같은 문자열을 얻는다.
 #       --snapshots 파일 자리는 `<공통 gitdir>/claude-preflight.tests/<nonce>.snapshots.json` 로 고정한다 — prepare 가 그 자리에 쓴다.
+#   tests-evidence.py plan-tests        (preflight-run.sh after-tests 가 부른다)
+#       stdin JSON {"classify":{…}, "result":<result.json>} → stdout JSON — 계획 테스트 사전 점검(아래 plan_tests). exit 0 · 입력 오류 2.
+#       verify 도 같은 함수로 evidence.planTests 를 낸다(머지 보고의 닫힘 수).
 #   tests-evidence.py verify <repo>     (receipt.sh record 가 부른다)
 #       stdin JSON {"classify":{…}, "lane":<lanes 의 test-runner 항목>, "transcripts":<워크플로 전사 디렉터리|"">, "recordTs":<epoch 초>,
 #                   "expect"?:"FALLBACK"}
@@ -247,6 +250,92 @@ def _st(v):
     return (v.get('status') if isinstance(v, dict) else v) or ''
 
 
+# ── 계획 테스트 사전 점검 — 계획의 `how: test` 항목이 지목한 테스트(`test`)를 result.json 의 inventory 와 대조한다 ─────────────
+# CONTRACT: plan-test-match-is-one-function
+# after-tests(워크플로를 띄울지)와 receipt.sh record(머지 보고의 닫힘 수)가 **이 함수 하나로** 판정한다 — 두 자리가 각자 대조하면
+#  "게이트는 닫혔다고 했는데 보고는 열렸다" 가 된다. 근거는 DECISIONS.md 2026-12-01 「계획 닫힘 사전 점검」.
+#
+# 적용: 분류가 requirements-tracer 를 골랐고(PR·all 게이트 + 계획 FOUND) laneMeta.test-runner.planTest 에 항목이 있을 때만.
+#  커밋 게이트·계획 없음·DANGLING·UNREADABLE 은 tracer 가 선택되지 않으므로 점검하지 않는다.
+# 대조 규칙(값 `<파일>::<이름>` 하나마다):
+#  - 파일은 inventory 의 file 과 글자 그대로 같아야 한다(레포 상대경로). 이름은 공백 연속을 한 칸으로 접은 뒤
+#    ① inventory name 과 같거나, ② 같은 것이 없으면 name 이 `<이름>: ` 로 시작하는 항목들(meta-test 의 `TW4: …` 줄)이 대응이다.
+#    describe 경로는 생략하지 않는다 — 제목만으로 고르면 다른 describe 의 같은 제목이 대신 닫는다.
+#  - inventory name 형식: jest --json 은 fullName(ancestorTitles 와 title 을 **공백 한 칸**으로 이은 것, 없으면 ' > ' 로 이음) ·
+#    node TAP 은 `suite > sub > test` · meta-test 회귀 명령은 ✅/❌ 줄의 글자(file 은 회귀 명령 스크립트 경로).
+#    pytest·unittest·jest 텍스트·그 밖의 회귀 명령은 이름 목록을 내지 않는다(result.inventoryGaps).
+# 항목 판정(값 여럿이면 가장 나쁜 것): not-run > failed > undecided > closed.
+#  closed    모든 값에 대응이 있고 전부 통과 — tracer 가 다시 판정하지 않는다
+#  failed    대응 중 실패가 있다 — blocking 실패면 이미 tests-failed 다(중복 지적 없음). 기준선 실패면 tracer 가 inventory 로 본다
+#  not-run   대응이 없고, 그 파일이 inventory 에 있거나 이번 실행의 목록이 완전하다(inventoryGaps 가 빈 목록) → blocking plan-test-not-run
+#  undecided 대응이 없지만 그 파일이 목록에 없고 목록이 불완전하다 — "안 돌았다" 고 단정할 수 없어 tracer 몫으로 둔다
+#  mutation  변이 확인 항목 — 변이 하네스(tested[])가 닫는다. unbound — `test` 가 없다(tracer 몫, 이전과 같다)
+_TREF = re.compile(r'^([^\s:][^:]*?)::(.*\S.*)$', re.S)
+
+
+def _norm(x):
+    return ' '.join(str(x).split())
+
+
+def plan_tests(cls, res):
+    cls = cls if isinstance(cls, dict) else {}
+    res = res if isinstance(res, dict) else {}
+    tm = ((cls.get('laneMeta') or {}).get('test-runner') or {})
+    pt = tm.get('planTest') or {}
+    if 'requirements-tracer' not in (cls.get('selected') or {}):
+        return {'applies': False, 'reason': 'requirements-tracer 가 선택되지 않았다(커밋 게이트·계획 없음)'}
+    if not pt.get('items'):
+        return {'applies': False, 'reason': '계획에 테스트 항목이 없다'}
+    inv = [x for x in (res.get('inventory') or []) if isinstance(x, dict)]
+    gaps = res.get('inventoryGaps')
+    complete = isinstance(gaps, list) and not gaps
+    by_file = {}
+    for x in inv:
+        by_file.setdefault(str(x.get('file') or ''), []).append(x)
+    mut = set(((tm.get('mutations') or {}).get('refs')) or [])
+    rank = {'not-run': 3, 'failed': 2, 'undecided': 1, 'closed': 0}
+    items = []
+    for it in pt['items']:
+        ref = it.get('ref')
+        vs = it.get('test') if isinstance(it.get('test'), list) else []
+        row = {'ref': ref, 'id': it.get('id'), 'test': vs}
+        if ref in mut:
+            row.update(status='mutation', evidence='변이 확인 항목 — 변이 하네스가 닫는다')
+        elif not vs:
+            row.update(status='unbound', evidence='계획에 test 지목이 없다 — tracer 가 inventory 로 대응시킨다')
+        else:
+            worst, ev, cand, miss = 'closed', [], [], []
+            for v in vs:
+                m = _TREF.match(v)
+                f, nm = (m.group(1).strip(), _norm(m.group(2))) if m else ('', '')
+                es = by_file.get(f, [])
+                hit = [e for e in es if _norm(e.get('name')) == nm] or [e for e in es if _norm(e.get('name')).startswith(nm + ': ')]
+                if hit:
+                    bad = [e for e in hit if not e.get('passed')]
+                    st = 'failed' if bad else 'closed'
+                    ev.append(f"{v} → " + '; '.join(f"{'통과' if e.get('passed') else '실패'} {e.get('name')}" for e in hit[:3])
+                              + (f' 외 {len(hit) - 3}건' if len(hit) > 3 else ''))
+                elif es or complete:
+                    st = 'not-run'
+                    miss.append(f)
+                    ev.append(f"{v} → 이번 실행 목록에 없다" + (f" (그 파일에서 실행된 {len(es)}건)" if es else
+                                                          " (그 파일의 테스트가 하나도 실행되지 않았다)"))
+                    cand += [str(e.get('name')) for e in es[:5]]
+                else:
+                    st = 'undecided'
+                    ev.append(f"{v} → 목록에 그 파일이 없고 이번 실행의 목록이 불완전하다({', '.join(map(str, gaps or ['inventoryGaps 없음']))})")
+                worst = st if rank[st] > rank[worst] else worst
+            row.update(status=worst, evidence=' | '.join(ev)[:600])
+            if worst == 'not-run':
+                row['missingFiles'] = miss
+                if cand:
+                    row['candidates'] = cand[:5]
+        items.append(row)
+    pick = lambda st: [r['ref'] for r in items if r['status'] == st]
+    return {'applies': True, 'planId': pt.get('planId'), 'inventoryComplete': complete, 'items': items,
+            'closed': pick('closed'), 'notRun': pick('not-run'), 'failed': pick('failed'), 'undecided': pick('undecided')}
+
+
 def verify(repo, payload):
     cls = payload.get('classify') if isinstance(payload.get('classify'), dict) else {}
     lane = payload.get('lane') if isinstance(payload.get('lane'), dict) else {}
@@ -354,10 +443,16 @@ def verify(repo, payload):
     elif st != 'PASS' and _st(lane) in OK_STATUS and not lane.get('waived'):
         return no('concealed-promotion', 'result-status',
                   [f"test-runner: 결과 status={st} 인데 waived 없이 {_st(lane)} 로 기록"], status=st)
-    return {'ok': True, 'evidence': {'via': 'run-tests' if expect != 'FALLBACK' else 'run-tests-fallback', 'nonce': nonce,
-                                     'resultSha256': sha, 'status': st,
-                                     'source': how, 'files': len(files), 'startAt': starts[0]['ts'], 'doneAt': last['ts'],
-                                     'calls': len(starts) + len(waits)}}
+    ev = {'via': 'run-tests' if expect != 'FALLBACK' else 'run-tests-fallback', 'nonce': nonce,
+          'resultSha256': sha, 'status': st,
+          'source': how, 'files': len(files), 'startAt': starts[0]['ts'], 'doneAt': last['ts'],
+          'calls': len(starts) + len(waits)}
+    # 계획 테스트 사전 점검 — 검증한(sha 대조한) 결과로 다시 계산한다. 머지 보고의 닫힘 수가 이것을 쓴다(after-tests 와 같은 함수).
+    if expect != 'FALLBACK':
+        pt = plan_tests(cls, res)
+        if pt.get('applies'):
+            ev['planTests'] = {k: pt.get(k) for k in ('planId', 'closed', 'notRun', 'failed', 'undecided')}
+    return {'ok': True, 'evidence': ev}
 
 
 def main():
@@ -379,7 +474,16 @@ def main():
             return 2
         print(json.dumps(verify(sys.argv[2], payload if isinstance(payload, dict) else {}), ensure_ascii=False))
         return 0
-    print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json', file=sys.stderr)
+    if len(sys.argv) == 2 and sys.argv[1] == 'plan-tests':
+        try:
+            payload = json.load(sys.stdin)
+        except Exception as e:
+            print(f'tests-evidence: 입력 JSON 을 읽지 못했다: {e}', file=sys.stderr)
+            return 2
+        payload = payload if isinstance(payload, dict) else {}
+        print(json.dumps(plan_tests(payload.get('classify'), payload.get('result')), ensure_ascii=False))
+        return 0
+    print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}', file=sys.stderr)
     return 2
 
 

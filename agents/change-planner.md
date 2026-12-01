@@ -66,7 +66,8 @@ marker 시점         → 요청 로컬 값이 아니라 영속된 상태로 판
     "claim": "같은 취소 요청이 두 번 와도 환불은 정확히 한 번 일어난다",
     "rationale": "왜 이게 참이어야 하는가",
     "verification": [                            // 이 claim 을 어떻게 닫을 것인가
-      { "how": "test", "what": "중복 요청 2회 → 환불 호출 1회" },
+      { "how": "test", "what": "중복 요청 2회 → 환불 호출 1회",
+        "test": "src/refund.spec.ts::RefundService retries once" },   // 선택 — 닫을 테스트 지목(아래)
       { "how": "test", "what": "timeout 후 재시도 → 중복 환불 없음" },
       { "how": "qa",   "what": "dev 에서 부분 실패 후 재시도" }
     ]
@@ -85,6 +86,12 @@ marker 시점         → 요청 로컬 값이 아니라 영속된 상태로 판
 **ID 는 계약이다.** `R1`·`I1` 은 이후 `requirements-tracer` 가 구현·테스트·QA 를 이 ID 로 묶는
 기준점이다. 계획을 고칠 때 **기존 ID 의 의미를 바꾸지 마라** — 바뀌었으면 새 ID 를 발급하고
 옛 ID 는 `outOfScope` 로 옮겨라. ID 재사용은 추적을 조용히 망가뜨린다.
+
+**`how: test` 항목에는 `test` 를 채워라**(강제는 아니다). 값은 `<레포 상대 파일>::<테스트 이름>` 또는 그 목록이고, 이름은 러너가 내는
+전체 이름이다 — jest 는 describe 와 제목을 공백 한 칸으로 이은 fullName, node `--test` 는 `suite > test`. describe 를 빼지 마라.
+PR 게이트가 이 값을 실행 목록과 기계로 대조해, 대응 테스트가 실행되지 않으면 워크플로 전에 막고(`plan-test-not-run`) 통과하면
+그 항목을 tracer 대신 닫는다. 아직 없는 테스트라면 구현자가 그 이름으로 쓰게 될 이름을 적는다. 승인 대상이라 바꾸면 재승인이다.
+"변이 확인" 항목에는 쓰지 않는다(변이 명세가 닫는다).
 
 `how` 는 `test` | `qa` | `review` | `manual` 넷뿐이다. `review` 는 사람 눈으로만 확인 가능한 것,
 `manual` 은 자동화 불가를 명시적으로 인정하는 것이다 — 남용하면 tracer 가 아무것도 못 닫는다.

@@ -1003,3 +1003,42 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **어디**: `preflight-run.sh`(prepare·after-tests·tests_gate), `run-tests.py`, `tests-evidence.py`, `receipt.sh`(CONTRACT tests-marker-required-in-deterministic-mode),
   `classify.sh`(CONTRACT tests-mode-in-classification, 프로필 키 `testsMode`), `preflight.js`(tests-synth), `snapshot.sh`(등록 실패 주입 자리), SKILL.md § 2·§ 4·관측 로그.
   `ENGINE_VERSION` 2.8 → 2.9 — 프로필에 선택 키 `testsMode` 가 생겼다(옛 엔진은 이 키를 가진 프로필을 거부한다).
+
+### 계획 닫힘 사전 점검 — 계획의 test 지목을 inventory 와 기계로 대조한다
+
+- **왜**: PR 게이트의 requirements-tracer 가 낸 지적 중 "계획의 `R*/test#*` 항목에 대응하는 테스트가 돌지 않았다(ran=false)" 꼴이 많다는
+  관측이 있었다(메인 세션의 관측 — 이 절에서 수를 새로 재지 않았다). 이 판정은 테스트 이름만 알면 기계로 된다. 지금까지는 워크플로를 다 띄운 뒤
+  에이전트가 판정했다.
+- **계획 스키마**: `how: test` 항목에 선택 필드 `test` — `<파일>::<테스트 이름>` 문자열 또는 그 목록. `plan.sh check` 가 형식을 본다
+  (`verification/test` — 이름 없음·절대경로·`./`·`..`·빈 이름·빈 목록·중복, `verification/test-how` — test 가 아닌 항목에 씀). 강제하지 않는다.
+  `plan.sh test` 가 항목에 `test`(목록)를 싣고, `plan.sh claims` 가 claim 별 검증 참조(`refs`)를 더 낸다.
+- **승인 대상에 넣었다**: `claims_digest` 는 requirements·invariants 전체(verification[] 포함)를 덮으므로 `test` 를 바꾸면 `approval: CHANGED` 다.
+  변이 명세처럼 계획 옆에 두는 안을 검토했으나 택하지 않았다 — 지목한 테스트가 통과하면 tracer 가 그 항목을 다시 판정하지 않으므로, 지목을
+  승인 없이 바꿀 수 있으면 아무 통과 테스트에 묶어 항목을 닫는 길이 열린다. 대가: 이름을 틀리게 적은 계획은 테스트를 그 이름에 맞추거나 재승인해야 한다.
+- **대조 규칙**(`tests-evidence.py plan_tests` 하나 — CONTRACT: plan-test-match-is-one-function): 파일은 inventory file 과 글자 그대로, 이름은 공백 연속을
+  접은 뒤 정확히 같거나, 같은 것이 없으면 `<이름>: ` 로 시작하는 항목들(meta-test 의 `TW4: …` 줄)이다. describe 경로는 생략하지 않는다 —
+  제목만으로 고르면 다른 describe 의 같은 제목이 대신 닫는다. 이름 형식은 해석기가 정한다: jest `--json` 은 fullName(ancestorTitles 와 title 을
+  **공백 한 칸**으로, fullName 이 없으면 ` > `로), node TAP 은 Subtest 경로를 ` > ` 로, meta-test 회귀 명령은 `✅`/`❌` 줄 글자(file 은 회귀 명령 스크립트).
+  pytest·unittest·jest 텍스트·그 밖의 회귀 명령은 실패 이름만 읽고 통과 목록을 내지 않는다 — run-tests.py 가 그런 실행을 `result.inventoryGaps` 에 남긴다.
+- **판정**: 값마다 대응이 있고 전부 통과 → closed(결정론 닫힘) · 대응 중 실패 → failed(blocking 실패면 이미 tests-failed 다 — 따로 지적하지 않는다.
+  기준선 실패면 tracer 가 inventory 로 본다) · 대응 없음이고 그 파일이 목록에 있거나 목록이 완전(`inventoryGaps` 가 빈 목록) → not-run ·
+  대응 없음이고 판단할 수 없음 → undecided(tracer 몫) · 변이 확인 항목 → mutation(변이 하네스 몫) · `test` 없음 → unbound(이전과 같다).
+  옛 result.json(`inventoryGaps` 없음)은 불완전으로 본다.
+- **자리**: `after-tests` 의 PASS 분기. 적용 조건은 분류가 requirements-tracer 를 골랐고 test-runner 메타에 계획 테스트 항목이 있는 것 — PR·all 게이트 +
+  계획 FOUND 다. not-run 이 하나라도 있으면 `action=tests-failed`(`failed[].rule = plan-test-not-run`, `planNotRun`, 꼬리에 그 파일에서 돈 이름 최대 5개),
+  워크플로를 띄우지 않는다. 지적 symbol 은 참조의 `/`·`#` 를 `-` 로 바꾼 값이다(findingId 가 마지막 `#` 뒤만 쓰면 claim 끼리 겹친다).
+  `recurrence` 는 이 지적을 파일 범위와 무관하게 "본 것" 으로 센다(after-tests·preflight.js 둘 다). PASS 면 데이터 스크립트에 `planTests` 를 싣고,
+  preflight.js 가 closed 항목을 합성 보고 `tested[]` 에 `deterministic: true` 로 더하며 tracer 프롬프트에 "결정론으로 닫힌 테스트 항목 — 다시 판정하지 마라" 줄을 넣는다.
+- **커밋 게이트는 점검하지 않는다**: 커밋 게이트에는 tracer 가 없고, 계획의 테스트는 브랜치의 뒤 커밋에서 쓰이는 일이 흔하다 — 커밋마다 막으면
+  중간 커밋이 전부 plan-test-not-run 으로 걸린다(거짓 차단). 이득은 PR 게이트 한 라운드를 앞당기는 것뿐이라 위험이 크다고 판단했다.
+  참고로만 보여 주는 안도 지금은 넣지 않았다 — 필요해지면 non-blocking 지적으로 더한다.
+- **기록과 보고**: `tests-evidence.py verify` 가 sha 를 대조한 result.json 으로 같은 함수를 다시 돌려 `evidence.planTests`(closed·notRun·failed·undecided)를
+  낸다. `receipt.sh` 의 추적 요약은 claim 의 verify 축 항목(qa 밖의 test·review·manual 참조)이 **전부** 결정론 닫힘이면 tracer 판정과 무관하게 verify 를
+  닫힘으로 센다 — 게이트가 tracer 에게 "다시 판정하지 마라" 고 넘긴 항목을 보고가 다시 열지 않게 한다. review·manual 항목이 섞이면 tracer 판정을 따른다.
+  `report pr` 은 "테스트 항목 K개는 결정론으로 닫힘" 과, tracer 판정을 덮은 claim 이 있으면 그 ID 를 함께 낸다.
+- **회귀**: `meta-test/plan-tests.sh` PT1~PT8 — 형식(정상·잘못된 7꼴)·digest(CHANGED)·`plan.sh test` 전달 · 이름 대조(합성: jest·TAP·접두·실패·불완전·변이·unbound·
+  tracer 없음) · inventoryGaps · 실제 해석기(parse_jest_json·parse_tap 픽스처) · 끝-대-끝 PR 게이트(대응 없음 → tests-failed·워크플로 없음 / 통과 →
+  planTests·tracer 프롬프트·tested[] deterministic / 기록 단계 재계산 / 지목 없음 → unbound / 계획 없음·DANGLING·커밋 게이트 → 점검 없음) · 보고 닫힘 수.
+- **어디**: `plan.sh`(check·how_items·claims), `run-tests.py`(inventoryGaps), `tests-evidence.py`(plan_tests·plan-tests·verify), `preflight-run.sh`(after-tests),
+  `preflight.js`(RULES·tests-synth·tracer 프롬프트·recurrence), `receipt.sh`(_trace_summary·report pr), agents/change-planner.md·requirements-tracer.md,
+  skills/plan/SKILL.md, SKILL.md § 2. `ENGINE_VERSION` 은 그대로 — 계획 check 는 모르는 키를 거부하지 않아 옛 엔진도 `test` 가 든 계획을 받고, 프로필 스키마는 바뀌지 않았다.

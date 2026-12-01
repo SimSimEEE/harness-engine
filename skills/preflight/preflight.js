@@ -244,6 +244,11 @@ async function loadTests(t, workflowFn, c) {
         : null;
     if (why) return { error: why };
     const inv = Array.isArray(r.inventory) ? r.inventory : [];
+    // 계획 테스트 사전 점검(tests-evidence.py plan_tests) — 통과로 닫힌 항목은 tested[] 에 실행 근거와 함께 싣는다(tracer 가 다시 판정하지 않는다)
+    const pt = r.planTests && typeof r.planTests === 'object' ? r.planTests : null;
+    const ptItems = Array.isArray(pt?.items) ? pt.items : [];
+    const closedTested = ptItems.filter(i => i?.status === 'closed').map(i => ({
+        ref: i.ref, test: (i.test ?? []).join(', '), ran: true, passed: true, evidence: `inventory: ${i.evidence ?? ''}`, deterministic: true }));
     const shown = inv.length > TESTS_INVENTORY_CAP
         ? [...inv.filter(x => !x.passed), ...inv.filter(x => x.passed)].slice(0, TESTS_INVENTORY_CAP) : inv;
     return {
@@ -253,7 +258,9 @@ async function loadTests(t, workflowFn, c) {
             findings: (r.findings ?? []).map(f => ({ id: f.rule, rule: f.rule, file: f.file ?? '', symbol: f.symbol ?? '', blocking: false, summary: f.summary ?? '' })),
             metrics: r.metrics || undefined,
             // 변이 하네스의 참조별 결과 — tracer 가 테스트 축을 이것으로 닫는다(run-tests.py judge_mutation 이 MUTATION·REF 줄에서 옮긴다)
-            tested: Array.isArray(r.mutations?.tested) ? r.mutations.tested : [],
+            tested: [...(Array.isArray(r.mutations?.tested) ? r.mutations.tested : []), ...closedTested],
+            ...(pt ? { planTests: { planId: pt.planId, inventoryComplete: pt.inventoryComplete,
+                                    items: ptItems.map(i => ({ ref: i.ref, status: i.status, test: i.test, evidence: i.evidence })) } } : {}),
             inventory: shown,
             ...(shown.length < inv.length ? { inventoryTotal: inv.length, inventoryNote: `전체 ${inv.length}건 중 ${shown.length}건 — 전체는 ${r.resultsPath}/result.json 의 inventory` } : {}),
         },
@@ -393,6 +400,7 @@ const RULES = {
         'regression-suite': '분류기가 준 회귀 명령 중 **테스트 러너가 아닌** 스크립트(계약 검사·meta-test 등)가 실패했다. 회귀 명령이 테스트 러너(jest·node --test 등)면 new-test-failure 다. file 은 그 스크립트의 레포 상대경로',
         'preexisting-failure': '기준선에서도 실패하던 것이다 (blocking=false)',
         'not-verified': '검사를 하지 못했다 — 체크아웃·기준선 없음, 변이 하네스 실행 불가, 검사한 설치본이 레포와 다름 등',
+        'plan-test-not-run': '결속된 계획의 how: test 항목이 test 로 지목한 테스트가 이번 실행 목록(inventory)에 없다. 결정론 점검(after-tests)이 내는 지적이다 — file 은 지목한 테스트 파일, symbol 은 계획 참조(R2-test-1 꼴)',
         'other': '위 어디에도 맞지 않는다',
     },
 };
@@ -1313,6 +1321,13 @@ function laneMetaBlock(lane) {
                         ? `test-runner 는 이번 게이트에서 돌지 않았다 (${m.planTest.testRunnerNotSelected}). 테스트 항목은 MISSING 으로 두고 그 사유를 note 에 적어라.\n`
                         : `ran=true·passed=true 이고 test 가 지목 가능하면 FOUND, ran=true·passed=false 는 실패, 그 밖이거나 보고에 없으면 MISSING 이다. ` +
                           `판정 근거로 그 test·evidence 를 claims[].note 에 **인용**해라. 테스트를 직접 돌리거나 spec 존재만으로 메우지 마라.\n`) +
+                    // 계획 테스트 사전 점검 — 계획이 지목한(test 필드) 테스트를 하네스가 inventory 와 대조해 통과로 닫은 항목. CONTRACT: plan-test-match-is-one-function
+                    ((testsIn?.report?.planTests?.items ?? []).some(i => i.status === 'closed')
+                        ? `**결정론으로 닫힌 테스트 항목 (하네스가 계획의 test 지목을 실행 목록과 대조함 — 다시 판정하지 마라):** ` +
+                          testsIn.report.planTests.items.filter(i => i.status === 'closed').map(i => i.ref).join(', ') + '\n' +
+                          `이 항목들은 test-runner 보고의 tested[] 에 deterministic=true 로 있다. 그 항목의 verify 판정은 FOUND 로 옮기고 evidence 를 note 에 인용만 해라. ` +
+                          `계획에 test 지목이 없는 항목(planTests.items 의 status=unbound)과 undecided·failed 항목은 이전처럼 inventory 로 대응시켜 판정한다.\n`
+                        : '') +
                     (m.planTest.mutations?.status === 'FOUND'
                         ? `변이 확인 항목(${m.planTest.mutations.refs.join(', ')})은 test-runner 가 게이트 안에서 변이 하네스로 실행한다 — ` +
                           `tested[] 의 evidence 가 \`MUTATION <name> killed\` 줄이면 그 변이가 테스트를 실패시켰다는 실행 근거다. ` +
@@ -1643,6 +1658,7 @@ function recurrence(prior, current, scope) {
         const lane = k.slice(0, k.indexOf(':')), id = k.slice(k.indexOf(':') + 1);
         const files = scope.get(lane);
         if (!files) return false;
+        if (lane === 'test-runner' && id.startsWith('plan-test-not-run@')) return true;   // 사전 점검은 계획 항목 전체를 매번 대조한다
         const at = id.indexOf('@');
         if (at < 0) return true;                         // 파일 없는 지적(브랜치·커밋 등)은 lane 이 돌았으면 본 것이다
         const file = id.slice(at + 1).split('#')[0];

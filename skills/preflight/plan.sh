@@ -11,7 +11,7 @@
 #   plan.sh review  <repo>                 결속된 계획이 리뷰로 닫으라고 한 항목을 참조(R2/review#1)와 함께 낸다
 #   plan.sh test    <repo>                 결속된 계획이 테스트로 닫으라고 한 항목을 참조(R2/test#1)와 함께 낸다
 #   plan.sh mutations <repo>               계획 옆 변이 명세(<planId>.mutations.json)를 검사해 경로·명령·닫을 참조를 낸다
-#   plan.sh claims  <repo>                 결속된 계획의 claim ID 목록 (requirements 다음 invariants 순)
+#   plan.sh claims  <repo>                 결속된 계획의 claim ID 목록 (requirements 다음 invariants 순) + claim 별 검증 참조(refs)
 #
 # 본체:   ${PF_PLANS:-~/.claude/plans}/<org>/<repo>/<planId>.json   (origin 이 없으면 _local/<디렉터리명>)
 # 포인터: <git-common-dir>/claude-plans/<branch>.json = {"kind":"pointer","planId":"..."}
@@ -234,6 +234,38 @@ _HOW = ('test', 'qa', 'review', 'manual')
 _MANUAL_MAX = 0.3
 _ITEM_ID = {'requirements': re.compile(r'^R[1-9][0-9]*$'), 'invariants': re.compile(r'^I[1-9][0-9]*$')}
 
+# `test` — `how: test` 항목이 어느 테스트로 닫히는지 지목한다(선택). 값은 `<파일>::<테스트 이름>` 문자열 또는 그 목록이다.
+#  파일은 레포 상대경로, 이름은 run-tests 결과 inventory 의 name 과 같은 형식이다(대조 규칙은 tests-evidence.py plan_tests).
+#  PR 게이트가 이 값을 inventory 와 기계로 대조해, 대응 테스트가 실행되지 않았으면 워크플로 전에 막고(plan-test-not-run)
+#  통과했으면 그 항목을 tracer 대신 닫는다. 그래서 이 값은 claim 과 함께 **승인 대상**이다 — claims_digest 가 verification[]
+#  전체를 덮으므로 바꾸면 approval 이 CHANGED 가 된다(다른 테스트로 바꿔 묶는 것이 재승인 없이 일어나지 않는다).
+_TEST_REF = re.compile(r'^(?P<file>[^\s:][^:]*?)::(?P<name>.*\S.*)$', re.S)
+
+def test_values(t):
+    """`test` 값을 목록으로. 형식이 틀렸으면 None."""
+    vs = [t] if isinstance(t, str) else t if isinstance(t, list) else None
+    if not vs or not all(isinstance(x, str) for x in vs):
+        return None
+    return vs
+
+def test_field_errors(t, how):
+    out = []
+    if how != 'test':
+        return [('verification/test-how', f'test 필드는 how: test 항목에만 쓴다 (이 항목은 how: {how!r})')]
+    vs = test_values(t)
+    if vs is None:
+        return [('verification/test', 'test 는 `<파일>::<테스트 이름>` 문자열 또는 그 비지 않은 목록이어야 한다')]
+    for x in vs:
+        m = _TEST_REF.match(x)
+        f = m.group('file').strip() if m else ''
+        if not m or not f:
+            out.append(('verification/test', f'`<파일>::<테스트 이름>` 꼴이 아니다: {x!r}'))
+        elif os.path.isabs(f) or f.startswith('./') or '..' in f.split('/'):
+            out.append(('verification/test', f'파일은 레포 상대경로여야 한다(절대경로·./·.. 금지): {f!r}'))
+    if len(set(vs)) != len(vs):
+        out.append(('verification/test', 'test 목록에 같은 값이 겹친다'))
+    return out
+
 def check(d):
     errors, warnings = [], []
     def err(code, msg, ref=None): errors.append({'code': code, 'ref': ref, 'msg': msg})
@@ -278,6 +310,9 @@ def check(d):
                     hows.append(how)
                 if not (isinstance(v, dict) and isinstance(v.get('what'), str) and v['what'].strip()):
                     err('verification/what', '무엇을 확인하는지(what)가 비었다', vref)
+                if isinstance(v, dict) and 'test' in v:
+                    for code, msg in test_field_errors(v.get('test'), how):
+                        err(code, msg, vref)
     if not any(counts.values()):
         err('schema/no-claims', 'requirement·invariant 가 하나도 없다 — 추적할 것이 없다')
     manual = hows.count('manual')
@@ -358,8 +393,11 @@ def how_items(d, how):
             for v in (it.get('verification') if isinstance(it.get('verification'), list) else []):
                 if isinstance(v, dict) and v.get('how') == how:
                     k += 1
-                    items.append({'ref': f"{it['id']}/{how}#{k}", 'id': it['id'],
-                                  'claim': it.get('claim'), 'what': v.get('what')})
+                    x = {'ref': f"{it['id']}/{how}#{k}", 'id': it['id'], 'claim': it.get('claim'), 'what': v.get('what')}
+                    # 테스트 항목의 지목(`test`)은 그대로 목록으로 싣는다 — 형식 검사는 check 가 한다. 틀린 값은 싣지 않는다.
+                    if how == 'test' and test_values(v.get('test')) and not test_field_errors(v.get('test'), how):
+                        x['test'] = test_values(v.get('test'))
+                    items.append(x)
     return items
 
 def run_items(how):
@@ -443,7 +481,12 @@ def run_claims():
         emit({'status': 'UNREADABLE', 'planId': r.get('planId'), 'ids': [], 'reason': f'{type(e).__name__}: {e}'}); return
     ids = [it['id'] for key in _ITEM_ID for it in (d.get(key) if isinstance(d.get(key), list) else [])
            if isinstance(it, dict) and isinstance(it.get('id'), str)]
-    emit({'status': 'FOUND', 'planId': r.get('planId'), 'approval': r.get('approval'), 'ids': ids})
+    # claim 별 검증 항목 참조(R2/test#1 …) — 영수증이 결정론으로 닫힌 테스트 항목을 claim 의 verify 축에 반영할 때 쓴다.
+    refs = {}
+    for how in _HOW:
+        for i in how_items(d, how):
+            refs.setdefault(i['id'], []).append(i['ref'])
+    emit({'status': 'FOUND', 'planId': r.get('planId'), 'approval': r.get('approval'), 'ids': ids, 'refs': refs})
 
 if CMD == 'resolve':
     emit(resolve())

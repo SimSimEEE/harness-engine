@@ -564,7 +564,12 @@ class Worker:
                'snapshotErrors': {k: v for k, p, v in (('baseline', baseline, berr), ('mutation', mut, merr)) if v and not p}}
         self.berr = berr if not baseline else None
         inventory = []
+        # 테스트 이름 목록(inventory)을 내지 못한 실행 — 여기 하나라도 있으면 "목록에 없음" 이 "실행되지 않음" 을 뜻하지 않는다.
+        #  계획 테스트 사전 점검(tests-evidence.py plan_tests)이 이것으로 판단 가능 여부를 가른다. 목록을 내는 해석은 jest --json·
+        #  node TAP·meta-test(✅/❌ 줄)뿐이다 — pytest·unittest·jest 텍스트·그 밖의 회귀 명령은 실패 이름만 읽는다.
+        self.inv_gaps = []
         if not target:
+            self.inv_gaps.append('no-target')
             self.add('not-verified', '', '', True, f'검사 대상 체크아웃이 없다 — {terr}')
             res['runner'] = {'kind': 'none', 'basis': 'no-target-snapshot'}
             return self.finish(res, inventory)
@@ -717,6 +722,8 @@ class Worker:
                 ck['new'], ck['preexisting'] = d['new'], d['preexisting']
             if tp:
                 inventory += tp['inventory']
+            if not tp or kind not in ('jest', 'tap') or t['exit'] == 'timeout':
+                self.inv_gaps.append(f'runner:{runner["kind"]}')
             res['checks']['jest'] = ck
         else:
             res['checks']['jest'] = {'ran': False, 'reason': runner['kind'] + ':' + runner['basis']}
@@ -734,6 +741,9 @@ class Worker:
             t, b = tr(key, 'target'), tr(key, 'baseline')
             row.update(exit=t['exit'], durationMs=t['durationMs'], logSha256=t['logSha256'])
             rk = runner_kind(cmd)
+            lists = rk == 'tap' or (not rk and name == 'meta-test')   # 테스트 이름 목록을 내는 회귀 명령
+            if t['exit'] == 'timeout' or not lists:
+                self.inv_gaps.append(f'suite:{name}')
             if t['exit'] == 'timeout':
                 row['summary'] = 'timeout'
                 self.add('not-verified', sfile, '', True, f'{name}: 시간 한도(PF_TEST_DEADLINE) 안에 끝나지 않았다')
@@ -754,6 +764,8 @@ class Worker:
                                     lambda i: '', base_expected and rk in ('tap', 'jest-text'), sfile)
                 if tp:
                     inventory += tp['inventory']
+                else:
+                    self.inv_gaps.append(f'suite:{name}')
             else:
                 self.judge_plain(name, t, target, sfile, row, inventory)
             res['suites'].append(row)
@@ -789,6 +801,7 @@ class Worker:
             elif os.path.realpath(seen) != os.path.realpath(target):
                 self.add('not-verified', sfile, '', True, f'meta-test: 검사한 설치본이 스냅숏이 아니다 ({seen})')
             if not m:
+                self.inv_gaps.append(f'suite:{name}')
                 self.add('not-verified', sfile, '', True, f'meta-test: 요약 줄(통과 N / 실패 M)이 없다 (exit {t["exit"]})')
             for x in re.findall(r'^\s*(✅|❌) (.+)$', text, re.M):
                 inventory.append({'file': sfile, 'name': x[1].strip(), 'passed': x[0] == '✅'})
@@ -830,6 +843,7 @@ class Worker:
 
     def finish(self, res, inventory):
         res['inventory'] = sorted(inventory, key=lambda x: (x['file'], x['name'], x['passed']))
+        res['inventoryGaps'] = sorted(set(getattr(self, 'inv_gaps', None) or []))
         res['findings'] = [self.findings[k] for k in sorted(self.findings)]
         blocking = any(f['blocking'] for f in res['findings'])
         # FAIL 이 FALLBACK 보다 앞이다 — 러너를 못 정했어도 이미 잡힌 blocking(tsc·eslint·회귀 명령)을 에이전트 재실행으로 넘기면
