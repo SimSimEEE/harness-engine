@@ -1450,12 +1450,28 @@ for _k, _v in lanes.items():
         _detail[_k] = _e
     else:
         _detail[_k] = {'status': _v}
+# lane 캐시 절감을 시간으로 재려고 남긴다. first·last 를 채우는 곳은 둘이다.
+#   - 에이전트 lane(_scan_transcripts): 그 lane 전사들의 첫~마지막 도구 호출(판정 출력 제외) 사이 — 첫 호출 전과
+#     마지막 호출 뒤(판정을 쓰는 시간)의 모델 시간은 빠지고, 재시도 전사가 여럿이면 그 사이 공백이 들어간다.
+#   - 결정론 test-runner(run-tests): startAt~doneAt, 곧 테스트 실행의 벽시계 시간이다.
+# 읽을 수 없으면 None. 로그용이라 어떤 입력에도 예외를 내지 않는다.
+def _dur_sec(first, last):
+    try:
+        import datetime as _dt
+        a = _dt.datetime.fromisoformat(str(first).replace('Z', '+00:00'))
+        b = _dt.datetime.fromisoformat(str(last).replace('Z', '+00:00'))
+        d = int(round((b - a).total_seconds()))
+        return d if d >= 0 else None
+    except Exception:
+        return None
 _log('record', 'recorded',
      required=procedure['required'], recorded=procedure['recorded'],
      extraLanes=procedure['extraLanes'], notRun=sorted(skipped), waived=_waived,
      laneDetail=_detail,
      evidence={k: {'calls': v['calls'], 'errors': v['errors'], 'live': v.get('live', 0),
-                   'originReads': v.get('originReads', 0)}
+                   'originReads': v.get('originReads', 0),
+                   'first': v.get('first'), 'last': v.get('last'),
+                   'durSec': _dur_sec(v.get('first'), v.get('last')) if v.get('first') and v.get('last') else None}
                for k, v in (evidence or {}).items()} or None,
      plan=_plan().get('status'),
      files=len(((classify.get('files') or {}).get('all')) or []),

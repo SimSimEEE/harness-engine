@@ -22,6 +22,12 @@ usage: lane-cache-measure.py [--log <경로>] [--since YYYY-MM-DD] [--include-fi
   hitWaived  hitPass 가 아니면서 같은 키의 앞선 라운드가 waived PASS(`laneDetail[lane].waived`)로만 기록됐다 —
              원래 판정이 WARNING 이라 캐시해도 되는 PASS 가 아니므로 hitPass 에 넣지 않는다
   추정 절감 = hitPass 합 / rounds 합 — 분모를 늘 같이 낸다.
+  추정 절감 시간 = 결합된 라운드의 (라운드, lane) 중 record `evidence[lane].durSec` 가 있는 것만 모아
+             hitPass 인 쌍의 durSec 합 / 전체 쌍의 durSec 합. durSec 는 에이전트 lane 이면 그 lane 전사들의
+             첫~마지막 도구 호출(판정 출력 제외) 사이라 첫 호출 전과 마지막 호출 뒤의 모델 시간은 빠지고 재시도
+             전사 사이 공백은 들어간다. 결정론 test-runner(run-tests)면 테스트 실행의 벽시계 시간이다.
+             한 라운드에 기록이 여럿 결합되면 처음 것만 쓴다.
+             durSec 가 있는 record 가 하나도 없으면(필드 전 로그) 0% 가 아니라 계산 불가라고 낸다.
 
 PASS 결합 규칙 (record 이벤트에는 라운드를 가리키는 키가 없다):
   record 이벤트(`event=record, outcome=recorded`)의 `laneDetail[lane].status == "PASS"` 를 그 record 와 같은
@@ -92,7 +98,8 @@ def _is_fixture(repo):
 
 def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_lib):
     stats = collections.defaultdict(lambda: {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0,
-                                                 'hitPassBy': collections.Counter()} for v in VARIANTS})
+                                                 'hitPassBy': collections.Counter(),
+                                                 'durPairs': 0, 'durSec': 0, 'hitPassSec': 0} for v in VARIANTS})
     errors = collections.Counter()
     seen = set()                                  # (lane, variant, key)
     passed = collections.defaultdict(set)         # (lane, variant, key) -> {round kind}
@@ -101,6 +108,8 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
     modes_of = {}                                 # record kind -> 받는 분류 모드 (pf_ok_modes 캐시)
     canon = {}                                    # (repo, branch, kind, roundDigest) -> 라운드(대표 이벤트)
     counted = set()                               # laneInputs 를 이미 센 라운드 키
+    pairs = collections.defaultdict(dict)         # 라운드 키 -> {(lane, variant): hitPass 여부} — 시간 가중용
+    timed = set()                                 # durSec 를 이미 더한 라운드 키
     n = collections.Counter()
     for raw in lines:
         if not raw.strip():
@@ -131,7 +140,7 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                 n['rounds'] += 1
                 canon[rk] = e
             r = canon[rk]
-            last_round[rk[:3]] = (n['roundEvents'], r)
+            last_round[rk[:3]] = (n['roundEvents'], r, rk)
             li = r.get('laneInputs')
             if not isinstance(li, dict) or rk in counted:
                 continue
@@ -153,6 +162,7 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                     if key in seen:
                         s['hitAny'] += 1
                     kinds = passed.get(key)
+                    pairs[rk][(lane, v)] = bool(kinds)
                     if kinds:
                         s['hitPass'] += 1
                         kind = _side(e.get('kind'))
@@ -164,12 +174,16 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                     seen.add(key)
         elif ev == 'record' and e.get('outcome') == 'recorded':
             n['records'] += 1
+            ev_ = e.get('evidence') if isinstance(e.get('evidence'), dict) else {}
+            if any(_dur(x) is not None for x in ev_.values()):
+                n['recordsWithDurSec'] += 1
             kind = e.get('kind')
             if kind not in modes_of:
                 modes_of[kind] = ok_modes(kind)
             cands = [last_round[k] for k in ((e.get('repo'), e.get('branch'), m) for m in modes_of[kind])
                      if k in last_round]
-            r = max(cands, key=lambda c: c[0])[1] if cands else None
+            best = max(cands, key=lambda c: c[0]) if cands else None
+            r, rk = (best[1], best[2]) if best else (None, None)
             if r is None:
                 n['joinMissing'] += 1
                 continue
@@ -180,6 +194,17 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
             if not isinstance(li, dict):
                 continue
             n['recordsJoined'] += 1
+            if rk not in timed:
+                timed.add(rk)
+                for (lane, v), hit in pairs.get(rk, {}).items():
+                    d = _dur(ev_.get(lane))
+                    if d is None:
+                        continue
+                    s = stats[lane][v]
+                    s['durPairs'] += 1
+                    s['durSec'] += d
+                    if hit:
+                        s['hitPassSec'] += d
             for lane, det in (e.get('laneDetail') or {}).items():
                 if not (isinstance(det, dict) and det.get('status') == 'PASS'):
                     continue
@@ -193,20 +218,31 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                         else:
                             passed[(lane, v, rec[v])].add(_side(r.get('kind')))
     lanes = {}
-    tot = {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0, 'hitPassBy': collections.Counter()} for v in VARIANTS}
+    tot = {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0, 'hitPassBy': collections.Counter(),
+               'durPairs': 0, 'durSec': 0, 'hitPassSec': 0} for v in VARIANTS}
     for lane in sorted(stats):
         lanes[lane] = {}
         for v in VARIANTS:
             s = stats[lane][v]
             lanes[lane][v] = {**s, 'hitPassBy': dict(s['hitPassBy'])}
-            for f in ('rounds', 'hitAny', 'hitPass', 'hitWaived'):
+            for f in ('rounds', 'hitAny', 'hitPass', 'hitWaived', 'durPairs', 'durSec', 'hitPassSec'):
                 tot[v][f] += s[f]
             tot[v]['hitPassBy'].update(s['hitPassBy'])
     savings = {v: {'hitPass': tot[v]['hitPass'], 'denominator': tot[v]['rounds'],
                    'ratio': (tot[v]['hitPass'] / tot[v]['rounds']) if tot[v]['rounds'] else None} for v in VARIANTS}
+    timed_ok = bool(n['recordsWithDurSec'])
+    time_savings = {v: {'hitPassSec': tot[v]['hitPassSec'], 'denominatorSec': tot[v]['durSec'], 'pairs': tot[v]['durPairs'],
+                        'ratio': (tot[v]['hitPassSec'] / tot[v]['durSec']) if tot[v]['durSec'] else None}
+                    for v in VARIANTS} if timed_ok else None
     return {'counts': dict(n), 'lanes': lanes,
             'total': {v: {**tot[v], 'hitPassBy': dict(tot[v]['hitPassBy'])} for v in VARIANTS},
-            'estimatedSavings': savings, 'laneErrors': dict(errors)}
+            'estimatedSavings': savings, 'estimatedTimeSavings': time_savings, 'laneErrors': dict(errors)}
+
+
+def _dur(x):
+    """record evidence[lane] 의 durSec — 정수(불린 제외)이고 0 이상일 때만."""
+    d = x.get('durSec') if isinstance(x, dict) else None
+    return d if isinstance(d, int) and not isinstance(d, bool) and d >= 0 else None
 
 
 def _fmt_ratio(a, b):
@@ -216,23 +252,31 @@ def _fmt_ratio(a, b):
 def report(res):
     c = res['counts']
     out = [f"round 이벤트 {c.get('roundEvents', 0)} (재분류로 합침 {c.get('mergedEvents', 0)}) · 라운드 {c.get('rounds', 0)} · laneInputs 있는 라운드 {c.get('roundsWithLaneInputs', 0)} · "
-           f"record {c.get('records', 0)} (결합 {c.get('recordsJoined', 0)}, 직전 라운드 없음 {c.get('joinMissing', 0)}, "
+           f"record {c.get('records', 0)} (durSec 있음 {c.get('recordsWithDurSec', 0)}, 결합 {c.get('recordsJoined', 0)}, 직전 라운드 없음 {c.get('joinMissing', 0)}, "
            f"classificationId 불일치 {c.get('joinMismatch', 0)}) · 픽스처 제외 {c.get('fixtureSkipped', 0)} · "
            f"깨진 줄 {c.get('badLines', 0)}"]
     if not c.get('roundsWithLaneInputs'):
         out.append('laneInputs 있는 라운드 0 — 셀 것이 없다')
         return '\n'.join(out)
-    out.append('lane                  변형  라운드  hitAny        hitPass       (sameKind/commitToPr/other)  hitWaived')
+    out.append('lane                  변형  라운드  hitAny        hitPass       (sameKind/commitToPr/other)  hitWaived  hitPass초/durSec초')
     for lane, vs in res['lanes'].items():
         for v in VARIANTS:
             s = vs[v]
             b = s['hitPassBy']
             out.append(f"{lane:<21} {v:<4} {s['rounds']:>6}  {_fmt_ratio(s['hitAny'], s['rounds']):<13} "
                        f"{_fmt_ratio(s['hitPass'], s['rounds']):<13} "
-                       f"({b.get('sameKind', 0)}/{b.get('commitToPr', 0)}/{b.get('other', 0)})  {s['hitWaived']}")
+                       f"({b.get('sameKind', 0)}/{b.get('commitToPr', 0)}/{b.get('other', 0)})  {s['hitWaived']:<9}  "
+                       + (_fmt_ratio(s['hitPassSec'], s['durSec']) if res['estimatedTimeSavings'] is not None else '-'))
     for v in VARIANTS:
         sv = res['estimatedSavings'][v]
         out.append(f"추정 절감({v}) = hitPass (라운드, lane) / non-null (라운드, lane) = {_fmt_ratio(sv['hitPass'], sv['denominator'])}")
+    ts = res['estimatedTimeSavings']
+    if ts is None:
+        out.append('추정 절감 시간 — 계산 불가: durSec 있는 record 0 (record evidence 에 durSec 가 생기기 전 로그)')
+    else:
+        for v in VARIANTS:
+            sv = ts[v]
+            out.append(f"추정 절감 시간({v}) = {_fmt_ratio(sv['hitPassSec'], sv['denominatorSec']).replace('/', ' / ', 1)} · durSec 있는 (라운드, lane) {sv['pairs']}")
     if res['laneErrors']:
         out.append('계산 실패 lane: ' + ', '.join(f'{k} {v}' for k, v in sorted(res['laneErrors'].items())))
     return '\n'.join(out)

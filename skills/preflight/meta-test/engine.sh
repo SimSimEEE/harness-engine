@@ -3317,6 +3317,32 @@ _lca(){ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(eval(
 printf '{"ts": 1, "event": "round", "repo": "/x", "branch": "b", "kind": "commit"}\n' > "$T/lane-cache-none.jsonl"
 python3 "$LCM" --log "$T/lane-cache-none.jsonl" > "$T/lcm-none.out" 2>&1 && grep -q 'laneInputs 있는 라운드 0' "$T/lcm-none.out" \
   && ok "집계: laneInputs 가 없는 로그는 0 이라고 말하고 정상 종료한다" || ng "laneInputs 없는 로그에서 집계가 실패한다$(_diag "$T/lcm-none.out")" "rc=0 · 'laneInputs 있는 라운드 0'"
+# 시간 가중 — 결합된 라운드의 (라운드, lane) 중 record evidence[lane].durSec 가 있는 것만, hitPass 초 / 전체 초.
+#  c1: 첫 라운드(적중 없음) cr 100 · ss 50 / c2: cr t 적중 90 · ss d 적중 30 / c3: cr t 적중이지만 durSec 없음(빠진다) · ss 20
+#  c3 에 두 번째 기록이 결합돼도 다시 더하지 않는다(999 무시).  t = 90/290, d = 30/290, 쌍 5
+python3 - "$T/lane-cache-dur.jsonl" <<'ZLD'
+import json, sys
+def rnd(ts, cid, li): return {'ts': ts, 'event': 'round', 'kind': 'commit', 'repo': '/x/r', 'branch': 'b', 'classificationId': cid, 'roundDigest': cid, 'laneInputs': li}
+def rec(ts, cid, ev): return {'ts': ts, 'event': 'record', 'outcome': 'recorded', 'kind': 'commit', 'repo': '/x/r', 'branch': 'b', 'classificationId': cid,
+                              'laneDetail': {'cr': {'status': 'PASS'}, 'ss': {'status': 'PASS'}}, 'evidence': ev}
+F = lambda t, d: {'basis': 'files', 't': t, 'd': d}
+ev = [rnd(1, 'c1', {'cr': F('K', 'D1'), 'ss': F('S', 'SD')}),  rec(2, 'c1', {'cr': {'durSec': 100}, 'ss': {'durSec': 50}}),
+      rnd(3, 'c2', {'cr': F('K', 'D2'), 'ss': F('S2', 'SD')}), rec(4, 'c2', {'cr': {'durSec': 90}, 'ss': {'durSec': 30}}),
+      rnd(5, 'c3', {'cr': F('K', 'D3'), 'ss': F('S3', 'SD3')}), rec(6, 'c3', {'cr': {'durSec': None}, 'ss': {'durSec': 20}}),
+      rec(7, 'c3', {'cr': {'durSec': 999}, 'ss': {'durSec': 999}})]
+open(sys.argv[1], 'w').write(''.join(json.dumps(e) + '\n' for e in ev))
+ZLD
+python3 "$LCM" --log "$T/lane-cache-dur.jsonl" > "$T/lcm-dur.out" 2>&1; _lcm_rc=$?
+[ "$_lcm_rc" = 0 ] \
+  && grep -qxF '추정 절감 시간(t) = 90 / 290 (31.0%) · durSec 있는 (라운드, lane) 5' "$T/lcm-dur.out" \
+  && grep -qxF '추정 절감 시간(d) = 30 / 290 (10.3%) · durSec 있는 (라운드, lane) 5' "$T/lcm-dur.out" \
+  && ok "집계: 추정 절감 시간을 hitPass 쌍의 durSec 합 / durSec 있는 쌍 전체로 낸다 (없는 쌍·같은 라운드 재기록은 빼고)" \
+  || ng "시간 가중 절감이 틀렸다 (rc=$_lcm_rc)$(_diag "$T/lcm-dur.out")" "t 90 / 290 · d 30 / 290 · 쌍 5"
+# durSec 가 생기기 전 로그는 0% 가 아니라 계산 불가다.
+python3 "$LCM" --log "$LCL" --since 2026-11-01 > "$T/lcm-nodur.out" 2>&1 \
+  && grep -qF '추정 절감 시간 — 계산 불가: durSec 있는 record 0' "$T/lcm-nodur.out" && ! grep -q '추정 절감 시간(' "$T/lcm-nodur.out" \
+  && ok "집계: durSec 있는 record 가 없으면 추정 절감 시간을 계산 불가로 낸다 (0% 아님)" \
+  || ng "durSec 없는 로그에서 시간 가중이 0% 로 나오거나 실패한다$(_diag "$T/lcm-nodur.out")" "'계산 불가: durSec 있는 record 0'"
 
 echo "== 계약 검사기: 두 조건이 독립인가 =="
 # 하나로 묶으면 선언이 있는 순간 쓰기 지시를 아예 안 본다 — 검사기가 잡겠다고 적어 둔
@@ -5238,6 +5264,21 @@ mktr20 'Read:/tmp/pf-snap.Ab12/a.txt' 'Bash:cat /tmp/pf-snap.Ab12/a.txt'
 [ "$(or20)" = "recorded 0" ] && ok "스냅숏 경로만 읽으면 0이다" || ng "스냅숏 읽기를 원본으로 셌다 ($(or20))" "recorded 0"
 mktr20 'Bash:git -C {TOP} rev-parse HEAD' "Bash:git -C '{TOP}' diff --cached"
 [ "$(or20)" = "recorded 0" ] && ok "git -C <원본> 처럼 레포만 가리키는 인자는 세지 않는다" || ng "비내용 위치를 원본 읽기로 셌다 ($(or20))" "recorded 0"
+# lane 시간 — record 로그의 evidence[lane] 에 첫~마지막 도구 호출과 그 차(durSec)가 남는다. 'Z'·소수 초를 읽는다.
+python3 - "$T/tr20" "$_top" <<'PY'
+import json, os, shutil, sys
+d, top = sys.argv[1:]
+shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+rows = [{"timestamp": "2026-11-09T10:00:00.250Z", "message": {"content": [{"type": "tool_use", "id": "c0", "name": "Bash", "input": {"command": "true"}}]}},
+        {"timestamp": "2026-11-09T10:01:30.250Z", "message": {"content": [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "true"}}]}},
+        {"timestamp": "2026-11-09T10:05:00Z", "message": {"content": [{"type": "tool_use", "id": "o", "name": "StructuredOutput", "input": {"lane": "secret-scanner", "verdict": "PASS", "findings": []}}]}}]
+open(os.path.join(d, 'agent-1.jsonl'), 'w').write('\n'.join(json.dumps(r) for r in rows) + '\n')
+PY
+rm -f "$T/or20.jsonl"; PF_LOG="$T/or20.jsonl" "$R" record commit "$IX" '{"secret-scanner":"PASS"}' "" "$T/tr20" >/dev/null 2>&1
+_dur20=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"][-1]; x=(r.get("evidence") or {}).get("secret-scanner") or {}; print(r.get("outcome"), x.get("durSec"), x.get("first"), x.get("last"))' "$T/or20.jsonl" 2>"$T/py.err"; _pytb $LINENO)
+[ "$_dur20" = "recorded 90 2026-11-09T10:00:00.250Z 2026-11-09T10:01:30.250Z" ] \
+  && ok "record 로그의 evidence 에 lane 의 첫~마지막 도구 호출과 durSec(90초)가 남는다" \
+  || ng "record 로그에 lane durSec 가 없거나 틀렸다 ($_dur20)" "recorded 90 <first> <last>"
 # I4 — 스냅숏은 prepare 가 만들어 args.snapshots 로 넘긴다. 워크플로는 예전 에이전트 출력과 같은 기준으로 대조하고
 #  (경로 모양 /pf-snap.<영숫자>, target 트리 = 분류 트리), 통과하지 못하거나 없으면 test-runner 를 돌리지 않고 ERROR 로 둔다.
 #  어느 경우든 워크플로는 스냅숏 에이전트(생성·정리)를 부르지 않는다. 시나리오는 args 를 덮는 JSON 이다.
