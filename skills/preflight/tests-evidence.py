@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # preflight tests-evidence — 결정론 테스트 실행(run-tests.sh start|wait)의 증거를 메인 세션 전사에서 검증한다.
 #
-# 아직 게이트 경로에서 켜지지 않는다. receipt.sh record 는 lanes 의 test-runner 항목이 표시(아래 「표시」)를 달고 있을 때만
-#  이 검증을 부르고, 표시가 없으면 지금처럼 워크플로 전사의 test-runner 에이전트 실행을 본다. 표시를 만드는 쪽(prepare·preflight.js)은
-#  다음 변경이다 — 근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거 — 메인 세션 전사」.
+# receipt.sh record 는 lanes 의 test-runner 항목이 표시(아래 「표시」)를 달면 이 검증을 부른다. 분류가 결정론 모드
+#  (laneMeta.test-runner.testsMode=deterministic)인데 표시가 없으면 expect=FALLBACK 으로 부른다 — 그 nonce 의 실행이 FALLBACK 으로
+#  끝났다는 증거가 있을 때만 에이전트 경로 기록을 받는다. 표시는 preflight.js 가 args.tests 로 합성한 lane 에 단다.
+#  근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거 — 메인 세션 전사」·「결정론 테스트 실행을 게이트에 잇는다」.
 #
 # usage:
 #   tests-evidence.py cmds <repo> <nonce>
-#       stdout JSON {"start","wait","snapshots","resultDir"} — 정본 start·wait 명령 문자열. prepare(다음 변경)가 메인에 낼 명령과
-#       기록 단계가 전사에서 찾는 명령이 이 함수 하나에서 나온다. 엔진 경로는 이 파일이 있는 디렉터리(심링크를 풀지 않은 경로)다.
+#       stdout JSON {"start","wait","after","snapshots","resultDir"} — 정본 start·wait·after(preflight-run.sh after-tests) 명령 문자열.
+#       prepare 가 메인에 낼 명령과 기록 단계가 전사에서 찾는 명령이 이 함수 하나에서 나온다. 엔진 경로는 이 파일의 **실경로**
+#       (심링크를 푼 디렉터리)다 — 설치 심링크로 부른 prepare 와 레포 경로로 부른 receipt.sh 가 같은 문자열을 얻는다.
 #       --snapshots 파일 자리는 `<공통 gitdir>/claude-preflight.tests/<nonce>.snapshots.json` 로 고정한다 — prepare 가 그 자리에 쓴다.
 #   tests-evidence.py verify <repo>     (receipt.sh record 가 부른다)
-#       stdin JSON {"classify":{…}, "lane":<lanes 의 test-runner 항목>, "transcripts":<워크플로 전사 디렉터리|"">, "recordTs":<epoch 초>}
+#       stdin JSON {"classify":{…}, "lane":<lanes 의 test-runner 항목>, "transcripts":<워크플로 전사 디렉터리|"">, "recordTs":<epoch 초>,
+#                   "expect"?:"FALLBACK"}
+#       expect=FALLBACK 은 표시 없는(에이전트 경로) 기록의 검증이다 — nonce 는 분류의 runNonce, 결과 status 가 FALLBACK 이어야 하고
+#       승격 검사는 하지 않는다(판정은 에이전트 전사가 한다). 나머지 대조(정본 명령·sha·분류 결속·시각·suites)는 같다.
 #       stdout JSON {"ok":true, "evidence":{…}} 또는 {"ok":false, "reason":<사유>, "detail":<원인 코드>, "lines":[사람용 줄], "log":{…}}
 #       exit 0 (판정은 JSON 으로 전한다) · 입력 오류 2.
 #
@@ -20,10 +25,13 @@
 #
 # 거부 사유:
 #   tests-no-evidence         정본 wait 의 완료 줄이 든 tool_result 가 후보 전사에 없다(echo 흉내·persisted-output·자동 백그라운드·
-#                             is_error·완료 줄 0개 또는 여럿·정본 start 없음·결과 파일 없음 포함 — detail 로 가른다)
+#                             is_error·완료 줄 0개 또는 여럿·정본 start 없음·결과 파일 없음 포함 — detail 로 가른다).
+#                             nonce 를 언급한 `run-tests.sh start|wait` 꼴인데 정본과 글자가 다른 명령(엔진 경로·인자 차이)이 있으면
+#                             detail non-canonical-cmd 다 — 결과 자리를 손댄 것이 아니라 다른 명령을 부른 것이라 정본 명령을 안내한다
 #   tests-digest-mismatch     완료 줄의 sha256 이 지금 result.json 의 sha256 과 다르다(손으로 쓴 결과·결과 덮어쓰기)
 #   tests-stale               표시의 nonce·result 의 runNonce·tree·분류 사본이 기록하는 분류와 다르다, 또는 시각 순서가 어긋났다
-#   tests-tampered            후보 전사에서 정본 두 명령 밖의 Write·Edit·MultiEdit·NotebookEdit·Bash 입력이 nonce 를 언급했다
+#   tests-not-fallback        expect=FALLBACK 인데 결과 status 가 FALLBACK 이 아니다(결정론 판정이 난 실행을 에이전트 결과로 바꿔 기록)
+#   tests-tampered            후보 전사에서 정본 세 명령 밖의 Write·Edit·MultiEdit·NotebookEdit·Bash 입력이 nonce 를 언급했다
 #                             (결과 경로·스냅숏 파일 이름에 nonce 가 들어 있다). lanes 표시 꼴 `"nonce":"<n>"` 은 언급으로 세지 않는다
 #   tests-evidence-elsewhere  완료 줄이 후보 밖(다른 세션·워크플로 전사)에만 있다, 또는 대체 탐색에서 후보 파일이 여럿이다
 #   suite-not-run             분류의 회귀 명령(이름·marker)이 result.suites 에 없다
@@ -52,7 +60,7 @@ def _git(repo, *a):
 
 
 def engine_dir():
-    return os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(os.path.realpath(__file__))
 
 
 # CONTRACT: run-tests-cmds-is-one-function
@@ -70,6 +78,7 @@ def cmds(repo, nonce):
     q = lambda xs: ' '.join(shlex.quote(x) for x in xs)
     return {'start': q(['bash', rt, 'start', top, nonce, f'--snapshots={snaps}']),
             'wait': q(['bash', rt, 'wait', top, nonce]),
+            'after': q(['bash', os.path.join(engine_dir(), 'preflight-run.sh'), 'after-tests', top, nonce]),
             'snapshots': snaps, 'resultDir': os.path.join(root, nonce)}
 
 
@@ -144,10 +153,14 @@ def _mentions(inp, nonce):
     return any(word.search(pair.sub(' ', s)) for s in _strings(inp))
 
 
-def scan(files, nonce, start_cmd, wait_cmd):
+# 정본과 다른 run-tests 호출 — 명령 자리 어디든 `run-tests.sh` 뒤에 start|wait 가 오고 nonce 를 언급한다.
+RT_CALL = re.compile(r'run-tests\.sh[\'"]?\s+(?:start|wait)\b')
+
+
+def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
     """후보 전사에서 정본 start·wait 실행과 nonce 언급을 모은다.
     tool_use 는 상위 type 이 assistant 인 행, tool_result 는 user 인 행만 본다 — 요청 사본(api-request-blob 등)은 같은 블록을 한 번 더 싣는다."""
-    starts, waits, tampered = [], [], []
+    starts, waits, tampered, noncanon = [], [], [], []
     for f in files:
         uses = {}
         try:
@@ -180,6 +193,10 @@ def scan(files, nonce, start_cmd, wait_cmd):
                         elif cmd == wait_cmd:
                             uses[b.get('id') or ''] = {'file': f, 'ts': o.get('timestamp'),
                                                        'background': bool(inp.get('run_in_background'))}
+                        elif cmd is not None and after_cmd and cmd == after_cmd:
+                            pass   # 정본 after-tests — 결과를 읽어 다음 행동을 낼 뿐 결과 자리를 쓰지 않는다
+                        elif isinstance(cmd, str) and RT_CALL.search(cmd) and _mentions(inp, nonce):
+                            noncanon.append({'file': f, 'ts': o.get('timestamp'), 'cmd': cmd[:300]})
                         elif nm in WRITE_TOOLS and _mentions(inp, nonce):
                             tampered.append({'file': f, 'tool': nm, 'ts': o.get('timestamp')})
                     elif b.get('type') == 'tool_result' and o.get('type') == 'user' and b.get('tool_use_id') in uses:
@@ -205,7 +222,7 @@ def scan(files, nonce, start_cmd, wait_cmd):
                             w['line'] = done[0]
                             w['sha'] = mm.group(4) if mm else None
                         waits.append(w)
-    return starts, waits, tampered
+    return starts, waits, tampered, noncanon
 
 
 def elsewhere(nonce, files):
@@ -235,7 +252,9 @@ def verify(repo, payload):
     lane = payload.get('lane') if isinstance(payload.get('lane'), dict) else {}
     tdir = payload.get('transcripts') or ''
     rts = float(payload.get('recordTs') or 0)
-    nonce = str(lane.get('nonce') or '')
+    expect = payload.get('expect')
+    # 표시 없는 기록(에이전트 경로)은 분류의 runNonce 로 그 실행을 찾는다
+    nonce = str((cls.get('runNonce') if expect == 'FALLBACK' else lane.get('nonce')) or '')
 
     def no(reason, detail, lines, **log):
         return {'ok': False, 'reason': reason, 'detail': detail, 'lines': lines, 'log': {'detail': detail, 'nonce': nonce or None, **log}}
@@ -263,12 +282,17 @@ def verify(repo, payload):
             return no('tests-evidence-elsewhere', 'search-ambiguous',
                       [f"메인 세션 전사를 정하지 못했고, 완료 줄이 든 최근 전사가 {nsearch}개다 — 하나일 때만 쓴다"], matches=nsearch)
         return no('tests-no-evidence', 'no-transcript', ["메인 세션 전사를 찾지 못했고, 완료 줄이 든 최근 전사도 없다"])
-    starts, waits, tampered = scan(files, nonce, cm['start'], cm['wait'])
+    starts, waits, tampered, noncanon = scan(files, nonce, cm['start'], cm['wait'], cm['after'])
     if tampered:
         return no('tests-tampered', 'nonce-mentioned',
                   [f"정본 start·wait 밖에서 nonce 를 언급한 도구 호출이 {len(tampered)}건이다 (" +
                    ', '.join(sorted({t['tool'] for t in tampered})) + ") — 결과 자리를 손댄 실행은 증거로 받지 않는다"],
                   tools=sorted({t['tool'] for t in tampered}), count=len(tampered))
+    if noncanon:
+        return no('tests-no-evidence', 'non-canonical-cmd',
+                  [f"정본과 글자가 다른 run-tests.sh 호출이 {len(noncanon)}건이다 — 정본 명령만 증거로 받는다 (엔진 경로·인자까지 같아야 한다)",
+                   f"  첫 호출: {noncanon[0]['cmd'][:200]}", f"  정본 start: {cm['start']}", f"  정본 wait: {cm['wait']}",
+                   "  prepare 부터 다시 돌리고 prepare 가 낸 명령을 글자 그대로 실행해라"], count=len(noncanon))
     done = [w for w in waits if w['kind'] == 'done']
     if not done:
         n_else = elsewhere(nonce, files)
@@ -322,10 +346,16 @@ def verify(repo, payload):
         return no('suite-not-run', 'result-suites', [f"분류기가 정한 회귀 명령이 결과에 없다: {', '.join(map(str, miss))}"], suites=miss)
     # 판정 승격 — 독립 기록은 result.json 의 status 다(sha 로 하네스 tool_result 에 묶였다).
     st = res.get('status')
-    if st != 'PASS' and _st(lane) in OK_STATUS and not lane.get('waived'):
+    if expect == 'FALLBACK':
+        if st != 'FALLBACK':
+            return no('tests-not-fallback', 'result-status',
+                      [f"결정론 모드 분류인데 test-runner 에 표시(via run-tests)가 없고, 그 실행(nonce {nonce})의 결과는 FALLBACK 이 아니라 {st} 다",
+                       "  에이전트 경로 기록은 러너를 정하지 못해 FALLBACK 으로 끝난 실행에만 받는다"], status=st)
+    elif st != 'PASS' and _st(lane) in OK_STATUS and not lane.get('waived'):
         return no('concealed-promotion', 'result-status',
                   [f"test-runner: 결과 status={st} 인데 waived 없이 {_st(lane)} 로 기록"], status=st)
-    return {'ok': True, 'evidence': {'via': 'run-tests', 'nonce': nonce, 'resultSha256': sha, 'status': st,
+    return {'ok': True, 'evidence': {'via': 'run-tests' if expect != 'FALLBACK' else 'run-tests-fallback', 'nonce': nonce,
+                                     'resultSha256': sha, 'status': st,
                                      'source': how, 'files': len(files), 'startAt': starts[0]['ts'], 'doneAt': last['ts'],
                                      'calls': len(starts) + len(waits)}}
 

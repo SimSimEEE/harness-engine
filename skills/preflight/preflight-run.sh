@@ -16,8 +16,23 @@
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
 #   scriptPath 는 심링크를 푼 preflight.js 다. PF_CLS_DIR 가 있으면 그 폴더에 복사한 사본이다(Workflow 가 읽을 수 있는 자리).
 #   분류의 snapshot.checkout 이 참이면 args 에 snapshots·snapshotError 가 더해진다(아래 snapshots 와 같은 값).
+#     {"action":"run-tests","nonce","startCmd","waitCmd","afterCmd","selected","summary","next"}
+#       test-runner 가 선택됐고 분류가 결정론 모드(laneMeta.test-runner.testsMode=deterministic)면 워크플로 대신 이것을 낸다.
+#       세 명령은 tests-evidence.py cmds 의 정본 문자열 그대로다(기록 단계가 전사에서 글자 그대로 찾는다). 메인은 startCmd 를 한 번,
+#       waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 반복하고, afterCmd 로 다음 행동을 받는다. 스냅숏·워크플로 인자는
+#       <공통 gitdir>/claude-preflight.tests/<nonce>.{snapshots,prepare}.json 에 둔다(after-tests 가 읽는다).
+# usage: preflight-run.sh after-tests <repo> <nonce>
+#   결정론 실행이 끝난 뒤 다음 행동을 JSON 한 줄로 낸다(결과는 result.json 하나에서 읽는다):
+#     PASS     → {"action":"workflow", scriptPath, args(+tests:{nonce,resultSha256,script,sha256}), selected, summary}
+#                args.tests.script 는 워크플로가 workflow({scriptPath}) 로 읽는 데이터 스크립트다 — status·tree·non-blocking findings·
+#                metrics·mutations·inventory 를 담는다(분류 데이터 스크립트와 같은 이유로 바이트가 모델을 거치지 않게 한다).
+#     FALLBACK → {"action":"workflow", …, args(+testsFallback:{nonce,resultSha256,runner})} — 러너를 정하지 못했다. test-runner 에이전트가 돈다.
+#     FAIL     → {"action":"tests-failed", round, nonce, resultsPath, failed[{rule,file,symbol,summary,log,tail}], findingIds,
+#                 recurrence, priorFile, next} — 워크플로를 띄우지 않는다. 그 nonce 의 스냅숏은 거둔다.
+#   결과가 아직 없거나 prepare 가 시작한 nonce 가 아니거나 분류가 그 뒤 바뀌었으면 stdout 없이 exit 2.
 # usage: preflight-run.sh gate-args <repo> <classify.sh 인자…>
 #   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — SKILL.md pf_gate_args 와 같은 출력.
+#   결정론 모드로 test-runner 를 고른 분류면 exit 2 — 그 분류는 run-tests 를 거쳐야 하므로 prepare 로 돌린다.
 # usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>
 #   분류의 snapshot 이 요구하는 체크아웃(target · baseline · mutation)을 snapshot.sh create 로 만들고 등록한다.
 #   stdout: {"snapshots":{role:{path,tree,runNonce}}, "snapshotError"?:<첫 실패 사유>} — 대조를 통과한 것만 snapshots 에 싣는다.
@@ -27,7 +42,7 @@ set -uo pipefail
 P="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "$P/lib.sh"
-usage="usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<파일>] [classify.sh 플래그…] | gate-args <repo> <classify.sh 인자…>"
+usage="usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<파일>] [classify.sh 플래그…] | after-tests <repo> <nonce> | gate-args <repo> <classify.sh 인자…>"
 sub="${1:-}"; repo="${2:-}"
 [ -n "$sub" ] && [ -n "$repo" ] || { echo "$usage" >&2; exit 2; }
 shift 2
@@ -71,14 +86,16 @@ if S.get('checkout') and S.get('tree'):
             got = None
         path = got.get('path') if isinstance(got, dict) else None
         ok_path = isinstance(path, str) and re.search(r'/pf-snap\.[A-Za-z0-9]+$', path) is not None
-        if ok_path:
-            subprocess.run(['bash', tool, 'register', repo, key, path], capture_output=True, text=True)
+        # 등록하지 못한 스냅숏은 쓰지 않는다 — 기록 성공·다음 prepare 가 거둘 길이 없어 남는다. 지우고 실패로 돌린다.
+        reg = subprocess.run(['bash', tool, 'register', repo, key, path], capture_output=True, text=True) if ok_path else None
+        reg_ok = reg is not None and reg.returncode == 0
         # 트리 대조 기준은 워크플로와 같다 — target·mutation 은 분류가 본 트리, baseline 은 다른 커밋의 트리라 대조하지 않는다
-        if ok_path and (role == 'baseline' or got.get('tree') == S['tree']):
+        if ok_path and reg_ok and (role == 'baseline' or got.get('tree') == S['tree']):
             # runNonce — 이 스냅숏을 만든 분류. 워크플로가 분류의 runNonce 와 대조해 다른 prepare 의 스냅숏(지워졌거나 변이로 더러워졌을 수 있다)을 거른다
             snaps[role] = {'path': path, 'tree': got.get('tree'), 'runNonce': cls.get('runNonce')}
             continue
         why = (p.stderr or p.stdout or f'exit {p.returncode}').strip() if not ok_path else \
+              f"등록하지 못했다: {(reg.stderr or reg.stdout or f'exit {reg.returncode}').strip()}" if not reg_ok else \
               f"트리 대조 불일치: {got.get('tree')} != 분류 {S['tree']}"
         err = err or f'{role} 스냅숏 실패: {why[:200]}'
         if ok_path:
@@ -90,7 +107,219 @@ sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
 PY
 }
 
+# 결정론 모드로 test-runner 를 골랐나 — 1 이면 run-tests 를 거친다(classify.sh CONTRACT: tests-mode-in-classification).
+tests_det() {
+    python3 -c 'import json,sys
+c=json.load(open(sys.argv[1])); t=(c.get("laneMeta") or {}).get("test-runner") or {}
+print(1 if "test-runner" in (c.get("selected") or {}) and t.get("testsMode") == "deterministic" else 0)' "$1"
+}
+
+# 결과 자리 정리 — PF_TESTS_MAX_AGE 초(기본 24시간) 지난 <nonce> 디렉터리와 <nonce>.*.json. 실행 한도(PF_TEST_DEADLINE 기본 30분)보다
+#  훨씬 길어 도는 실행을 지우지 않는다. 실패는 분류를 막지 않는다.
+tests_reap() {
+    python3 - "$1" "${PF_TESTS_MAX_AGE:-86400}" <<'PY' || true
+import os, re, shutil, subprocess, sys, time
+repo, lim = sys.argv[1], int(sys.argv[2])
+p = subprocess.run(['git', '-C', repo, 'rev-parse', '--git-common-dir'], capture_output=True, text=True)
+if p.returncode != 0:
+    sys.exit(0)
+root = os.path.join(os.path.realpath(os.path.join(repo, p.stdout.strip())), 'claude-preflight.tests')
+if not os.path.isdir(root):
+    sys.exit(0)
+now, n = time.time(), 0
+for e in os.listdir(root):
+    if not re.fullmatch(r'[A-Za-z0-9]{1,64}(\.(snapshots|prepare|prior)\.json)?', e):
+        continue
+    f = os.path.join(root, e)
+    try:
+        if now - os.lstat(f).st_mtime < lim:
+            continue
+        shutil.rmtree(f) if os.path.isdir(f) and not os.path.islink(f) else os.unlink(f)
+        n += 1
+    except OSError:
+        continue
+if n:
+    print(f'run-tests: 결과 정리 {n}개 (--older-than={lim})', file=sys.stderr)
+PY
+}
+
+# 결정론 실행의 앞뒤 — plan(prepare 가 run-tests 행동을 낼 때) · after(after-tests). 근거는 DECISIONS.md 2026-12-01
+#  「결정론 테스트 실행을 게이트에 잇는다」. 지적 id 는 preflight.js findingId 와 같은 계산이다 — meta-test 가 두 구현을 같은 지적으로 대조한다.
+tests_gate() {
+    TEV="$P/tests-evidence.py" PFRUN="$P/preflight-run.sh" SNT="$P/snapshot.sh" python3 - "$@" <<'PY'
+import hashlib, json, os, re, shlex, subprocess, sys, tempfile
+
+def out(obj):
+    try:
+        b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+    except UnicodeEncodeError:
+        b = json.dumps(obj, ensure_ascii=True).encode('ascii')
+    sys.stdout.buffer.write(b + b'\n')
+
+def die(msg, rc=2):
+    print(f'preflight-run: {msg}', file=sys.stderr)
+    sys.exit(rc)
+
+def write_atomic(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.pf-tmp.')
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+def cmds(repo, nonce):
+    p = subprocess.run(['python3', '-B', os.environ['TEV'], 'cmds', repo, nonce], capture_output=True, text=True)
+    if p.returncode != 0:
+        die(f'정본 명령을 만들지 못했다: {p.stderr.strip()[-200:]}', 1)
+    return json.loads(p.stdout)
+
+# CONTRACT: finding-id-is-one-function — preflight.js findingId 의 사본. test-runner 지적에 필요한 갈래만 둔다(pr-body 접기는 쓰지 않는다).
+def finding_id(f, repo):
+    file = str(f.get('file') or '').strip()
+    r = repo.rstrip('/')
+    if r and file.startswith(r + '/'):
+        file = file[len(r) + 1:]
+    file = re.sub(r'^.*/pf-snap\.[A-Za-z0-9]+/', '', file)
+    file = re.sub(r'^\./', '', file)
+    sym = re.sub(r'\(.*$', '', str(f.get('symbol') or '').strip())
+    sym = re.sub(r'[^a-z0-9_$-]', '', re.split(r'::|[.#:]', sym)[-1].lower())
+    return f"{f['rule']}" + (f'@{file}' if file else '') + (f'#{sym}' if sym else '')
+
+# preflight.js recurrence 와 같은 규칙 — test-runner 가 이번에 본 파일 밖의 지적은 해소가 아니라 판단 불가다.
+def recurrence(prior, current, files):
+    pri = [k for k in dict.fromkeys(prior) if isinstance(k, str) and k.find(':') > 0]
+    if not pri:
+        return None
+    cur = set(current)
+    def seen(k):
+        lane, i = k[:k.index(':')], k[k.index(':') + 1:]
+        if lane != 'test-runner':
+            return False
+        return '@' not in i or i[i.index('@') + 1:].split('#')[0] in files
+    gone = [k for k in pri if k not in cur]
+    return {'recurred': [k for k in pri if k in cur], 'resolved': [k for k in gone if seen(k)],
+            'unchecked': [k for k in gone if not seen(k)], 'new': [k for k in current if k not in set(pri)]}
+
+def tail(path, n=8, cap=800):
+    try:
+        t = open(path, 'rb').read()[-20000:].decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    t = re.sub(r'\x1b\[[0-9;]*m', '', t)
+    xs = [x.rstrip() for x in t.splitlines() if x.strip()]
+    return '\n'.join(xs[-n:])[-cap:]
+
+sub = sys.argv[1]
+if sub == 'plan':
+    top, clsf, wfout, clsdir, cls_args = sys.argv[2:7]
+    cls = json.load(open(clsf))
+    nonce = cls['runNonce']
+    c = cmds(top, nonce)
+    wfo = json.load(open(wfout))
+    os.makedirs(os.path.dirname(c['snapshots']), exist_ok=True)
+    snaps = {k: wfo['args'][k] for k in ('snapshots', 'snapshotError') if k in wfo['args']}
+    write_atomic(c['snapshots'], json.dumps(snaps, ensure_ascii=False).encode('utf-8'))
+    state = {'nonce': nonce, 'repo': top, 'workflow': wfo, 'clsDir': clsdir, 'clsArgs': json.loads(cls_args),
+             'afterCmd': c['after'], 'testFiles': (cls.get('selected') or {}).get('test-runner') or []}
+    write_atomic(c['resultDir'] + '.prepare.json', json.dumps(state, ensure_ascii=False).encode('utf-8'))
+    out({'action': 'run-tests', 'nonce': nonce, 'startCmd': c['start'], 'waitCmd': c['wait'], 'afterCmd': c['after'],
+         'selected': wfo['selected'], 'summary': wfo['summary'],
+         'next': 'startCmd 를 한 번 실행하고, waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 같은 글자로 반복해라 — 호출마다 별도 Bash 호출로, '
+                 'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고 결과 디렉터리를 셸로 '
+                 '만지지 마라(기록 단계가 전사에서 글자 그대로 대조한다).'})
+    sys.exit(0)
+
+if sub != 'after':
+    die(f'모르는 하위 명령: {sub}')
+repo, nonce = sys.argv[2:4]
+if not re.fullmatch(r'[A-Za-z0-9]{1,64}', nonce):
+    die(f'nonce 는 영숫자다: {nonce!r}')
+c = cmds(repo, nonce)
+try:
+    state = json.load(open(c['resultDir'] + '.prepare.json', encoding='utf-8'))
+except Exception:
+    die(f'prepare 가 시작한 nonce 가 아니다(상태 파일 없음): {nonce} — prepare 부터 다시 돌려라')
+rp = os.path.join(c['resultDir'], 'result.json')
+try:
+    raw = open(rp, 'rb').read()
+    res = json.loads(raw)
+except Exception:
+    die(f'결과가 아직 없다: {rp} — waitCmd 를 완료 줄이 나올 때까지 반복한 뒤 다시 불러라')
+top = state['repo']
+gd = subprocess.run(['git', '-C', top, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True).stdout.strip()
+try:
+    cur = json.load(open(os.path.join(gd, 'claude-preflight.classify.json')))
+except Exception:
+    cur = {}
+if res.get('runNonce') != nonce or cur.get('runNonce') != nonce:
+    die(f'분류가 바뀌었다(지금 분류의 runNonce {cur.get("runNonce")}, 결과 {res.get("runNonce")}, 요청 {nonce}) — prepare 부터 다시 돌려라')
+sha = hashlib.sha256(raw).hexdigest()
+wfo = state['workflow']
+st = res.get('status')
+
+if st == 'PASS':
+    fs = [f for f in res.get('findings') or [] if not f.get('blocking')]
+    ck = res.get('checks') or {}
+    parts = []
+    for k in ('tsc', 'jest', 'eslint'):
+        x = ck.get(k) or {}
+        if x.get('ran'):
+            parts.append(f"{k} exit {x.get('exit')} " + (f"errors {x.get('errors', 0)} warnings {x.get('warnings', 0)}" if k == 'eslint'
+                                                          else f"new {len(x.get('new') or [])} preexisting {len(x.get('preexisting') or [])}"))
+    for su in res.get('suites') or []:
+        parts.append(f"{su.get('name')}: exit {su.get('exit')} {su.get('summary') or ''}".strip())
+    payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
+               'findings': [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs],
+               'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'), 'inventory': res.get('inventory') or [],
+               'resultsPath': c['resultDir']}
+    text = json.dumps(payload, ensure_ascii=False)
+    body = ('export const meta = { name: "preflight-tests-data", '
+            'description: "run-tests result digest carried as one string literal (no agents)" };\n'
+            f'return {json.dumps(text, ensure_ascii=True)};\n')
+    dest = os.path.join(os.path.realpath(state['clsDir']), 'claude-preflight.tests.wf.js')
+    write_atomic(dest, body.encode('ascii'))
+    o = json.loads(json.dumps(wfo))
+    o['args']['tests'] = {'nonce': nonce, 'resultSha256': sha, 'script': dest,
+                          'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+    out(o)
+    sys.exit(0)
+
+if st == 'FALLBACK':
+    o = json.loads(json.dumps(wfo))
+    o['args']['testsFallback'] = {'nonce': nonce, 'resultSha256': sha, 'runner': res.get('runner')}
+    o['note'] = ('러너를 정하지 못했다(' + str((res.get('runner') or {}).get('basis')) + ') — test-runner 에이전트가 돈다. '
+                 '기록은 이 nonce 의 FALLBACK 결과를 증거로 에이전트 결과를 받는다.')
+    out(o)
+    sys.exit(0)
+
+# FAIL — 워크플로를 띄우지 않는다. 지적 id 는 워크플로와 같은 계산이고 다음 라운드 --prior 의 입력이다.
+fs = res.get('findings') or []
+ids = list(dict.fromkeys('test-runner:' + finding_id(f, top) for f in sorted(fs, key=lambda f: not f.get('blocking'))))
+prior_file = c['resultDir'] + '.prior.json'
+write_atomic(prior_file, json.dumps(ids, ensure_ascii=False).encode('utf-8'))
+args = wfo['args']
+rnd = int(args.get('round') or 1)
+failed = []
+for f in [f for f in fs if f.get('blocking')]:
+    logs = [os.path.join(c['resultDir'], x) for x in (f.get('logs') or [])]
+    failed.append({'rule': f.get('rule'), 'file': f.get('file'), 'symbol': f.get('symbol'), 'summary': f.get('summary'),
+                   'log': logs[0] if logs else None, 'tail': tail(logs[0]) if logs else ''})
+subprocess.run(['bash', os.environ['SNT'], 'reap', top, f'--key={nonce}'], capture_output=True, text=True)
+nxt = ['bash', os.environ['PFRUN'], 'prepare', top, args.get('mode') or 'commit', f'--round={rnd + 1}', f'--prior={prior_file}',
+       *(state.get('clsArgs') or [])]
+out({'action': 'tests-failed', 'round': rnd, 'nonce': nonce, 'resultsPath': c['resultDir'], 'failed': failed,
+     'findingIds': ids, 'recurrence': recurrence(args.get('priorFindings') or [], ids, set(state.get('testFiles') or [])),
+     'priorFile': prior_file,
+     'next': '워크플로를 띄우지 않는다. failed 의 log·tail 을 보고 고친 뒤 스테이징하고 다음 명령으로 다시 시작해라: '
+             + ' '.join(shlex.quote(x) for x in nxt)})
+PY
+}
+
 case "$sub" in
+after-tests)
+    [ -n "${1:-}" ] || { echo "usage: preflight-run.sh after-tests <repo> <nonce>" >&2; exit 2; }
+    tests_gate after "$repo" "$1"
+    exit $?
+    ;;
 snapshots)
     [ -n "${1:-}" ] && [ -f "$1" ] || { echo "usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>" >&2; exit 2; }
     top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || { echo "git 레포가 아니다: $repo" >&2; exit 2; }
@@ -102,6 +331,7 @@ gate-args)
     top=$(git -C "$repo" rev-parse --show-toplevel) || exit 1
     "$P/snapshot.sh" reap "$top" "--older-than=${PF_SNAP_MAX_AGE:-86400}" >&2   # prepare 와 같은 정리(아래 prepare 주석)
     classify_once "$repo" "$@" || exit $?
+    [ "$(tests_det "$tmp/cls.json")" = 1 ] && { echo "결정론 모드로 test-runner 를 고른 분류다 — gate-args 가 아니라 prepare 로 돌려라(run-tests 를 거친다)" >&2; exit 2; }
     python3 "$P/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}" > "$tmp/keys.json" || exit $?
     # 스냅숏도 prepare 와 같이 싣는다 — 이 경로로 만든 args 에 스냅숏이 없으면 체크아웃이 필요한 lane 이 ERROR 다.
     make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
@@ -143,6 +373,8 @@ assert isinstance(d, list) and all(isinstance(x, str) for x in d), "문자열 �
 json.dump(d, open(sys.argv[2], "w"))' "$prior" "$tmp/prior.json" 2>"$tmp/py.err" \
       || { echo "--prior 파일이 findingIds JSON 배열이 아니다: $prior ($(tail -1 "$tmp/py.err"))" >&2; exit 2; }
 fi
+# 결과 자리 정리는 --prior 를 복사한 뒤다 — --prior 가 결과 자리의 오래된 <nonce>.prior.json 이어도 먼저 지우지 않는다.
+tests_reap "$top"
 
 classify_once "$top" "$mode" ${cls_args[@]+"${cls_args[@]}"} || exit $?
 python3 -c 'import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest() != sys.argv[2])' "$tmp/cls.json" "$sha" \
@@ -203,5 +435,13 @@ if [ -n "${PF_CLS_DIR:-}" ]; then
 fi
 make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
     || { echo "스냅숏 단계를 실행하지 못했다 — args 를 만들지 않는다: $(tail -2 "$tmp/snap.err")" >&2; exit 1; }
+if [ "$(tests_det "$tmp/cls.json")" = 1 ]; then
+    # 결정론 모드 — 워크플로 인자는 상태 파일에 두고 run-tests 행동을 낸다. 워크플로는 after-tests 가 낸다.
+    emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
+        "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" > "$tmp/wf.json" || exit 1
+    tests_gate plan "$top" "$tmp/cls.json" "$tmp/wf.json" "$dir" \
+        "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"})"
+    exit $?
+fi
 emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
     "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json"

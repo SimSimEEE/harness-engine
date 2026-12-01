@@ -7,8 +7,11 @@ export const meta = {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // args: { repo, mode, classification | (classificationScript + classificationSha256), baseline?, round?, prBodyFile?, runId?, autoRecord?,
-//         snapshots?, snapshotError? }
+//         snapshots?, snapshotError?, tests?, testsFallback? }
 //   snapshots 는 preflight-run.sh prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}, snapshotError 는 만들지 못한 첫 사유다.
+//   tests 는 결정론 테스트 실행(run-tests.sh)이 PASS 로 끝난 뒤 preflight-run.sh after-tests 가 넣는 {nonce, resultSha256, script, sha256} —
+//   있으면 test-runner 에이전트·기준선 에이전트를 부르지 않고 그 결과로 lane 을 합성한다(아래 tests-synth). testsFallback 은 러너를 정하지
+//   못한 실행의 표시라 정보일 뿐이다(test-runner 에이전트가 돈다).
 //   classification 은 classify.sh 의 출력 그대로다. 이 워크플로는 lane 을 **고르지 않는다** —
 //   고르는 일은 결정론적 스크립트의 몫이고, 여기서는 실행·집계만 한다.
 //   분류 JSON 이 커서 인라인으로 못 넘기면 SKILL.md 의 pf_gate_args 가 내는 classificationScript(데이터 스크립트
@@ -210,6 +213,59 @@ function autoRecordStatus(r, marker) {
     return { status: 'ERROR', reason: '종료코드 0 인데 `recorded: ` 줄이 없다', output };
 }
 // END auto-record
+
+// ── 결정론 테스트 실행의 결과로 test-runner lane 을 합성한다 (DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」).
+// args.tests 는 메인이 옮겨 적는 값이라 분류 데이터 스크립트와 같게 다룬다 — 내용은 데이터 스크립트(after-tests 가 씀)를
+// workflow({scriptPath}) 로 받아 sha256 을 대조하고, 결과가 이 분류의 것인지(nonce = 분류 runNonce, tree = 분류 트리) 본다.
+// 하나라도 어긋나면 합성하지 않고 그 사유로 lane 을 결과 없음(ERROR)으로 둔다 — 에이전트로 되돌아가지 않는다.
+// 판정의 정본은 result.json 이고 그 실행 증거는 기록 단계(receipt.sh → tests-evidence.py)가 메인 세션 전사로 본다 — 여기는 결속만 본다.
+// CONTRACT: tests-synth-bound-to-classification
+// BEGIN tests-synth — meta-test 가 이 구간을 classification-load 구간과 함께 떼어 실행한다. 그 밖의 바깥 이름을 참조하지 마라.
+const TESTS_INVENTORY_CAP = 400;   // tracer 프롬프트에 싣는 테스트 목록 상한 — 넘으면 실패한 것 먼저, 나머지는 resultsPath 로 읽게 한다
+async function loadTests(t, workflowFn, c) {
+    if (t == null) return null;
+    if (!t || typeof t !== 'object' || typeof t.nonce !== 'string' || typeof t.script !== 'string' || !t.script.trim()
+        || typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.resultSha256 !== 'string')
+        return { error: 'args.tests 가 {nonce, resultSha256, script, sha256} 꼴이 아니다 — after-tests 출력 그대로 넘겨라' };
+    let text;
+    try { text = await workflowFn({ scriptPath: t.script }); }
+    catch (e) { return { error: `테스트 결과 데이터 스크립트를 불러오지 못했다 (${t.script}): ${String(e?.message ?? e).slice(0, 200)}` }; }
+    if (typeof text !== 'string' || !text) return { error: '테스트 결과 데이터 스크립트가 문자열을 돌려주지 않았다' };
+    const got = _sha256Hex(_utf8Encode(text));
+    if (got !== t.sha256) return { error: `테스트 결과 내용의 sha256(${got.slice(0, 12)})이 args.tests.sha256(${t.sha256.slice(0, 12)})과 다르다` };
+    let r;
+    try { r = JSON.parse(text); } catch (e) { return { error: `테스트 결과가 JSON 이 아니다: ${e.message}` }; }
+    const why = r?.nonce !== t.nonce ? `nonce 가 args.tests 와 다르다 (${r?.nonce} != ${t.nonce})`
+        : r.nonce !== c?.runNonce ? `다른 분류의 실행이다 (nonce ${r.nonce} != 분류 runNonce ${c?.runNonce}) — 이 라운드의 prepare·after-tests 출력을 넘겨라`
+        : r.resultSha256 !== t.resultSha256 ? 'resultSha256 이 args.tests 와 다르다'
+        : r.tree !== c?.snapshot?.tree ? `다른 트리의 실행이다 (${String(r.tree).slice(0, 12)} != 분류 ${String(c?.snapshot?.tree).slice(0, 12)})`
+        : r.status !== 'PASS' ? `결과 status 가 PASS 가 아니다 (${r.status}) — FAIL 은 tests-failed, FALLBACK 은 에이전트 경로다`
+        : (r.findings ?? []).some(f => f?.blocking) ? 'PASS 결과에 blocking 지적이 있다'
+        : null;
+    if (why) return { error: why };
+    const inv = Array.isArray(r.inventory) ? r.inventory : [];
+    const shown = inv.length > TESTS_INVENTORY_CAP
+        ? [...inv.filter(x => !x.passed), ...inv.filter(x => x.passed)].slice(0, TESTS_INVENTORY_CAP) : inv;
+    return {
+        nonce: r.nonce,
+        report: {
+            lane: 'test-runner', verdict: 'PASS', via: 'run-tests', nonce: r.nonce, resultsPath: r.resultsPath,
+            findings: (r.findings ?? []).map(f => ({ id: f.rule, rule: f.rule, file: f.file ?? '', symbol: f.symbol ?? '', blocking: false, summary: f.summary ?? '' })),
+            metrics: r.metrics || undefined,
+            // 변이 하네스의 참조별 결과 — tracer 가 테스트 축을 이것으로 닫는다(run-tests.py judge_mutation 이 MUTATION·REF 줄에서 옮긴다)
+            tested: Array.isArray(r.mutations?.tested) ? r.mutations.tested : [],
+            inventory: shown,
+            ...(shown.length < inv.length ? { inventoryTotal: inv.length, inventoryNote: `전체 ${inv.length}건 중 ${shown.length}건 — 전체는 ${r.resultsPath}/result.json 의 inventory` } : {}),
+        },
+    };
+}
+// END tests-synth
+// 결정론 테스트 실행 결과 — 있으면 test-runner 는 합성 lane 이다. 실패는 lane 하나의 ERROR 다(워크플로 전체를 멈추지 않는다).
+const testsIn = await loadTests(args?.tests, o => workflow(o), cls);
+const TESTS_DET = testsIn != null;
+// 합성 분기를 탔는가 — 표시는 이 플래그로 단다. 런타임은 thunk 결과를 복사해 넘기므로 객체 동일성(r === testsIn.report)으로 가르면 늘 거짓이다.
+//  TESTS_DET 이면 runGateLane 이 test-runner 에이전트를 부르기 전에 돌아가므로 그 lane 결과의 출처는 합성뿐이다.
+let testsSynthUsed = false;
 
 const selected = cls.selected ?? {};
 const notSelected = cls.notSelected ?? {};
@@ -1053,6 +1109,10 @@ let baselinePromise = null;
 const BASE_HEAD_NOTE = `기준선 체크아웃의 HEAD 해시는 기준 커밋과 **다른 것이 정상이다** — snapshot.sh 가 만든 스냅숏 커밋이고, 내용은 기준 커밋의 트리` +
     (snaps.baseline?.tree ? ` ${String(snaps.baseline.tree).slice(0, 12)}` : '') +
     ` 이며 snapshot.sh 가 체크아웃 트리와 대조했다. HEAD 해시가 다르다는 이유로 기준선을 버리거나 의심하지 마라.\n`;
+// 결정론 실행이면 기준선도 그 실행 안에서 쟀다(run-tests.py 가 기준선 스냅숏을 같이 돌려 차집합을 낸다) — 기준선 에이전트를 부르지 않는다.
+if (TESTS_DET && selected['test-runner']) {
+    baseline = { metrics: testsIn.report ? `결정론 실행(run-tests nonce ${testsIn.nonce})이 기준선 차집합을 냈다` : '결정론 실행 결과를 받지 못했다' };
+}
 if (!baseline && selected['test-runner'] && !snaps.baseline) {
     // 기준선을 잴 체크아웃이 없다 — package.json 이 없는 레포(tsc/jest 대상 아님)이거나 만들지 못했다.
     baseline = { metrics: SNAP?.baseline ? `기준선 체크아웃을 만들지 못했다 (${snapError ?? '사유 미상'})`
@@ -1333,6 +1393,19 @@ async function upstreamBlock(lane) {
 }
 
 async function runGateLane(lane) {
+    // 결정론 실행이 있으면 test-runner 는 에이전트를 부르지 않는다 — 합성 보고가 결과이고, 결속이 어긋났으면 결과 없음(ERROR)이다.
+    if (lane === 'test-runner' && TESTS_DET) {
+        if (testsIn.error) {
+            log(`test-runner 결정론 결과를 쓰지 않는다 — ${testsIn.error}`);
+            laneNotRun[lane] = `결정론 테스트 결과를 받지 못했다 — ${testsIn.error}`;
+            return null;
+        }
+        log(`test-runner: 결정론 실행 결과 (run-tests nonce ${testsIn.nonce})`);
+        testsSynthUsed = true;
+        return testsIn.report;
+    }
+    if (lane === 'test-runner' && args?.testsFallback)
+        log(`test-runner: 결정론 실행이 러너를 정하지 못했다(FALLBACK, nonce ${args.testsFallback.nonce}) — 에이전트로 돈다`);
     const upstream = await upstreamBlock(lane);
     // 기준선을 기다리는 것은 이 lane 하나다. 나머지는 즉시 시작한다.
     // CONTRACT: baseline-awaited-by-test-runner-only
@@ -1502,6 +1575,9 @@ for (const [lane, r] of pairs) {
         // CONTRACT: findings-kept-on-lane
         lanes[lane].findings = fs;   // 판정에는 안 쓰지만 기록에서 사라지면 안 된다
     }
+    // 결정론 실행으로 합성한 lane 은 표시를 단다 — 기록이 이 표시로 메인 세션 전사의 실행 증거를 검증한다(receipt.sh tests-evidence-by-marker)
+    //  표시 값은 결과 객체가 아니라 워크플로가 검증한 testsIn 에서 온다 — 에이전트가 구조화 출력에 via 를 적어도 표시가 되지 않는다.
+    if (lane === 'test-runner' && TESTS_DET && testsSynthUsed && !testsIn.error) Object.assign(lanes[lane], { via: 'run-tests', nonce: testsIn.nonce });
 }
 for (const [lane, reason] of Object.entries(notSelected)) {
     lanes[lane] = { status: 'SKIPPED', reason };
@@ -1662,11 +1738,13 @@ const receiptLanes = Object.fromEntries(
     Object.entries(lanes).map(([l, v]) => [l, {
         status: v.status,
         ...(v.reason ? { reason: v.reason } : {}),
+        // 결정론 실행 표시 — 기록이 이것으로 run-tests 증거를 검증한다(receipt.sh CONTRACT: tests-evidence-by-marker)
+        ...(v.via === 'run-tests' ? { via: v.via, nonce: v.nonce } : {}),
     }]),
 );
 
-// ── 워크플로 안에서 기록 (CONTRACT: auto-record-pass-only). 스냅숏·재측정 정리는 위에서 이미 끝났다 —
-//    기록 에이전트가 이 워크플로의 마지막 에이전트다. 기록 시점에 이 에이전트 자신은 결과가 없지만 lane 이
+// ── 워크플로 안에서 기록 (CONTRACT: auto-record-pass-only). 재측정 스냅숏 정리는 위에서 끝났다 — 대상 레포 스냅숏은 기록 성공
+//    (receipt.sh record)과 다음 prepare 가 지운다. 기록 에이전트가 이 워크플로의 마지막 에이전트다. 기록 시점에 이 에이전트 자신은 결과가 없지만 lane 이
 //    아니어서(구조화 출력에 lane 이 없다) 전사 검증의 귀속 대상이 아니다.
 const recPlan = autoRecordPlan({
     verdict, measureOnly: MEASURE_ONLY, autoRecord: args?.autoRecord, engineDir: cls.engineDir,

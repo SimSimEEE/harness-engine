@@ -16,9 +16,11 @@
 #     게이트 결과 기록 (스테이징 후). transcripts-dir 을 넘기면 전사 기반 검사 셋이 켜진다
 #     (no-lane-evidence · concealed-promotion · sequence-violated). 넘겼는데 못 읽으면 거부한다.
 #     lanes 의 test-runner 항목이 결정론 실행 표시 {"status":…,"via":"run-tests","nonce":"<분류 runNonce>"} 를 달면 그 lane 은
-#     에이전트 전사 대신 메인 세션 전사의 run-tests.sh start·wait 실행과 result.json 으로 검증한다(tests-evidence.py — 아직 게이트가
-#     표시를 만들지 않는다). 거부 사유 tests-no-evidence · tests-digest-mismatch · tests-stale · tests-tampered · tests-evidence-elsewhere,
-#     그리고 suite-not-run(result.suites 대조) · concealed-promotion(result.status 대조). 표시가 없으면 아래 검사는 지금 그대로다.
+#     에이전트 전사 대신 메인 세션 전사의 run-tests.sh start·wait 실행과 result.json 으로 검증한다(tests-evidence.py — 표시는
+#     preflight.js 가 args.tests 로 합성한 lane 에 단다). 거부 사유 tests-no-evidence · tests-digest-mismatch · tests-stale · tests-tampered ·
+#     tests-evidence-elsewhere, 그리고 suite-not-run(result.suites 대조) · concealed-promotion(result.status 대조).
+#     분류가 결정론 모드(laneMeta.test-runner.testsMode=deterministic)인데 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가
+#     있을 때만 에이전트 경로로 받고, 아니면 tests-marker-missing 이다. agent 모드(PF_TESTS=agent·프로필 testsMode)면 표시 없는 기록은 지금 그대로다.
 #     classify 를 생략하면 <gitdir>/claude-preflight.classify.json 을 자동으로 읽는다.
 #     PF_RECORD_VIA=fast-path 는 lib.sh pf_fast_record(preflight-fast.sh·preflight-run.sh prepare)의 단축 경로 기록 표시다 — 필수 lane 이 빈 분류만 받는다.
 #   receipt.sh verify commit|pr <dir>                검증 (exit 0 통과, 1 차단)
@@ -865,21 +867,29 @@ if _suites and _trs in ('SKIPPED', 'NOT_APPLICABLE'):
     sys.exit(1)
 
 # CONTRACT: tests-evidence-by-marker
-# 결정론 테스트 실행(run-tests.sh start|wait)의 증거 검증. lanes 의 test-runner 항목이 `via: run-tests` 표시를 달 때만 켠다 —
-#  표시가 없으면 아래 전사 기반 검사가 지금처럼 test-runner 에이전트 전사를 본다. 표시를 만드는 쪽(prepare·preflight.js)은 다음 변경이고,
-#  그때 결정론 경로의 분류에서 표시를 요구해야 표시를 빼는 우회가 닫힌다(DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거」).
+# 결정론 테스트 실행(run-tests.sh start|wait)의 증거 검증. lanes 의 test-runner 항목이 `via: run-tests` 표시를 달 때 켠다 —
+#  표시가 없으면 아래 전사 기반 검사가 test-runner 에이전트 전사를 본다. 결정론 모드 분류에서 표시가 없으면 아래
+#  CONTRACT: tests-marker-required-in-deterministic-mode 가 FALLBACK 증거를 요구한다(DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거」).
 #  판정은 tests-evidence.py verify 하나다 — 메인 세션 전사(워크플로 전사 디렉터리에서 거슬러 찾거나 최근 전사 탐색)에서 정본
 #  start·wait 실행, 완료 줄의 sha256 = 지금 result.json, result 의 runNonce·tree·분류 사본 = 이 분류, 시각 순서,
 #  result.suites ⊇ 분류 suites, result.status 와 lanes 상태(승격)를 본다. 검증기를 못 돌리면 기록하지 않는다(tests-no-evidence).
 _tr_lane = lanes.get('test-runner')
 TESTS_DET = isinstance(_tr_lane, dict) and _tr_lane.get('via') == 'run-tests'
+# CONTRACT: tests-marker-required-in-deterministic-mode
+# 분류가 결정론 모드(laneMeta.test-runner.testsMode=deterministic)면 표시 없는 test-runner 항목은 그 nonce 의 실행이 FALLBACK 으로
+#  끝났다는 증거가 있을 때만 받는다(expect=FALLBACK) — 표시를 빼고 에이전트 결과(또는 지어낸 PASS)를 넣는 우회를 닫는다.
+#  모드는 분류 artifact 에서 읽는다. artifact 를 고치는 것은 카테고리 이름과 같은 신뢰 전제다(위 「카테고리 재판정」).
+TESTS_FALLBACK = (not TESTS_DET and 'test-runner' in (classify.get('selected') or {})
+                  and ((classify.get('laneMeta') or {}).get('test-runner') or {}).get('testsMode') == 'deterministic')
 tests_evidence = None
-if TESTS_DET:
+tests_fallback_evidence = None
+if TESTS_DET or TESTS_FALLBACK:
     try:
         _te_p = subprocess.run(['python3', '-B', os.environ['TESTS_EVIDENCE_TOOL'], 'verify', os.environ['DIR']],
-                               input=_json_out({'classify': classify, 'lane': _tr_lane,
+                               input=_json_out({'classify': classify, 'lane': _tr_lane if isinstance(_tr_lane, dict) else {'status': _tr_lane},
                                                 'transcripts': os.environ.get('TRANSCRIPTS') or '',
-                                                'recordTs': int(os.environ.get('TS') or 0)}),
+                                                'recordTs': int(os.environ.get('TS') or 0),
+                                                **({'expect': 'FALLBACK'} if TESTS_FALLBACK else {})}),
                                capture_output=True, text=True, timeout=300)
         _te = json.loads(_te_p.stdout) if _te_p.returncode == 0 else None
     except Exception as _e:
@@ -889,13 +899,25 @@ if TESTS_DET:
         _te = {'ok': False, 'reason': 'tests-no-evidence', 'detail': 'verifier-failed',
                'lines': ['결정론 테스트 증거 검증기를 돌리지 못했다: ' + ((_te_p.stderr or '').strip()[-200:] if _te_p else 'exception')],
                'log': {'detail': 'verifier-failed'}}
+    if not _te.get('ok') and TESTS_FALLBACK:
+        # 표시 없는 기록의 거부 사유는 하나로 모은다 — 무엇이 빠졌는지(표시)가 먼저고, FALLBACK 검증의 세부는 detail 로 남긴다.
+        print("게이트 기록 거부 — 결정론 모드 분류인데 test-runner 항목에 결정론 실행 표시(via run-tests)가 없다 (tests-marker-missing)")
+        print(f"  에이전트 경로 기록은 그 nonce({classify.get('runNonce')}) 의 실행이 FALLBACK 으로 끝났을 때만 받는다 — "
+              f"확인하지 못했다: {_te.get('reason')}/{_te.get('detail')}")
+        for _l in _te.get('lines') or []: print("  " + str(_l))
+        print("  prepare 가 낸 run-tests 명령(start·wait)과 after-tests 를 거쳐 워크플로를 띄워라. 에이전트 경로는 PF_TESTS=agent 로 분류할 때만이다.")
+        _log('record', 'refused', reason='tests-marker-missing', cause=_te.get('reason'),
+             **{k: v for k, v in (_te.get('log') or {}).items() if k != 'reason'})
+        sys.exit(1)
     if not _te.get('ok'):
         print(f"게이트 기록 거부 — 결정론 테스트 실행의 증거가 맞지 않는다 ({_te.get('reason')})")
         for _l in _te.get('lines') or []: print("  " + str(_l))
         print("  run-tests.sh start·wait 를 정본 명령 그대로 메인 세션에서 다시 돌리고, 분류부터 다시 시작해라.")
         _log('record', 'refused', reason=_te.get('reason'), **{k: v for k, v in (_te.get('log') or {}).items() if k != 'reason'})
         sys.exit(1)
-    tests_evidence = _te.get('evidence')
+    # FALLBACK 확인은 실행 사실만 증거로 남긴다 — lane 의 실행 흔적·승격·순서는 아래 에이전트 전사 검사가 그대로 잰다.
+    tests_evidence = _te.get('evidence') if TESTS_DET else None
+    tests_fallback_evidence = _te.get('evidence') if TESTS_FALLBACK else None
 
 evidence = {}
 lane_outputs = {}
@@ -1184,6 +1206,8 @@ if VIA:
     procedure['via'] = VIA
 if tests_evidence:
     procedure['testsEvidence'] = tests_evidence
+if tests_fallback_evidence:
+    procedure['testsEvidence'] = tests_fallback_evidence
 
 def _plan():
     # 실패를 NONE 으로 바꾸지 않는다 — 결속된 계획이 "없음" 으로 기록되면 역추적이 끊긴다.
