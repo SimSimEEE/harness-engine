@@ -770,6 +770,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `error` 와 stderr 로 남고 분류는 그대로 간다.
 - **집계의 PASS 결합**: record 이벤트의 `classificationId` 는 branch+contentDigest 라 PR 모드에서 본문만 고친 라운드들이 같은 값을 가져 라운드를
   가리키지 못한다. 그래서 같은 repo+branch+kind 의 record 직전 마지막 round 를 그 record 의 라운드로 보고, `classificationId` 는 대조에만 쓴다(불일치는 결합하지 않고 센다).
+  round 의 kind 는 분류 모드라 `all` 일 수 있는데 그 분류로 한 commit 기록은 kind=commit 으로 남으므로, "같은 kind" 는 record kind 를 받는 분류 모드 집합(`lib.sh` `pf_ok_modes` 출력을 집계가 source 해 얻는다 — commit 은 all·commit, pr 은 pr)으로 읽고 그중 줄 순서로 마지막 라운드에 붙인다. hitPass 출처 판정에서 all 은 commit 쪽이다(2026-12-01).
 - **회귀**: `meta-test/engine.sh` 「lane 입력 다이제스트 (laneInputs)」 — 결정성 · lane 밖 파일만 바뀌면 files lane 의 t 유지(secret-scanner 는 바뀜) ·
   lane 파일 변경 · 정의 변경 · artifact·stdout 미포함 · 계산 실패 · 집계 픽스처 로그.
 - **어디**: `classify.sh`, `lane-cache-measure.py`, `SKILL.md`(관측 로그), `docs/backlog.md`(측정 항목). `ENGINE_VERSION` 은 그대로(관측 로그 필드와 측정 도구 —

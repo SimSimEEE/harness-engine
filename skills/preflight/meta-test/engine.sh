@@ -3239,6 +3239,38 @@ _lcj(){ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(eval(
   && [ "$(_lcm | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["lanes"]["code-reviewer"]["t"]["rounds"], r["lanes"]["code-reviewer"]["t"]["hitAny"])' 2>"$T/py.err")" = "4 3" ] \
   && ok "집계: --include-fixtures 는 픽스처를, --since 없이는 옛 라운드를 센다 (계산 실패 lane 은 따로)" \
   || ng "집계의 제외 옵션이 동작하지 않는다" "fixtures: 4 {'x': 1} · since 없음: 4 3"
+# all 분류로 한 commit 기록 — round 의 kind 는 분류 모드(all)인데 record 는 kind=commit 이다. 결합은 record kind 를
+# 받는 모드 집합(lib.sh pf_ok_modes: commit → all commit, pr → pr) 중 줄 순서로 마지막 라운드에 한다.
+#  /x/a: all 라운드 → commit 기록 → 같은 입력 commit 라운드 — 앞선 commit 라운드가 없어도 결합한다(joinMissing 아님)
+#  /x/b: 같은 classificationId 의 옛 commit 라운드가 있어도 더 늦은 all 라운드에 붙는다(옛 라운드에 조용히 붙지 않는다)
+#  /x/p: all 은 PR 을 대신하지 못한다 — all 라운드 뒤 pr 기록은 결합하지 않는다(joinMissing)
+python3 - "$T/lane-cache-all.jsonl" <<'ZLA'
+import json, sys
+T0 = 1795000000
+def rnd(ts, repo, kind, cid, rd, li): return {'ts': ts, 'event': 'round', 'kind': kind, 'repo': repo, 'branch': 'b', 'classificationId': cid, 'roundDigest': rd, 'laneInputs': li}
+def rec(ts, repo, kind, cid, ld): return {'ts': ts, 'event': 'record', 'outcome': 'recorded', 'kind': kind, 'repo': repo, 'branch': 'b', 'classificationId': cid, 'laneDetail': ld}
+F = lambda t: {'basis': 'files', 't': t, 'd': t + 'd'}
+ev = [
+    rnd(T0, '/x/a', 'all', 'a1', 'a1', {'code-reviewer': F('KA')}),
+    rec(T0 + 1, '/x/a', 'commit', 'a1', {'code-reviewer': {'status': 'PASS'}}),
+    rnd(T0 + 2, '/x/a', 'commit', 'a1', 'a1', {'code-reviewer': F('KA')}),
+    rnd(T0 + 3, '/x/b', 'commit', 'b1', 'b1', {'test-runner': F('KOLD')}),
+    rnd(T0 + 4, '/x/b', 'all', 'b1', 'b1', {'test-runner': F('KNEW')}),
+    rec(T0 + 5, '/x/b', 'commit', 'b1', {'test-runner': {'status': 'PASS'}}),
+    rnd(T0 + 6, '/x/b', 'commit', 'b1', 'b2', {'test-runner': F('KNEW')}),
+    rnd(T0 + 7, '/x/p', 'all', 'p1', 'p1', {'pr-quality': F('KP')}),
+    rec(T0 + 8, '/x/p', 'pr', 'p1', {'pr-quality': {'status': 'PASS'}}),
+]
+open(sys.argv[1], 'w').write(''.join(json.dumps(e) + '\n' for e in ev))
+ZLA
+python3 "$LCM" --log "$T/lane-cache-all.jsonl" --json > "$T/lcm-all.json" 2>"$T/lcm.err"; _lcm_rc=$?
+_lca(){ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$T/lcm-all.json" "$1" 2>"$T/py.err"; }
+[ "$_lcm_rc" = 0 ] \
+  && [ "$(_lca 'r["lanes"]["code-reviewer"]["t"]["hitPass"], r["lanes"]["code-reviewer"]["t"]["hitPassBy"], r["lanes"]["test-runner"]["t"]["hitPass"], r["lanes"]["test-runner"]["t"]["hitPassBy"], r["counts"].get("joinMissing"), r["counts"].get("recordsJoined"), r["counts"].get("joinMismatch")'; _pytb $LINENO)" \
+       = "(1, {'sameKind': 1}, 1, {'sameKind': 1}, 1, 2, None)" ] \
+  && ok "집계: all 분류 라운드에 commit 기록을 결합하고(출처는 commit 쪽), pr 기록은 all 라운드에 결합하지 않는다" \
+  || ng "all 라운드의 commit 기록이 결합되지 않거나 엉뚱한 라운드에 붙는다 (rc=$_lcm_rc, $(_lca 'r["counts"], r["lanes"]'))$(_diag "$T/lcm.err")" \
+        "cr t hitPass 1 (sameKind) · tr t hitPass 1 (sameKind) · joinMissing 1 (pr 만) · recordsJoined 2"
 printf '{"ts": 1, "event": "round", "repo": "/x", "branch": "b", "kind": "commit"}\n' > "$T/lane-cache-none.jsonl"
 python3 "$LCM" --log "$T/lane-cache-none.jsonl" > "$T/lcm-none.out" 2>&1 && grep -q 'laneInputs 있는 라운드 0' "$T/lcm-none.out" \
   && ok "집계: laneInputs 가 없는 로그는 0 이라고 말하고 정상 종료한다" || ng "laneInputs 없는 로그에서 집계가 실패한다$(_diag "$T/lcm-none.out")" "rc=0 · 'laneInputs 있는 라운드 0'"
