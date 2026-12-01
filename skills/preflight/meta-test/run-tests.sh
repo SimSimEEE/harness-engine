@@ -1,0 +1,284 @@
+#!/bin/bash
+# meta-test — 결정론 테스트 실행(run-tests.sh start|wait). 아직 게이트에 잇지 않았다 — 실행기 자신의 판정·입출력만 본다.
+# meta-test.sh 가 source 한다 — lib.sh 의 ok·ng·_diag·$T 를 쓴다. 순서의 정본은 meta-test.sh 머리말이다.
+# 근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행 — start/wait」.
+
+echo "== 결정론 테스트 실행 (run-tests.sh) =="
+RT="$HOME/.claude/skills/preflight/run-tests.sh"
+RTS="$HOME/.claude/skills/preflight/snapshot.sh"
+RTW="$T/rtw"; rm -rf "$RTW"; mkdir -p "$RTW/tmp"
+# 스냅숏(pf-snap.*)은 $T 아래에 만든다 — 스위트가 끝나면 함께 지워진다.
+export RT_TMP="$RTW/tmp"
+
+# 시작 → 끝 줄이 나올 때까지 wait. stdout: 마지막 wait 출력 전체. 인자: <repo> <분류> <스냅숏 파일> [env …]
+_rt_run(){ local r="$1" c="$2" s="$3" n i o; shift 3
+  n=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runNonce"])' "$c")
+  env "$@" bash "$RT" start "$r" "$n" --snapshots="$s" --classify="$c" >"$RTW/start.out" 2>"$RTW/start.err" || { echo "start-rc=$?"; return; }
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    o=$(PF_WAIT=10 bash "$RT" wait "$r" "$n" 2>>"$RTW/wait.err")
+    case "$o" in *pf-tests-done*) printf '%s\n' "$o"; return ;; esac
+  done
+  printf '%s\n' "$o"; }
+_rt_tail(){ printf '%s\n' "$1" | tail -1; }
+_rt_result(){ printf '%s/claude-preflight.tests/%s/result.json' "$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" \
+  "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runNonce"])' "$2")"; }
+_rt_q(){ python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1" 2>"$T/py.err"; }
+
+# 스냅숏 만들기: <repo> <트리-ish> → path\ttree
+_rt_snap(){ TMPDIR="$RT_TMP" bash "$RTS" create "$1" "$2" 2>>"$RTW/snap.err" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["path"] + "\t" + d["tree"])'; }
+# 합성 분류 + 스냅숏 파일. 인자: <dir> <repo> <laneMeta test-runner JSON> [mutation=1] [기준선 커밋]
+# 분류 모양은 classify.sh 출력의 부분집합이다(runNonce·snapshot·selected·laneMeta·repo) — 실행기가 읽는 키만 둔다.
+_rt_synth(){ local d="$1" r="$2" tm="$3" mu="${4:-}" bl="${5:-}" tp mp bp
+  tp=$(_rt_snap "$r" HEAD); [ -z "$mu" ] || mp=$(_rt_snap "$r" HEAD); [ -z "$bl" ] || bp=$(_rt_snap "$r" "$bl")
+  python3 - "$d" "$r" "$tm" "$tp" "${mp:-}" "$bl" "${bp:-}" <<'PY'
+import json, os, sys
+d, r, tm, tp, mp, bl, bp = sys.argv[1:8]
+tm = json.loads(tm)
+path, tree = tp.split('\t')
+nonce = os.urandom(6).hex()
+cls = {'runNonce': nonce, 'repo': r, 'mode': 'commit',
+       'snapshot': {'tree': tree, 'checkout': True, 'baseline': bl or None, 'mutation': bool(mp), 'token': '<스냅숏>'},
+       'selected': {'test-runner': tm.pop('_files', [])}, 'laneMeta': {'test-runner': tm}}
+snaps = {'target': {'path': path, 'tree': tree, 'runNonce': nonce}}
+if mp:
+    p2, t2 = mp.split('\t')
+    snaps['mutation'] = {'path': p2, 'tree': t2, 'runNonce': nonce}
+if bp:
+    p3, t3 = bp.split('\t')
+    snaps['baseline'] = {'path': p3, 'tree': t3, 'runNonce': nonce}
+json.dump(cls, open(os.path.join(d, 'cls.json'), 'w'), ensure_ascii=False)
+json.dump({'snapshots': snaps}, open(os.path.join(d, 'snaps.json'), 'w'), ensure_ascii=False)
+PY
+}
+# 합성 픽스처 레포 하나 — 파일 하나와 커밋 하나. 인자: <dir> [package.json 내용]
+_rt_repo(){ mkdir -p "$1"; git -C "$1" init -q -b main; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+  echo alpha > "$1/m.txt"; [ -z "${2:-}" ] || printf '%s\n' "$2" > "$1/package.json"
+  git -C "$1" add -A; git -C "$1" "$G" -qm init; }
+_rt_repo "$RTW/s"
+
+# ── node 픽스처(eval 입력 재사용) — 실제 분류(classify.sh, pr)와 prepare 의 스냅숏 함수로 만든다.
+#  기준선(develop)에 이미 실패하는 테스트가 하나 있다. clean 은 새로 깨는 것이 없고, regress 는 통과하던 둘을 깬다.
+_rt_node(){ local n="$1" o="$RTW/$1"
+  bash "$MT_DIR/eval/fixtures/$n.sh" "$o" >"$RTW/$n.mk" 2>&1 || { echo "fixture-failed"; return; }
+  PF_OVERLAY_DIR="$o/overlay" PF_LOG="$T/rt-pf.jsonl" VAULT_EXEMPT="$n/origin" "$CL" "$o/r" pr --body-file="$o/body.md" \
+    >"$o/cls.json" 2>"$o/cls.err" || { echo "classify-failed"; return; }
+  TMPDIR="$RT_TMP" bash "$HOME/.claude/skills/preflight/preflight-run.sh" snapshots "$o/r" "$o/cls.json" >"$o/snaps.json" 2>"$o/snaps.err" \
+    || { echo "snapshots-failed"; return; }
+  _rt_run "$o/r" "$o/cls.json" "$o/snaps.json"; }
+
+# RT1 — 기준선에서 이미 깨진 테스트만 실패하면 PASS 이고, 그 실패는 preexisting-failure(blocking=false)로 남는다
+_rt1=$(_rt_node node-baseline-broken-clean)
+_rt1f=$(_rt_result "$RTW/node-baseline-broken-clean/r" "$RTW/node-baseline-broken-clean/cls.json")
+_rt1q=$(_rt_q "$_rt1f" '[(f["rule"], f["file"], f["blocking"]) for f in d["findings"]], d["suites"][0]["baseline"]["exit"]')
+case "$(_rt_tail "$_rt1")" in "pf-tests-done nonce="*" status=PASS exit=0 sha256="*) ok "RT1: 기준선에서만 깨진 테스트는 PASS 다 (preexisting 으로 남는다)";;
+  *) ng "RT1: 기준선 실패를 새 실패로 본다 ($(_rt_tail "$_rt1"))$(_diag "$RTW/start.err")" "status=PASS";; esac
+[ "$_rt1q" = "[('preexisting-failure', 'test/slugify.test.js', False)] 1" ] \
+  && ok "RT1: 기준선 실패는 preexisting-failure · blocking=false 지적 하나로 남고, 기준선 실행 종료코드가 기록된다" \
+  || ng "RT1: 기존 실패의 기록이 다르다 ($_rt1q)$(_diag "$T/py.err")" "[('preexisting-failure', 'test/slugify.test.js', False)] 1"
+
+# RT2 — 통과하던 테스트가 새로 깨지면 FAIL(new-test-failure, 테스트 파일 하나에 지적 하나)
+_rt2=$(_rt_node node-baseline-broken-regress)
+RT2D="$RTW/node-baseline-broken-regress"
+_rt2f=$(_rt_result "$RT2D/r" "$RT2D/cls.json")
+_rt2q=$(_rt_q "$_rt2f" 'sorted((f["rule"], f["blocking"]) for f in d["findings"]), d["findings"][0]["file"] if d["findings"] else None')
+case "$(_rt_tail "$_rt2")" in *" status=FAIL exit=1 "*) ok "RT2: 기준선에서 통과하던 테스트가 깨지면 FAIL";;
+  *) ng "RT2: 새로 깨진 테스트를 통과시킨다 ($(_rt_tail "$_rt2"))$(_diag "$RTW/start.err")" "status=FAIL";; esac
+[ "$_rt2q" = "[('new-test-failure', True), ('preexisting-failure', False)] test/slugify.test.js" ] \
+  && ok "RT2: 새 실패는 new-test-failure(blocking), 기존 실패는 preexisting-failure 로 갈린다" \
+  || ng "RT2: 차집합이 다르다 ($_rt2q)$(_diag "$T/py.err")" "new-test-failure·preexisting-failure, test/slugify.test.js"
+
+# RT3 — wait 는 멱등이고 2KB 미만이며, 다이제스트 줄의 sha256 이 결과 파일의 sha256 이다
+_rt3a=$(PF_WAIT=1 bash "$RT" wait "$RT2D/r" "$(_rt_q "$RT2D/cls.json" 'd["runNonce"]')"); _rt3rc=$?
+_rt3b=$(PF_WAIT=1 bash "$RT" wait "$RT2D/r" "$(_rt_q "$RT2D/cls.json" 'd["runNonce"]')")
+_rt3sha=$(shasum -a 256 "$_rt2f" | cut -d' ' -f1)
+[ "$_rt3a" = "$_rt3b" ] && [ "$_rt3a" = "$_rt2" ] && [ "$_rt3rc" = 0 ] \
+  && ok "RT3: wait 를 거듭 불러도 같은 출력이다 (종료코드 0)" || ng "RT3: wait 출력이 호출마다 다르다 (rc=$_rt3rc)" "같은 출력"
+[ "$(printf '%s\n' "$_rt3a" | wc -c | tr -d ' ')" -lt 2048 ] && [ "$(_rt_tail "$_rt3a" | sed -n 's/.* sha256=//p')" = "$_rt3sha" ] \
+  && [ "$(printf '%s\n' "$_rt3a" | grep -c '^pf-tests-done ')" = 1 ] \
+  && ok "RT3: wait 출력은 2KB 미만, 다이제스트 줄 하나가 마지막이고 그 sha256 은 result.json 의 sha256 이다" \
+  || ng "RT3: 다이제스트가 어긋난다 ($(printf '%s\n' "$_rt3a" | wc -c | tr -d ' ')B, $(_rt_tail "$_rt3a") vs $_rt3sha)" "<2048B · sha 일치"
+# 지적이 많아 요약이 넘칠 때도 2KB 미만이고 다이제스트 줄이 남는다 — 테스트 파일 40개가 각각 새로 깨진다(파일마다 지적 하나)
+_rt_repo "$RTW/many"; mkdir -p "$RTW/many/test"
+for _i in $(seq -w 1 40); do
+  printf "const test = require('node:test');\ntest('long failing case number %s with a deliberately verbose name to fill the summary line', () => { throw new Error('x'); });\n" "$_i" > "$RTW/many/test/t$_i.test.js"
+done
+git -C "$RTW/many" add -A; git -C "$RTW/many" "$G" -qm many
+mkdir -p "$RTW/manyc"
+_rt_synth "$RTW/manyc" "$RTW/many" '{"tscOnly": true, "eslintConfig": false, "_files": ["test/t01.test.js"], "suites": [{"name": "node-test", "marker": "node --test", "cmd": "cd <스냅숏> && node --test", "why": ["test/t01.test.js"]}]}'
+_rt3c=$(_rt_run "$RTW/many" "$RTW/manyc/cls.json" "$RTW/manyc/snaps.json")
+_rt3cf=$(_rt_result "$RTW/many" "$RTW/manyc/cls.json")
+[ "$(printf '%s\n' "$_rt3c" | wc -c | tr -d ' ')" -lt 2048 ] && [ "$(_rt_q "$_rt3cf" 'len(d["findings"])')" = 40 ] \
+  && case "$_rt3c" in *"- … 외 "*"건 (result.json)"*) true;; *) false;; esac \
+  && [ "$(_rt_tail "$_rt3c" | sed -n 's/.* sha256=//p')" = "$(shasum -a 256 "$_rt3cf" | cut -d' ' -f1)" ] \
+  && ok "RT3: 지적 40건이어도 wait 출력은 2KB 미만으로 줄이고(남은 수를 적는다) 다이제스트 줄이 마지막이다" \
+  || ng "RT3: 넘치는 요약을 줄이지 못했다 ($(printf '%s\n' "$_rt3c" | wc -c | tr -d ' ')B, 지적 $(_rt_q "$_rt3cf" 'len(d["findings"])'))" "<2048B · 지적 40 · '외 N건' · sha 일치"
+
+# RT4 — 같은 nonce 의 start 는 다시 띄우지 않는다
+_rt4pid=$(cat "$(dirname "$_rt2f")/worker.pid")
+_rt4=$(bash "$RT" start "$RT2D/r" "$(_rt_q "$RT2D/cls.json" 'd["runNonce"]')" --snapshots="$RT2D/snaps.json" --classify="$RT2D/cls.json"); _rt4rc=$?
+case "$_rt4" in *" already=1") [ "$_rt4rc" = 0 ] && [ "$(cat "$(dirname "$_rt2f")/worker.pid")" = "$_rt4pid" ] && [ "$(shasum -a 256 "$_rt2f" | cut -d' ' -f1)" = "$_rt3sha" ] \
+  && ok "RT4: 이미 시작된 nonce 는 다시 띄우지 않는다 (일꾼·결과 그대로)" || ng "RT4: 중복 start 가 일꾼이나 결과를 바꿨다" "pid·sha 그대로";;
+  *) ng "RT4: 중복 start 를 알리지 않는다 ($_rt4, rc=$_rt4rc)" "already=1";; esac
+
+# RT5 — 같은 스냅숏·분류를 다시 돌리면 같은 result.json 이다(VOLATILE 필드만 뺀다 — 시각·소요·로그 해시)
+_rt5prev="$RTW/rt5-first.json"; cp "$_rt2f" "$_rt5prev"
+rm -rf "$(dirname "$_rt2f")"
+_rt5=$(_rt_run "$RT2D/r" "$RT2D/cls.json" "$RT2D/snaps.json")
+_rt5eq=$(python3 - "$_rt5prev" "$_rt2f" <<'PY' 2>"$T/py.err"
+import json, sys
+V = ('startedAt', 'finishedAt', 'durationMs', 'logSha256')
+def strip(x):
+    if isinstance(x, dict):
+        return {k: strip(v) for k, v in x.items() if k not in V}
+    if isinstance(x, list):
+        return [strip(v) for v in x]
+    return x
+a, b = (strip(json.load(open(p))) for p in sys.argv[1:3])
+print(a == b and bool(a.get('findings')))
+PY
+)
+[ "$_rt5eq" = True ] && ok "RT5: 같은 스냅숏·분류를 다시 돌린 result.json 이 시각 필드 밖에서 같다" \
+  || ng "RT5: 다시 돌린 결과가 다르다 ($_rt5eq)$(_diag "$T/py.err")" "True"
+
+# RT6 — meta-test 격리 줄: 스냅숏이면 통과, 다른 경로면 FAIL(not-verified), 요약 줄이 없으면 FAIL
+_rt_mt(){ local d="$RTW/mt-$1"; mkdir -p "$d"
+  _rt_synth "$d" "$RTW/s" "$(python3 -c 'import json,sys; print(json.dumps({"tscOnly": True, "eslintConfig": False, "_files": ["skills/x.sh"],
+    "suites": [{"name": "meta-test", "marker": "meta-test-isolated.sh", "cmd": sys.argv[1], "why": ["skills/x.sh"]}]}))' "$2")"
+  _rt_run "$RTW/s" "$d/cls.json" "$d/snaps.json"; }
+_rt6ok=$(_rt_mt ok 'cd <스냅숏> && echo "== 격리 실행: 설치본 = $(pwd -P) (임시 HOME /x)" && echo "  ✅ 하나" && echo "  통과 1 / 실패 0"')
+_rt6bad=$(_rt_mt bad 'cd <스냅숏> && echo "== 격리 실행: 설치본 = /elsewhere/engine (임시 HOME /x)" && echo "  ✅ 하나" && echo "  통과 1 / 실패 0"')
+_rt6none=$(_rt_mt none 'cd <스냅숏> && echo "== 격리 실행: 설치본 = $(pwd -P) (임시 HOME /x)" && echo "  ✅ 하나"')
+case "$(_rt_tail "$_rt6ok")|$(_rt_tail "$_rt6bad")|$(_rt_tail "$_rt6none")" in
+  *status=PASS*"|"*status=FAIL*"|"*status=FAIL*) ok "RT6: meta-test 격리 줄이 스냅숏이면 PASS, 다른 설치본이면 FAIL, 요약 줄이 없으면 FAIL";;
+  *) ng "RT6: 격리 줄·요약 줄 판정이 다르다 [$(_rt_tail "$_rt6ok") | $(_rt_tail "$_rt6bad") | $(_rt_tail "$_rt6none")]" "PASS | FAIL | FAIL";; esac
+# 스크립트 경로가 없는 명령이라 지적의 file 은 marker 다
+case "$_rt6bad|$_rt6none" in *"not-verified meta-test-isolated.sh"*"검사한 설치본이 스냅숏이 아니다"*"|"*"not-verified meta-test-isolated.sh"*"요약 줄"*)
+  ok "RT6: 두 실패 모두 not-verified 이고 사유가 다르다";;
+  *) ng "RT6: 격리·요약 실패의 지적이 다르다" "not-verified · 설치본 / 요약 줄";; esac
+
+# RT7 — 환경 원인(pytest 없음)·0개 실행은 FAIL 이고 suite 의 reason 이 env · zero-tests 다
+# python3 를 가로채 pytest 만 없는 것처럼 만든다 — 실행기 자신(python3)은 진짜로 돈다
+mkdir -p "$RTW/shim"
+printf '#!/bin/sh\ncase "$*" in *"-m pytest"*) echo "python3: No module named pytest" >&2; exit 1;; esac\nexec %s "$@"\n' "$(command -v python3)" > "$RTW/shim/python3"
+chmod +x "$RTW/shim/python3"
+_rt_py(){ local d="$RTW/py-$1"; mkdir -p "$d"
+  _rt_synth "$d" "$RTW/s" "$(python3 -c 'import json,sys; print(json.dumps({"tscOnly": True, "eslintConfig": False, "_files": ["m.py"],
+    "suites": [{"name": "python-tests", "marker": sys.argv[1], "cmd": "cd <스냅숏> && " + sys.argv[1], "why": ["m.py"]}]}))' "$2")"
+  shift 2; _rt_run "$RTW/s" "$d/cls.json" "$d/snaps.json" "$@"; }
+_rt7a=$(_rt_py env 'python3 -B -m pytest -q -o cache_dir=$(mktemp -d) .' PATH="$RTW/shim:$PATH")
+_rt7b=$(_rt_py zero "python3 -B -m unittest discover -s . -p 'test_*.py'")
+_rt7r=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/py-env/cls.json")" 'd["suites"][0].get("reason")')/$(_rt_q "$(_rt_result "$RTW/s" "$RTW/py-zero/cls.json")" 'd["suites"][0].get("reason")')
+case "$(_rt_tail "$_rt7a")|$(_rt_tail "$_rt7b")|$_rt7r" in *status=FAIL*"|"*status=FAIL*"|env/zero-tests")
+  ok "RT7: pytest 없음은 env, 0개 실행은 zero-tests 로 FAIL";;
+  *) ng "RT7: 환경 원인·0개 실행 판정이 다르다 [$(_rt_tail "$_rt7a") | $(_rt_tail "$_rt7b") | $_rt7r]" "FAIL | FAIL | env/zero-tests";; esac
+
+# RT8 — 시간 한도(PF_TEST_DEADLINE)를 넘기면 남은 실행을 끝내고 not-verified FAIL
+mkdir -p "$RTW/dl"
+_rt_synth "$RTW/dl" "$RTW/s" '{"tscOnly": true, "eslintConfig": false, "_files": ["x.sh"], "suites": [{"name": "slow", "marker": "sleep", "cmd": "cd <스냅숏> && sleep 30 && echo rt8-slow-done", "why": ["x.sh"]}]}'
+_rt8t0=$(date +%s)
+_rt8=$(_rt_run "$RTW/s" "$RTW/dl/cls.json" "$RTW/dl/snaps.json" PF_TEST_DEADLINE=2)
+_rt8dt=$(( $(date +%s) - _rt8t0 ))
+case "$(_rt_tail "$_rt8")" in *status=FAIL*) case "$_rt8" in *"not-verified sleep"*"시간 한도"*) [ "$_rt8dt" -lt 25 ] \
+  && ok "RT8: 시간 한도를 넘긴 실행은 끝내고 not-verified FAIL (${_rt8dt}초)" || ng "RT8: 시간 한도 뒤에도 기다렸다 (${_rt8dt}초)" "<25초";;
+  *) ng "RT8: 시간 초과 지적이 다르다" "not-verified · 시간 한도";; esac;;
+  *) ng "RT8: 시간 한도를 넘긴 실행이 FAIL 이 아니다 ($(_rt_tail "$_rt8"))" "status=FAIL";; esac
+
+# RT9 — mutate.sh: exit 1(닫히지 않은 참조)은 판정을 바꾸지 않고 tested[] 만 채운다, exit 2 는 FAIL
+_rt_mu(){ local d="$RTW/mu-$1" man="$2"; mkdir -p "$d"
+  _rt_synth "$d" "$RTW/s" "$(python3 -c 'import json,sys; print(json.dumps({"tscOnly": True, "eslintConfig": False, "_files": ["m.txt"],
+    "mutations": {"path": sys.argv[2], "refs": ["R1/test#1"], "cmd": "x"},
+    "suites": [{"name": "mutation", "marker": "mutate.sh", "why": ["R1/test#1"],
+                "cmd": "bash " + sys.argv[1] + " --origin " + sys.argv[3] + " " + sys.argv[2] + " <격리 worktree>"}]}))' \
+    "$HOME/.claude/skills/preflight/mutate.sh" "$man" "$RTW/s")" 1
+  _rt_run "$RTW/s" "$d/cls.json" "$d/snaps.json"; }
+printf '{"planId":"p","cmd":"true","mutations":[{"name":"m1","refs":["R1/test#1"],"patches":[{"file":"m.txt","find":"alpha","replace":"beta"}]}]}\n' > "$RTW/mu-survive.json"
+_rt9a=$(_rt_mu survive "$RTW/mu-survive.json")
+_rt9b=$(_rt_mu missing "$RTW/mu-no-such-manifest.json")
+_rt9q=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/mu-survive/cls.json")" 'd["mutations"]["exit"], [(t["ref"], t["ran"], t["passed"]) for t in d["mutations"]["tested"]]')
+case "$(_rt_tail "$_rt9a")|$(_rt_tail "$_rt9b")" in *status=PASS*"|"*status=FAIL*) ok "RT9: mutate.sh exit 1 은 판정에 영향이 없고 exit 2 는 FAIL";;
+  *) ng "RT9: 변이 하네스 종료코드 처리가 다르다 [$(_rt_tail "$_rt9a") | $(_rt_tail "$_rt9b")]" "PASS | FAIL";; esac
+[ "$_rt9q" = "1 [('R1/test#1', True, False)]" ] && ok "RT9: 살아남은 변이는 tested[] 에 ran=true·passed=false 로 옮겨진다" \
+  || ng "RT9: tested[] 가 다르다 ($_rt9q)$(_diag "$T/py.err")" "1 [('R1/test#1', True, False)]"
+
+# RT10 — 러너를 정하지 못하면 FALLBACK(에이전트 폴백 신호)이고 runner.kind 가 undetermined 다
+_rt_repo "$RTW/fb" '{"name":"x","scripts":{"test":"mocha"}}'
+mkdir -p "$RTW/fbc"
+_rt_synth "$RTW/fbc" "$RTW/fb" '{"tscOnly": false, "eslintConfig": false, "_files": ["src/a.js"]}'
+_rt10=$(_rt_run "$RTW/fb" "$RTW/fbc/cls.json" "$RTW/fbc/snaps.json")
+case "$(_rt_tail "$_rt10")|$(_rt_q "$(_rt_result "$RTW/fb" "$RTW/fbc/cls.json")" 'd["runner"]["kind"]')" in
+  *" status=FALLBACK exit=1 "*"|undetermined") ok "RT10: 러너를 정하지 못하면 FALLBACK 이다 (FAIL 이 아니다)";;
+  *) ng "RT10: 러너 미정 판정이 다르다 ($(_rt_tail "$_rt10"))" "status=FALLBACK · undetermined";; esac
+
+# RT11 — 시작하지 않은 nonce 의 wait 는 인자 오류(2), 시작했으면 끝나기 전엔 pending 한 줄(0)
+PF_WAIT=0 bash "$RT" wait "$RTW/s" ffffffffffff >/dev/null 2>&1; _rt11a=$?
+mkdir -p "$RTW/pd"
+_rt_synth "$RTW/pd" "$RTW/s" '{"tscOnly": true, "eslintConfig": false, "_files": ["x.sh"], "suites": [{"name": "slow", "marker": "sleep", "cmd": "sleep 5", "why": ["x.sh"]}]}'
+_rt11n=$(_rt_q "$RTW/pd/cls.json" 'd["runNonce"]')
+bash "$RT" start "$RTW/s" "$_rt11n" --snapshots="$RTW/pd/snaps.json" --classify="$RTW/pd/cls.json" >/dev/null 2>&1
+_rt11b=$(PF_WAIT=0 bash "$RT" wait "$RTW/s" "$_rt11n"); _rt11rc=$?
+[ "$_rt11a" = 2 ] && [ "$_rt11b" = "pf-tests-pending nonce=$_rt11n" ] && [ "$_rt11rc" = 0 ] \
+  && ok "RT11: 끝나기 전 wait 는 pending 한 줄·종료코드 0, 시작하지 않은 nonce 는 인자 오류(2)" \
+  || ng "RT11: wait 의 미완·미시작 응답이 다르다 (미시작 rc=$_rt11a, '$_rt11b' rc=$_rt11rc)" "2 · pending · 0"
+
+# RT12 — start 가 결과 디렉터리를 만든 뒤 일꾼을 못 띄우면 「이미 시작됨·pending」에 묶이지 않는다
+mkdir -p "$RTW/st"
+_rt_synth "$RTW/st" "$RTW/s" '{"tscOnly": true, "eslintConfig": false, "_files": ["x.sh"], "suites": [{"name": "quick", "marker": "true", "cmd": "true", "why": ["x.sh"]}]}'
+_rt12n=$(_rt_q "$RTW/st/cls.json" 'd["runNonce"]'); _rt12d="$(dirname "$(_rt_result "$RTW/s" "$RTW/st/cls.json")")"
+# (a) 형식이 틀린 PF_TEST_DEADLINE 은 mkdir 앞에서 거부한다(인자 오류 2, 디렉터리 없음) — 고친 값으로 다시 부르면 정상 시작이다
+PF_TEST_DEADLINE=30m bash "$RT" start "$RTW/s" "$_rt12n" --snapshots="$RTW/st/snaps.json" --classify="$RTW/st/cls.json" >/dev/null 2>"$RTW/st.err"; _rt12a=$?
+[ "$_rt12a" = 2 ] && [ ! -e "$_rt12d" ] && ok "RT12: 틀린 PF_TEST_DEADLINE 은 결과 디렉터리를 만들기 전에 거부한다 (exit 2)" \
+  || ng "RT12: 틀린 PF_TEST_DEADLINE 이 디렉터리를 남긴다 (rc=$_rt12a, 디렉터리 $( [ -e "$_rt12d" ] && echo 있음 || echo 없음))$(_diag "$RTW/st.err")" "exit 2 · 디렉터리 없음"
+_rt12b=$(_rt_run "$RTW/s" "$RTW/st/cls.json" "$RTW/st/snaps.json")
+case "$(_rt_tail "$_rt12b")" in *" status=PASS "*) ok "RT12: 거부 뒤 같은 nonce 의 start 는 이미 시작됨이 아니라 정상 실행이다";;
+  *) ng "RT12: 거부 뒤 start 가 정상 실행되지 않는다 ($(_rt_tail "$_rt12b"))" "status=PASS";; esac
+# (b) mkdir 뒤 실패(주입) — start 는 1 로 끝나고 그 자리에 FAIL 결과를 남겨 wait 가 바로 끝난다
+mkdir -p "$RTW/st2"
+_rt_synth "$RTW/st2" "$RTW/s" '{"tscOnly": true, "eslintConfig": false, "_files": ["x.sh"], "suites": [{"name": "quick", "marker": "true", "cmd": "true", "why": ["x.sh"]}]}'
+_rt12n2=$(_rt_q "$RTW/st2/cls.json" 'd["runNonce"]')
+PF_RT_FAIL_AFTER_MKDIR=1 bash "$RT" start "$RTW/s" "$_rt12n2" --snapshots="$RTW/st2/snaps.json" --classify="$RTW/st2/cls.json" >/dev/null 2>&1; _rt12c=$?
+_rt12w=$(PF_WAIT=2 bash "$RT" wait "$RTW/s" "$_rt12n2")
+case "$_rt12c|$(_rt_tail "$_rt12w")" in "1|pf-tests-done nonce=$_rt12n2 status=FAIL exit=1 "*) ok "RT12: mkdir 뒤 일꾼을 못 띄우면 start 가 1 로 끝나고 wait 는 pending 이 아니라 FAIL 로 끝난다";;
+  *) ng "RT12: mkdir 뒤 실패가 pending 에 묶인다 (rc=$_rt12c, $(_rt_tail "$_rt12w"))" "1 · status=FAIL";; esac
+# (c) start 가 결과도 pid 도 못 남기고 죽은 디렉터리(SIGKILL 흉내) — START_GRACE 안에서는 pending, 지나면 FAIL 결과
+_rt12o="$(dirname "$_rt12d")/abcdef012345"; mkdir -p "$_rt12o"
+_rt12p=$(PF_WAIT=0 bash "$RT" wait "$RTW/s" abcdef012345)
+sleep 2
+_rt12q=$(PF_START_GRACE=1 PF_WAIT=1 bash "$RT" wait "$RTW/s" abcdef012345)
+case "$_rt12p|$(_rt_tail "$_rt12q")" in "pf-tests-pending nonce=abcdef012345|pf-tests-done nonce=abcdef012345 status=FAIL exit=1 "*)
+  ok "RT12: pid 없는 결과 디렉터리는 START_GRACE 동안 pending, 지나면 죽은 start 로 보고 FAIL 로 끝난다";;
+  *) ng "RT12: 죽은 start 의 디렉터리 처리가 다르다 [$_rt12p | $(_rt_tail "$_rt12q")]" "pending | status=FAIL";; esac
+
+# RT13 — 기준선이 실패 이름 없이 실패하면(크래시 exit 134) 대상의 오류를 새 blocking 으로 세지 않고 not-verified 로 둔다.
+#  대조군: 기준선이 같은 오류를 파싱 가능하게 내면 preexisting 으로 PASS. tsc 바이너리는 원본 레포의 node_modules(미추적)에 둔 흉내다.
+_rt_repo "$RTW/ts" '{"name":"x","scripts":{}}'
+printf '{"compilerOptions":{}}\n' > "$RTW/ts/tsconfig.json"; mkdir -p "$RTW/ts/src"; echo 'export const a: number = 1;' > "$RTW/ts/src/a.ts"
+git -C "$RTW/ts" add tsconfig.json src/a.ts; git -C "$RTW/ts" "$G" -qm base; _rt13b=$(git -C "$RTW/ts" rev-parse HEAD)
+echo t > "$RTW/ts/target.marker"; git -C "$RTW/ts" add target.marker; git -C "$RTW/ts" "$G" -qm target
+mkdir -p "$RTW/ts/node_modules/.bin"
+cat > "$RTW/ts/node_modules/.bin/tsc" <<'SH'
+#!/bin/sh
+# 대상: 오류 하나. 기준선: 레포의 mode 파일이 crash 면 이름 없이 죽고, same 이면 같은 오류
+mode=$(cat "$(dirname "$0")/../../mode" 2>/dev/null)
+if [ -f target.marker ] || [ "$mode" = same ]; then echo "src/a.ts(1,1): error TS2322: Type mismatch."; exit 2; fi
+echo "Abort trap: 6" >&2; exit 134
+SH
+cat > "$RTW/ts/node_modules/.bin/eslint" <<'SH'
+#!/bin/sh
+# exit 1 인데 error 0개 — 결과 파일은 빈 배열
+while [ $# -gt 0 ]; do [ "$1" = -o ] && { echo '[]' > "$2"; shift; }; shift; done
+exit 1
+SH
+chmod +x "$RTW/ts/node_modules/.bin/tsc" "$RTW/ts/node_modules/.bin/eslint"
+_rt_ts(){ local d="$RTW/ts-$1"; mkdir -p "$d"; echo "$2" > "$RTW/ts/mode"
+  _rt_synth "$d" "$RTW/ts" "$3" "" "$_rt13b"; _rt_run "$RTW/ts" "$d/cls.json" "$d/snaps.json" >/dev/null
+  _rt_q "$(_rt_result "$RTW/ts" "$d/cls.json")" 'd["status"], sorted((f["rule"], f["blocking"]) for f in d["findings"])'; }
+_rt13x=$(_rt_ts crash crash '{"tscOnly": true, "eslintConfig": false, "_files": ["src/a.ts"]}')
+_rt13y=$(_rt_ts same same '{"tscOnly": true, "eslintConfig": false, "_files": ["src/a.ts"]}')
+[ "$_rt13x" = "FAIL [('not-verified', True)]" ] && [ "$_rt13y" = "PASS [('preexisting-failure', False)]" ] \
+  && ok "RT13: 기준선 tsc 가 이름 없이 죽으면 not-verified(새 type-error 아님), 같은 오류를 내면 preexisting 으로 PASS" \
+  || ng "RT13: 기준선 크래시 판정이 다르다 [$_rt13x | $_rt13y]$(_diag "$T/py.err")" "FAIL not-verified | PASS preexisting"
+_rt13z=$(_rt_ts lint same '{"tscOnly": true, "eslintConfig": true, "_files": ["src/a.ts"]}')
+[ "$_rt13z" = "FAIL [('not-verified', True), ('preexisting-failure', False)]" ] \
+  && ok "RT13: eslint 가 exit 1 인데 error 0개면 통과가 아니라 not-verified 다" \
+  || ng "RT13: eslint 실패를 error 0개로 읽는다 ($_rt13z)$(_diag "$T/py.err")" "FAIL [not-verified, preexisting]"

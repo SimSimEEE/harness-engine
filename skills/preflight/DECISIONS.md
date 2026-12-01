@@ -889,3 +889,35 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   · SNP-w(워크플로에 스냅숏 에이전트 없음). 워크플로 스텁 다섯 개는 스냅숏 에이전트 흉내 대신 `args.snapshots` 를 넘긴다.
 - **어디**: `preflight-run.sh`, `snapshot.sh`(register·reap), `receipt.sh`(record 끝), `preflight.js`, `eval/flip.sh`(run), `SKILL.md` § 2·§ 4.
   `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관 — 워크플로 args 는 같은 설치본의 prepare 가 만든다).
+
+### 결정론 테스트 실행 — start/wait (아직 게이트에 잇지 않았다)
+
+- **무엇**: `run-tests.sh start <repo> <nonce> --snapshots=<파일>` 이 분류(`claude-preflight.classify.json`)와 prepare 가 만든 스냅숏으로 test-runner lane 의
+  일(eslint · 관례 검사 · tsc · 테스트 러너 · 회귀 명령 · 변이 하네스)을 분리 프로세스에서 병렬로 돌리고 바로 끝난다. `run-tests.sh wait <repo> <nonce>` 는
+  최대 min(PF_WAIT,100)초 막혔다가 `pf-tests-pending` 한 줄, 또는 2KB 미만 요약과 마지막 줄 `pf-tests-done nonce=… status=… exit=… sha256=<result.json>` 을 낸다.
+  결과는 `<공통 gitdir>/claude-preflight.tests/<nonce>/result.json`(+ 검사별 로그). 이 변경에서는 아무 데서도 부르지 않는다 — 게이트 동작은 그대로다.
+- **왜 prepare 안이 아닌가**: 엔진 레포의 meta-test 한 번이 설계 측정에서 389초(통과 1199)였다. 한 Bash 호출에 넣으면 기본 2분 timeout·10분 상한에
+  걸리고(이 변경을 run-tests 로 돌린 실측: meta-test 456초 · 통과 1216 — wait 5회), 자동 백그라운드로 넘어가면 tool_result 에 결과 대신 `timedOutAfterMs`·`backgroundTaskId` 꼴만 남는다(설계 측정) — 기록 단계가 전사에서 찾을 줄이 없다.
+  그래서 띄우기(start)와 기다리기(wait)를 나눴다. wait 의 종료코드는 늘 0 이다(0 이 아니면 tool_result 가 오류로 남는다) — 판정은 줄로 전한다.
+  출력이 약 30KB 를 넘으면 persisted-output 으로 바뀌어 미리보기 2KB 만 전사에 남으므로 wait 출력 전체를 2KB 미만으로 묶었다.
+- **판정**: `agents/test-runner.md` 와 같다. 다르게 둔 자리:
+  - 러너인 회귀 명령(`node --test`·jest·pytest·unittest)도 기준선 스냅숏이 있으면 실패 이름 집합의 차집합으로 판정한다 — 워크플로 프롬프트는 회귀 명령을
+    "기준선 비교 없이" 라고 했지만 flip 입력 `node-baseline-broken-clean` 의 기대값(PASS)은 차집합이다. 러너가 아닌 회귀 명령(meta-test·계약 검사·변이)은 기준선 없이 본다.
+  - 회귀 명령에 러너가 이미 있으면(카테고리가 `node --test` 를 확정) 같은 테스트를 러너 규칙으로 한 번 더 돌리지 않는다.
+  - tsc 기준선 대조 단위는 `파일:TS코드` 집합이다 — 같은 파일에 같은 코드가 하나 더 생기면 새 실패로 잡히지 않는다(설계 그대로).
+  - eslint warning 은 blocking=false 지적으로 남기되 기준선 대조는 하지 않는다(에이전트와 같다). 관례 검사 출력은 형식이 카테고리마다 달라 종료코드와 출력에 이름이 나온 변경 파일로만 지적을 만든다.
+  - 러너를 정하지 못하면(`runner.kind: undetermined`) status 는 FAIL 이 아니라 FALLBACK — test-runner 에이전트로 넘기라는 신호다(사용자 결정).
+  - 결정성 대조에서 빼는 필드(VOLATILE)는 `startedAt`·`finishedAt`·`durationMs`·`logSha256` 이다 — node TAP 의 `duration_ms` 처럼 로그 자체가 실행마다 다르다.
+- **실패 이름 0개의 실패**: 종료코드가 0 이 아닌데 해석된 실패가 0개면(크래시·exit 127·134) 「못 읽음」이다. 기준선 쪽에서 이를 오류 0개로 읽으면
+  대상의 기존 오류가 전부 새 blocking 이 된다 — 그래서 기준선 차집합을 쓰는 검사(tsc·러너·러너인 회귀 명령) 전부가 지나는 한 자리(판정 함수)에서
+  not-verified 로 가른다. 대상 쪽은 처음부터 종료코드 판정으로 갔다. 차집합을 안 쓰는 eslint 도 exit 1 에 error 0개면 not-verified 다.
+- **결과 디렉터리를 만든 뒤의 start 실패**: 입력 검증(PF_TEST_DEADLINE 포함)은 전부 mkdir 앞이다. mkdir 뒤 일꾼을 띄우기 전 예외는 그 자리에서
+  not-verified FAIL 결과를 남기고 exit 1 이다. 이 처리도 못 하는 중단(SIGKILL)은 wait 가 결과·worker.pid 없이 PF_START_GRACE(기본 60초)를 넘긴
+  디렉터리를 죽은 start 로 보고 FAIL 결과를 쓴다. 임시 이름으로 만든 뒤 rename 하는 안은 택하지 않았다 — 일꾼은 rename 전에 떠야 해서 최종 경로를
+  기다리게 해야 하고, 같은 nonce 의 start 둘이 겹치면 rename 에 진 쪽이 이미 띄운 일꾼을 거둬야 한다. 나이 기준은 wait 한 자리에서 끝나고 SIGKILL 까지 덮는다.
+- **러너 규칙**: 카테고리·프로필 `testCommand`(분류 laneMeta) → 회귀 명령의 러너 → `jest.config*`·`scripts.test` 의 jest(`--json` 출력) → `scripts.test` 의 `node --test`(TAP).
+  바이너리는 스냅숏의 `node_modules/.bin` 만 쓴다(npx 가 내려받지 않게). `node_modules` 는 원본 레포 것을 스냅숏 안에만 심링크한다.
+- **회귀**: `meta-test/run-tests.sh` RT1~RT11 — 기준선 실패만이면 PASS(preexisting) · 새 실패 FAIL · wait 멱등·2KB·sha · start 중복 · 재실행 결정성 · meta-test 격리 줄·요약 줄 ·
+  pytest 없음(env)·0개 실행(zero-tests) · deadline · mutate exit 1/2 · 러너 미정 FALLBACK · 미시작 nonce·pending ·
+  RT12 mkdir 앞 거부·mkdir 뒤 실패·pid 없는 디렉터리 · RT13 기준선 크래시 not-verified(대조군 preexisting)·eslint error 0개 실패.
+- **어디**: `run-tests.sh`(usage), `run-tests.py`. 연결(prepare·워크플로 합성·기록 단계의 전사 검증·SKILL.md)은 다음 변경이다. `ENGINE_VERSION` 은 그대로.
