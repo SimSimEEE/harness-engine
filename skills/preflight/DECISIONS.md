@@ -921,3 +921,31 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   pytest 없음(env)·0개 실행(zero-tests) · deadline · mutate exit 1/2 · 러너 미정 FALLBACK · 미시작 nonce·pending ·
   RT12 mkdir 앞 거부·mkdir 뒤 실패·pid 없는 디렉터리 · RT13 기준선 크래시 not-verified(대조군 preexisting)·eslint error 0개 실패.
 - **어디**: `run-tests.sh`(usage), `run-tests.py`. 연결(prepare·워크플로 합성·기록 단계의 전사 검증·SKILL.md)은 다음 변경이다. `ENGINE_VERSION` 은 그대로.
+
+### 결정론 테스트 실행의 증거 — 메인 세션 전사 (아직 켜지 않았다)
+
+- **무엇**: `receipt.sh record` 가 lanes 의 test-runner 항목이 표시 `{"status":…,"via":"run-tests","nonce":"<분류 runNonce>"}` 를 달 때만
+  `tests-evidence.py verify` 로 그 lane 을 검증한다. 표시가 없으면 지금처럼 워크플로 전사의 test-runner 에이전트 실행을 본다. 표시를 만드는 쪽
+  (prepare·preflight.js)은 다음 변경이다 — 그때 결정론 경로로 분류된 기록에서 표시를 **요구**해야 표시를 빼는 우회가 닫힌다. 지금은 표시를 빼면 옛 검사로 간다.
+- **정본 명령**: `tests-evidence.py cmds <repo> <nonce>` 하나가 start·wait 문자열을 만든다 — `bash <엔진>/run-tests.sh start <toplevel> <nonce>
+  --snapshots=<공통 gitdir>/claude-preflight.tests/<nonce>.snapshots.json` · `bash <엔진>/run-tests.sh wait <toplevel> <nonce>`(인자마다 shlex.quote).
+  엔진은 이 파일의 디렉터리(심링크를 풀지 않은 경로)다. prepare 가 낼 명령과 기록 단계가 글자 그대로 찾는 명령이 갈리지 않게 한 함수로 뒀다.
+  결과 디렉터리의 입력 사본에서 재구성하는 안은 택하지 않았다 — start 는 `--snapshots` 파일 경로를 남기지 않는다.
+- **메인 전사 찾기**: 워크플로 전사 디렉터리(`--transcripts-marker` 로 찾은 것 또는 위치 인자) `<root>/<proj>/<session>/subagents/workflows/wf_*` 에서
+  거슬러 `<root>/<proj>/<session>.jsonl` 과 같은 세션의 `<session>/subagents/agent-*.jsonl`(워크플로 아래 제외 — 사용자 결정)을 후보로 본다.
+  둘 다 없으면 `<root>/*/*.jsonl` 최상위에서 최근 6시간 안에 바뀌었고 `pf-tests-done nonce=<n>` 이 든 파일이 정확히 하나일 때만 쓴다.
+  전사 행은 상위 `type` 이 assistant 인 tool_use 와 user 인 tool_result 만 본다 — 요청 사본 행(api-request-blob)이 같은 블록을 한 번 더 싣는다(실측).
+- **대조**: 정본 start 실행 · 정본 wait 의 tool_result 가 is_error 아니고 백그라운드(`backgroundTaskId`)·persisted-output 꼴이 아니며 완료 줄이 하나이고
+  마지막 줄 · 완료 줄 sha256 = 지금 result.json · result 의 runNonce·tree = 분류, start 가 복사한 분류 사본의 sha256 = result 의 classificationSha256 이고
+  사본 = 기록하는 분류 · start ≤ 완료 tool_result ≤ 기록 시각 · result.suites 가 분류 suites(이름·marker)를 덮음 · result.status 가 PASS 가 아니면 waived 필요.
+  분류에는 시각이 없다 — runNonce 가 분류마다 새로 뽑히므로 분류 사본 대조가 start 를 이 분류 뒤에 묶는다.
+- **위조 시나리오별 차단**: 손으로 쓴 결과·결과 덮어쓰기 → `tests-digest-mismatch`(sha 는 하네스가 쓴 tool_result 에만 있다) ·
+  echo 흉내 → `tests-no-evidence`(정본 wait 명령이 아니다) · 결과 자리를 미리 써 두고 정본 wait 로 그 sha 를 찍기 → `tests-tampered`(정본 두 명령 밖
+  Write·Edit·MultiEdit·NotebookEdit·Bash 입력의 nonce 언급. lanes 표시 꼴은 세지 않는다 — 메인에서 @파일 로 기록할 때 lane 결과를 쓴다) ·
+  앞 라운드 실행 재사용 → `tests-stale`(nonce·tree·분류 사본) · 다른 세션·워크플로 전사의 실행 → `tests-evidence-elsewhere` ·
+  FAIL 결과를 PASS 로 → `concealed-promotion`. 남는 한계: 변수로 경로를 만들어 쓰는 Bash 는 언급 검사에 걸리지 않는다. jsonl 변조는 지금과 같은 신뢰 전제다.
+- **기존 검사와의 관계**: 표시가 있으면 test-runner 는 no-lane-evidence·전사 suite-not-run·에이전트 verdict 승격 검사에서 빠지고, 순서 검사의 앞 lane 끝 시각은
+  완료 tool_result 시각이다. 영수증 `procedure.testsEvidence` 에 nonce·result sha·출처를 남긴다.
+- **회귀**: `meta-test/tests-evidence.sh` TE-a~n(합성 jsonl) — 정상(탐색·전사 디렉터리) · echo · 손으로 쓴 결과 · Write 접근 · 다른 세션 · 같은 세션 서브에이전트 ·
+  워크플로 아래만 · persisted-output · 자동 백그라운드 · 표시 없는 기록 · 승격 은폐(waived 대조) · suite 누락 · 이전 nonce.
+- **어디**: `tests-evidence.py`(usage·표시·사유), `receipt.sh`(CONTRACT tests-evidence-by-marker), SKILL.md 「관측 로그」. `ENGINE_VERSION` 은 그대로.
