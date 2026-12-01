@@ -15,7 +15,8 @@ description: 커밋·PR 전 품질 게이트. 결정론적 분류기가 lane 을
 
 **기본 경로 — 분류 한 번.** 스테이징 뒤 `$P/preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds 파일>] [classify.sh 플래그…]`
 한 번 — 분류하고 다음 행동을 JSON 한 줄로 낸다. `action=recorded` 면 선택 lane 이 0개인 커밋이라 단축 경로 기록(`via: fast-path`)까지
-끝났다 — 출력의 `next` 대로 커밋한다(별도 호출). `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
+끝났다 — 출력의 `next` 대로 커밋한다(별도 호출). `action=run-tests` 면 테스트를 결정론으로 먼저 돌린다(§ 2 「결정론 테스트 실행」) —
+그 끝의 `after-tests` 가 `action=workflow` 또는 `action=tests-failed` 를 낸다. `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
 결과를 기록한다(§ 4). 분류가 실패하면 stdout 이 비고 classify.sh 의 종료코드로 끝난다. 단축 경로 조건은 `preflight-fast.sh` 와
 같다(commit 이고 `--msg-file` 말고 플래그가 없을 때). worktree 세션이면 `PF_CLS_DIR=<scratchpad>` 를 준다 — `preflight.js` 사본도 거기 생긴다.
 근거는 DECISIONS.md 「분류 한 번 — preflight-run.sh prepare」.
@@ -145,6 +146,8 @@ git 레포가 아니거나 조회가 실패하면 아무것도 내지 않고, �
   stderr 에 두 판정이 나온다 — 신호가 맞으면 프로필을, 프로필이 맞으면 레포를 고친다. 프로필은 카테고리 겹침을 풀지 않는다.
 - `adjustments` 는 그 레포에서 승인된 규칙 조정이다. 지금 받는 종류는 `force-lane`(대상이 없어도 `code-reviewer`·`test-runner`·
   `crossrepo-impact` 를 그 모드에서 돌린다) 하나다 — 더 도는 쪽만 있다. 승인일·근거가 없으면 받지 않는다.
+- `testsMode`(선택, `"deterministic"`|`"agent"`)는 test-runner 실행 방식이다. 없으면 결정론이고, `"agent"` 면 에이전트 경로다(한 릴리스 병행).
+  `PF_TESTS` 환경변수가 있으면 그것이 먼저다. 이 키를 쓰는 프로필은 `engineVersion` 을 `2.9` 이상으로 적는다.
 - 프로필 파일 하나라도 형식이 틀리면 어느 레포도 분류하지 않는다(exit 3, `프로필 적재 실패`).
 - 근거는 분류 출력의 `categoryBasis`·`profile`, 조회 출력의 `basis`·`profile` 에 남는다. 프로필이 없으면 지금처럼 신호로 추론한다.
 
@@ -196,6 +199,24 @@ $P/profile.sh init <repo> [--category <이름>] [--adjustments <파일>]   # →
 
 이 스킬은 Workflow 호출을 지시한다 — 사용자 opt-in 으로 간주한다.
 
+### 결정론 테스트 실행 (`action=run-tests`)
+
+test-runner 가 선택된 분류는 기본으로 테스트를 에이전트가 아니라 `run-tests.sh` 가 돌린다(분류 `laneMeta.test-runner.testsMode`).
+prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호출**로 실행한다:
+
+1. `startCmd` — 한 번. 일꾼을 띄우고 바로 끝난다.
+2. `waitCmd` — 마지막 줄이 `pf-tests-done …` 일 때까지 **같은 명령을 반복**한다(`pf-tests-pending` 이면 다시). `timeout` 을 주지 말고
+   `run_in_background` 로 돌리지 마라 — wait 가 스스로 100초 안에 끝나고, 백그라운드·잘린 출력은 증거가 되지 않는다.
+3. `afterCmd` — 완료 뒤 한 번(wait 완료 출력의 `next:` 줄과 같다). 다음 행동을 JSON 한 줄로 낸다:
+   - `action=workflow` + `args.tests` — PASS. 그 `scriptPath`·`args` 를 그대로 Workflow 에 넣는다. test-runner 는 그 결과로 합성되고 에이전트는 돌지 않는다.
+   - `action=workflow` + `args.testsFallback` — 러너를 정하지 못했다. 그대로 Workflow 에 넣는다 — test-runner 에이전트가 돈다.
+   - `action=tests-failed` — FAIL. **워크플로를 띄우지 않는다.** `failed[]` 의 `log`·`tail` 을 보고 고친 뒤 `next` 의 prepare 명령
+     (`--round=N+1 --prior=<priorFile>`)으로 다시 시작한다. `findingIds`·`recurrence` 는 워크플로 결과의 것과 같은 계산이다.
+
+명령을 고치거나 다른 경로로 부르지 마라. 결과 디렉터리(`<공통 gitdir>/claude-preflight.tests/<nonce>/`)를 셸·Write 로 만지지 마라 — 기록 단계가
+메인 세션 전사에서 정본 명령과 그 출력을 대조해 `tests-no-evidence`(detail `non-canonical-cmd` 포함)·`tests-tampered` 로 거부한다. 로그는 Read 로 본다.
+에이전트 경로는 `PF_TESTS=agent` 로 분류하거나 프로필 `testsMode: "agent"` 일 때만이다(한 릴리스 병행). `pf_gate_args`(gate-args)는 결정론 분류에 exit 2 다.
+
 **`preflight-run.sh prepare` 의 출력(`action=workflow`)이 이 호출의 인자다** — `Workflow({ scriptPath: <출력의 scriptPath>, args: <출력의 args> })`.
 `round`·`priorFindings`·`prBodyFile` 은 prepare 의 `--round=N`·`--prior=<파일>`·`--body-file=<초안>` 에서 채워진다. 아래는 그 인자의 뜻이다.
 
@@ -205,7 +226,8 @@ Workflow({ scriptPath: "$P/preflight.js" 의 절대경로 (심링크면 원본 �
                    snapshots: <prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}>, snapshotError: <만들지 못한 사유>,
                    priorFindings: <직전 라운드 결과의 findingIds>,
                    prBodyFile: <PR 게이트: 본문 초안 파일의 절대경로>,
-                   runId: <같은 분류·라운드를 겹쳐 돌릴 때만 — 실행마다 다른 문자열> } })
+                   runId: <같은 분류·라운드를 겹쳐 돌릴 때만 — 실행마다 다른 문자열>,
+                   tests | testsFallback: <after-tests 가 넣는다 — 고치지 마라> } })
 ```
 
 **`runId` 는 보통 넘기지 않는다.** 실행마다 갈라야 하는 값(재측정 스냅숏 폴더 이름의 꼬리)은 1번의 분류가
@@ -280,7 +302,7 @@ pf_gate_args() { "$P/preflight-run.sh" gate-args "$@"; }
 지우는 것은 기록 성공(`receipt.sh record` — 그 분류의 것만)과 다음 prepare 의 정리(등록 뒤 24시간, 또는 만든 워크트리가 사라진 것)다.
 등록 파일은 공통 gitdir(`git rev-parse --git-common-dir`)의 `claude-preflight.snapshots` 다 — 작업 워크트리를 지워도 그 스냅숏은 다른 워크트리의 prepare 가 거둔다.
 
-lane 은 병렬로, qa 는 순차로 돈다. 테스트 lane 이 있으면 merge-base 기준선을 먼저 잡는다.
+lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 차집합은 run-tests 가 이미 냈고, 에이전트 경로면 merge-base 기준선을 먼저 잡는다.
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
 `how: test` 항목이 있으면 `test-runner` 도 같은 방식으로 앞에 선다 — 이때 tracer 는 기준선과 테스트 실행을
 기다리므로 게이트가 그만큼 길어진다 (나머지 lane 과는 여전히 병렬이다).
@@ -386,6 +408,8 @@ $P/receipt.sh record commit|pr <repo> @<lanes.json> "" <워크플로 전사 디�
 ```
 
 `lanes.json` 은 워크플로가 준 `receiptLanes` 를 **그대로** 쓴다. 손으로 줄이거나 채우지 마라.
+결정론 실행으로 합성된 test-runner 항목은 표시 `{"via":"run-tests","nonce":…}` 를 단다 — 기록은 그 표시로 메인 세션 전사의 start·wait 실행과
+result.json 을 검증한다. 결정론 모드 분류에서 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝났을 때만 받고, 아니면 `tests-marker-missing` 이다.
 
 **전사 디렉터리는 Workflow 결과의 `Transcript dir` 을 그대로 넘긴다.** 이걸 넘기면 기록이
 lane 의 **보고**가 아니라 **실행 사실**을 본다 — 각 lane 이 실제로 도구를 실행했는지, 순차 lane 의
@@ -623,12 +647,15 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
    `lanes-payload-unresolved` — 표식이 든 기록 에이전트 프롬프트 또는 그 안의 `pf-record-lanes=` 줄이 하나가 아니다(워크플로 안 기록),
    `transcripts-marker-unresolved` — 표식이 든 최근 워크플로 전사 디렉터리가 하나가 아니다(워크플로 안 기록),
    전사를 넘겼을 때만: `no-lane-evidence`·`sequence-violated`·`concealed-promotion`·`transcripts-unreadable`.
-   lanes 의 test-runner 항목이 결정론 실행 표시(`{"via":"run-tests","nonce":…}`, `tests-evidence.py` 머리말)를 달 때만 — 아직 게이트가 만들지 않는다:
-   `tests-no-evidence` — 메인 세션·그 서브에이전트 전사에 정본 wait 의 완료 줄이 든 tool_result 가 없다(echo 흉내·persisted-output·자동 백그라운드 포함, `detail` 로 가른다),
+   lanes 의 test-runner 항목이 결정론 실행 표시(`{"via":"run-tests","nonce":…}`, `tests-evidence.py` 머리말)를 달 때:
+   `tests-no-evidence` — 메인 세션·그 서브에이전트 전사에 정본 wait 의 완료 줄이 든 tool_result 가 없다(echo 흉내·persisted-output·자동 백그라운드 포함, `detail` 로 가른다.
+   `non-canonical-cmd` 는 nonce 를 언급한 `run-tests.sh start|wait` 가 정본과 글자가 다른 경우),
    `tests-digest-mismatch` — 완료 줄의 sha256 이 지금 result.json 과 다르다(실행 뒤 결과가 바뀜),
    `tests-stale` — 표시 nonce·result 의 runNonce·tree·분류 사본이 기록하는 분류와 다르거나 start ≤ 완료 ≤ 기록 순서가 어긋났다,
    `tests-tampered` — 정본 start·wait 밖의 Write·Edit·Bash 가 nonce(결과 경로)를 언급했다,
    `tests-evidence-elsewhere` — 완료 줄이 다른 세션·워크플로 전사에만 있다, 또는 대체 탐색에서 후보 전사가 여럿이다.
+   결정론 모드 분류(`testsMode: deterministic`)에서 표시가 없을 때: `tests-marker-missing` — 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 없다
+   (`cause` 에 검증 사유, 결과가 FALLBACK 이 아니면 `tests-not-fallback`).
    이 경로의 `suite-not-run` 은 result.suites 대조(`detail: result-suites`), `concealed-promotion` 은 result.status 대조(`detail: result-status`)다)
 - `event: verify` / `outcome: allowed|denied` — 훅이 실제로 무엇을 통과·차단했는가
 - `event: hook` / `outcome: bypassed` — **`PREFLIGHT_SKIP="<사유>"` 로 게이트를 우회한 사건**

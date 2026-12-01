@@ -949,3 +949,57 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **회귀**: `meta-test/tests-evidence.sh` TE-a~n(합성 jsonl) — 정상(탐색·전사 디렉터리) · echo · 손으로 쓴 결과 · Write 접근 · 다른 세션 · 같은 세션 서브에이전트 ·
   워크플로 아래만 · persisted-output · 자동 백그라운드 · 표시 없는 기록 · 승격 은폐(waived 대조) · suite 누락 · 이전 nonce.
 - **어디**: `tests-evidence.py`(usage·표시·사유), `receipt.sh`(CONTRACT tests-evidence-by-marker), SKILL.md 「관측 로그」. `ENGINE_VERSION` 은 그대로.
+
+### 결정론 테스트 실행을 게이트에 잇는다
+
+- **흐름**: `prepare` 가 test-runner 를 고른 결정론 모드 분류(`laneMeta.test-runner.testsMode=deterministic`)에 워크플로 대신
+  `action=run-tests` 와 정본 `startCmd`·`waitCmd`·`afterCmd`(`tests-evidence.py cmds` 출력 그대로)를 낸다. 워크플로 인자·스냅숏은
+  `<공통 gitdir>/claude-preflight.tests/<nonce>.{prepare,snapshots}.json` 에 둔다. 메인은 start 한 번, 완료 줄까지 wait 반복, after 한 번.
+  `preflight-run.sh after-tests` 가 result.json 하나로 다음 행동을 낸다 — PASS: `action=workflow` + `args.tests{nonce,resultSha256,script,sha256}` ·
+  FALLBACK: `action=workflow` + `args.testsFallback`(에이전트 경로) · FAIL: `action=tests-failed`(워크플로 없음).
+- **다음 행동을 하위 명령으로 둔 이유**: wait 출력에 action JSON 을 싣는 안은 택하지 않았다. PASS 의 인자에는 inventory 가 들어가는데
+  엔진 레포 meta-test 하나가 1200건을 넘는다 — 2KB 상한을 넘기면 persisted-output 으로 바뀌어 완료 줄이 증거가 되지 못한다. 대신 wait 완료 출력에
+  `next: <afterCmd>` 한 줄만 더하고(마지막 줄은 그대로 완료 줄), 메인이 부를 명령은 셋으로 고정했다.
+- **args.tests 는 데이터 스크립트로**: 결과 요약(status·tree·non-blocking findings·metrics·mutations·inventory)은 분류와 같은 이유로 모델을 거치지 않게
+  `claude-preflight.tests.wf.js`(분류 데이터 스크립트와 같은 폴더)에 문자열 리터럴로 쓰고, 워크플로가 `workflow({scriptPath})` 로 받아 sha256 을 대조한다.
+  실제 TypeScript 레포 1회(jest 1204건)에서 이 파일은 265,580B 였다. 워크플로는 nonce = 분류 runNonce, tree = 분류 트리, status = PASS, blocking 없음을 보고
+  하나라도 어긋나면 test-runner 를 ERROR 로 둔다(에이전트로 되돌아가지 않는다). 합성 lane 은 test-runner·기준선 에이전트를 부르지 않고,
+  lane·`receiptLanes` 에 표시 `via: run-tests`·`nonce` 를 단다. 표시는 합성 분기를 탔다는 플래그와 검증한 testsIn 값으로 단다 — 처음 구현은
+  결과 객체 동일성(`r === testsIn.report`)으로 갈랐는데 실제 Workflow 런타임은 thunk 결과를 복사해 넘겨 표시가 빠졌고, 기록이 `tests-marker-missing` 으로
+  거부됐다(메인의 실제 끝-대-끝 1회). meta-test 스텁도 결과를 JSON 왕복해 넘기게 바꿨다. 에이전트가 구조화 출력에 via 를 적어도 표시가 되지 않는다.
+  requirements-tracer 는 합성 보고(tested[] = 변이 하네스 결과, inventory 는 400건 상한 — 실패 먼저, 전체는 resultsPath)를 상류 보고로 받는다.
+- **표시 우회 차단**: 실행 방식은 분류 artifact 의 `laneMeta.test-runner.testsMode` 에 둔다(PF_TESTS → 프로필 `testsMode` → 기본 deterministic,
+  근거는 `testsModeBasis`). 기록은 결정론 모드인데 표시가 없으면 `tests-evidence.py verify` 를 `expect=FALLBACK` 으로 불러 그 nonce 의 실행이
+  정본 명령으로 돌았고 결과가 FALLBACK 이라는 증거가 있을 때만 에이전트 경로 기록을 받는다. 아니면 `tests-marker-missing`(`cause` 에 검증 사유 —
+  결과가 PASS·FAIL 이면 `tests-not-fallback`). artifact 를 고쳐 모드를 바꾸는 것은 카테고리 이름과 같은 신뢰 전제다.
+  `gate-args`(옛 인자 경로)는 결정론 분류에 exit 2 다.
+- **정본 명령 경로**: `tests-evidence.py` 의 엔진 경로를 `abspath` 에서 `realpath` 로 바꿨다 — 설치 심링크 경로로 부른 prepare 와 레포 경로로 부른
+  receipt.sh 가 같은 문자열을 얻는다. nonce 를 언급한 `run-tests.sh start|wait` 꼴이지만 글자가 다른 Bash 는 결과 자리를 손댄 것이 아니라 다른 명령을
+  부른 것이라 `tests-tampered` 가 아니라 `tests-no-evidence`(detail `non-canonical-cmd`)로 보내고 정본 명령을 안내한다. 정본 after-tests 는 언급으로 세지 않는다.
+- **판정 보정(run-tests.py)**: blocking 이 있으면 러너를 못 정했어도 FAIL(FALLBACK 보다 앞) · 같은 키(rule·file·symbol)의 둘째 원인은 summary 에 잇고
+  지적마다 `logs`(검사 로그 이름)를 단다 · 기준선·변이 스냅숏을 받지 못한 사유를 `snapshotErrors` 에 남긴다.
+- **tests-failed**: `failed[{rule,file,symbol,summary,log,tail}]`·`findingIds`(preflight.js findingId 와 같은 계산 — `test-runner:` 접두)·`recurrence`
+  (`--prior` 가 있으면)·`priorFile`·`next`(다음 라운드 prepare 명령). 그 nonce 의 스냅숏은 거둔다. 결과 자리(`<nonce>` 디렉터리·`<nonce>.*.json`)는
+  prepare 시작에서 24시간(PF_TESTS_MAX_AGE) 지난 것을 지운다 — 실행 한도 30분보다 길어 도는 실행을 지우지 않는다.
+  정리는 `--prior` 를 복사한 뒤에 한다 — 넘겨받은 prior 파일이 24시간 지났어도 같은 prepare 가 먼저 지우지 않는다.
+- **같은 워크트리의 앞 분류 스냅숏은 거두지 않았다**: prepare 가 같은 소유 워크트리·다른 key 의 등록을 거두는 안을 넣었다가 뺐다 — `engine.sh` SNP-a 가
+  같은 워크트리에서 갓 등록한 다른 실행의 스냅숏이 남는 것을 계약으로 지키고(겹쳐 도는 게이트), 이 안은 그 단언 2개를 깼다. 세션들이 한 워킹트리를
+  나눠 쓰는 환경에서 겹친 게이트의 test-runner 체크아웃을 지우는 쪽이 남은 스냅숏(24시간 나이 정리가 거둔다)보다 비싸다고 판단했다.
+  `make_snapshots` 는 `snapshot.sh register` 가 실패하면 그 스냅숏을 지우고 snapshotError 로 돌린다(등록 없이 남으면 거둘 길이 없다).
+- **호출자 환경을 자식에게 넘기지 않는다**: start 를 부른 셸의 환경이 일꾼을 거쳐 회귀 명령까지 갔다 — 엔진 레포 자신에게 돌린 실측에서 호출 셸이
+  export 한 `PF_CLS_DIR` 를 스냅숏 안 meta-test 가 받아 1건 실패했다(통과 1258 / 실패 1, 접두로만 준 재실행은 1259 / 0). 일꾼은 검사·회귀 명령·러너를 띄울 때
+  `PF_*`(엔진 제어 변수)·`CLAUDE_CONFIG_DIR`·`CLAUDE_HOME`·`CLAUDE_PLUGIN_ROOT`(설정·설치 루트)와 이름에 TOKEN·SECRET 이 든 `CLAUDE*` 세션 변수를
+  뺀다. 일꾼이 쓰는 값(PF_TEST_DEADLINE)은 start 가 meta.json 에 옮겨 읽는다. 나머지 세션 표식(`CLAUDECODE`·`CLAUDE_CODE_*`)은 에이전트 경로의 테스트도
+  받는 값이라 둔다 — 엔진 코드가 읽는 `CLAUDE*` 는 위 넷과 `CLAUDE_BIN`(측정 스크립트) 뿐이다. 뺀 이름(값 없음)은 result.json `envDropped` 에 남는다.
+- **scripts.test 의 환경 할당**: run-tests 는 `node_modules/.bin/jest --ci --no-coverage --json` 을 직접 부르므로 `scripts.test` 앞의 `VAR=v`·`cross-env VAR=v`
+  (`npx cross-env` 포함) 할당이 빠졌다. 그 할당을 shlex 로 읽어 jest 환경에 넣고, 이름만 `runner.envNames` 에, 상태를 `runner.scriptsTestEnv`
+  (`ok`·`no-prefix`·`unparsed:<사유>`)에 남긴다. 셸 연산자(`&&`·`;`·`|`)·치환(`$`·백틱)이 든 꼴은 옮기지 않는다 — 셸 없이 같은 값을 만들 수 없다.
+  커버리지 수집은 여전히 끈다(`--no-coverage`). 실제 TypeScript 레포 1회에서 판정은 같았다(통과 1204건) — 그 레포의 접두는 로그를 끄는 변수였다.
+  eslint 는 레포 설정 그대로라 prettier 규칙 위반도 blocking 이다(에이전트 정의와 같다). 새 실패는 테스트 파일 단위 지적으로 묶인다(40건 → 2건).
+- **회귀**: `meta-test/tests-wire.sh` TW1~TW15 — 모드 선택(기본·PF_TESTS·프로필·틀린 값) · prepare run-tests 행동 · 엔진 경로 실경로 · PASS 끝-대-끝 ·
+  합성 lane(sha·nonce·트리·status 어긋남 ERROR) · 기록 끝-대-끝 · 표시 우회 tests-marker-missing · non-canonical-cmd · tests-failed · prior 왕복과
+  findingId 두 구현 대조 · FALLBACK 기록 · FAIL 우선·원인 잇기·기준선 거부 사유 · 등록 실패 · gate-args 거부 · 결과 자리 정리 · 문서 · TW16 호출자 환경 누수 · TW17 scripts.test 환경 접두 · TW18 --prior 를 정리보다 먼저 · TW5 복사 런타임의 표시·지어 적은 via.
+  스위트의 나머지는 `PF_TESTS=agent`(meta-test/lib.sh)로 에이전트 경로를 본다 — 한 릴리스 병행 동안 그 경로도 회귀로 지킨다.
+- **어디**: `preflight-run.sh`(prepare·after-tests·tests_gate), `run-tests.py`, `tests-evidence.py`, `receipt.sh`(CONTRACT tests-marker-required-in-deterministic-mode),
+  `classify.sh`(CONTRACT tests-mode-in-classification, 프로필 키 `testsMode`), `preflight.js`(tests-synth), `snapshot.sh`(등록 실패 주입 자리), SKILL.md § 2·§ 4·관측 로그.
+  `ENGINE_VERSION` 2.8 → 2.9 — 프로필에 선택 키 `testsMode` 가 생겼다(옛 엔진은 이 키를 가진 프로필을 거부한다).

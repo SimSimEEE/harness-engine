@@ -1,7 +1,8 @@
 #!/bin/bash
 # preflight run-tests — test-runner lane 의 일을 결정론 코드로 돌린다(DECISIONS.md 2026-12-01 「결정론 테스트 실행 — start/wait」).
 #
-# 아직 아무 데서도 부르지 않는다 — 게이트(prepare·워크플로·기록)에 잇는 것은 다음 변경이다. 지금 게이트는 test-runner 에이전트를 그대로 쓴다.
+# 게이트에서는 preflight-run.sh prepare 가 결정론 모드 분류에 정본 start·wait 명령(tests-evidence.py cmds)을 내고, 메인 세션이 그것을
+#  실행한 뒤 preflight-run.sh after-tests 로 다음 행동(워크플로·tests-failed)을 받는다(DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」).
 #
 # 왜 두 단계인가: 엔진 레포의 meta-test 한 번이 수 분 걸린다. 한 Bash 호출 안에서 끝까지 돌리면 도구 시간 상한에 걸리고,
 #  자동 백그라운드로 넘어가면 tool_result 에 결과 줄이 남지 않는다. start 는 분리 프로세스를 띄우고 바로 끝나고,
@@ -21,12 +22,15 @@
 #       stdout 전체는 2KB 미만이다(넘치면 지적 줄을 줄인다). 같은 결과면 같은 출력이다(멱등). 일꾼이 결과 없이 죽었으면 wait 가
 #       not-verified FAIL 결과를 대신 남긴다.
 #       FALLBACK 은 러너를 정하지 못했다는 뜻이다 — 판정이 아니라 test-runner 에이전트로 넘기라는 신호다. exit 는 PASS 일 때만 0.
+#       blocking 지적이 있으면 러너를 못 정했어도 FAIL 이다(FALLBACK 보다 앞).
+#       prepare 가 시작한 실행(<nonce>.prepare.json 이 있다)이면 완료 출력에 `next: <after-tests 명령>` 줄이 더해진다 — 마지막 줄은 그대로 완료 줄이다.
 #
 # 결과: <공통 gitdir>/claude-preflight.tests/<nonce>/
 #   result.json        판정 정본(필드는 DECISIONS.md 같은 절). 같은 분류·스냅숏이면 VOLATILE(시각·소요·로그 해시) 밖이 같다.
 #   <검사>.<role>.log   suite·검사별 전체 출력. classification.json · snapshots.json 은 입력 사본, worker.pid · worker.log 는 일꾼 흔적.
 #
 # 환경: PF_TEST_DEADLINE(초, 양의 정수, 기본 1800) — 시작부터 이 시간이 지나면 남은 실행을 끝내고 not-verified FAIL. 형식이 틀리면 start 가 결과 디렉터리를 만들기 전에 거부한다.
+#   일꾼은 검사·회귀 명령에 호출자의 PF_*·CLAUDE_CONFIG_DIR·CLAUDE_HOME·CLAUDE_PLUGIN_ROOT·TOKEN/SECRET 세션 변수를 넘기지 않는다(result.json envDropped).
 #   PF_WAIT(초, wait 의 막힘 상한). PF_START_GRACE(초, 기본 60) — 결과도 worker.pid 도 없이 이 시간이 지난 결과 디렉터리는 start 가 죽은 것으로 보고 wait 가 FAIL 결과를 남긴다.
 # exit: start 0 · start 가 결과 디렉터리를 만든 뒤 일꾼을 띄우지 못함 1(그 자리에 not-verified FAIL 결과를 남긴다) ·
 #   wait 0(결과는 줄로 전한다 — 0 이 아니면 tool_result 가 오류로 남는다) · 인자·입력 오류 2.

@@ -41,6 +41,9 @@ MT_ALL="$T/meta-test.all.sh"; cat "${MT_FILES[@]}" > "$MT_ALL"
 # 스위트 **전체**를 실 로그에서 격리한다. 개별 단언이 자기 PF_LOG 를 지정하는 것은 그대로 동작한다.
 # 줄마다 붙이는 방식은 절 안에서 절반만 적용돼 fixture 이벤트가 실 로그에 쌓였다 (실측 47/436).
 export PF_LOG="$T/pf.jsonl"
+# test-runner 실행 방식 — 스위트 대부분은 에이전트 경로(한 릴리스 병행)의 기록 단계를 본다. 결정론 기본값(PF_TESTS 없음)의
+#  prepare·run-tests·after-tests·기록 연결은 meta-test/tests-wire.sh 가 이 값을 비우고 본다(DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」).
+export PF_TESTS=agent
 # vault 대기 목록도 같다 — PR 게이트 기록이 등록 레포의 드리프트를 ~/.claude/vault-queue 에 적재한다.
 export PF_VAULT_QUEUE_DIR="$T/vault-queue"
 pass=0; fail=0

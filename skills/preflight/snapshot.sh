@@ -66,12 +66,13 @@ register|reap)
     #  이 파일로 대상을 안다. 자리는 **공통** gitdir 이다 — 스냅숏은 공통 레포에 걸린 연결 워크트리라, 등록을 워크트리별
     #  gitdir 에 두면 그 워크트리를 지울 때(머지 뒤 정리) 등록이 함께 사라져 스냅숏을 거둘 길이 없어진다.
     #  줄마다 소유 워크트리를 남겨 그 워크트리가 사라진 스냅숏을 다른 워크트리의 reap 이 거둔다.
-    #  워크트리별 gitdir 의 같은 이름 파일은 읽지 않는다 — 그 자리를 쓰던 코드는 배포된 적이 없다(같은 변경 안에서 옮겼다).
     #  같은 레포에서 게이트가 겹쳐 돌 수 있어 읽고 고쳐 쓰는 구간을 파일 잠금(fcntl)으로 감싼다.
     gd=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "공통 gitdir 를 구하지 못했다: $repo"
     owner=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "워크트리 루트를 구하지 못했다: $repo"
     if [ "$cmd" = register ]; then
         case "$(basename -- "${4:-}")" in pf-snap.*) ;; *) die "이 스크립트가 만든 경로가 아니다: ${4:-}" ;; esac
+        # 실패 경로를 meta-test 가 주입하는 자리 — 등록 실패를 만들 뿐 판정 값을 바꾸지 않는다
+        [ -z "${PF_SNAP_FAIL_REGISTER:-}" ] || die "주입된 실패 (PF_SNAP_FAIL_REGISTER)"
     else
         case "$arg" in --key=?*) ;; --older-than=*[!0-9]*|--older-than=) echo "$usage" >&2; exit 2 ;; --older-than=*) ;; *) echo "$usage" >&2; exit 2 ;; esac
     fi

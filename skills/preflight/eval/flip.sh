@@ -514,7 +514,7 @@ if CMD == 'prepare':
     for n, f in fixtures.items():
         print(f'  {n:<22} 기대 {json.dumps(f["expect"])}  args: {f["args"]}')
     warn_provenance(man['agentSources'])
-    print(f'실행: flip.sh run {OUT} [--k=N] [--agent=<lane>=<정의 파일>] — 입력마다 헤드리스 세션에서 {man["workflow"]} 를 k 번 돌린다(영수증은 남기지 않는다). 손으로 돌리면 실행마다 서로 다른 runId 를 args 에 더해라.')
+    print(f'실행: flip.sh run {OUT} [--k=N] [--agent=<lane>=<정의 파일>] — 입력마다 헤드리스 세션에서 {man["workflow"]} 를 k 번 돌린다(영수증은 남기지 않는다). 손으로 돌리면 실행마다 서로 다른 runId 를 args 에 더하고, 분류의 snapshot.checkout 이 참인 입력(test-runner)은 실행마다 preflight-run.sh snapshots <repo> <분류 파일> 의 출력(snapshots·snapshotError)을 args 에 합쳐라 — 없으면 체크아웃이 필요한 lane 이 ERROR 다.')
     sys.exit(0)
 
 # ── score ───────────────────────────────────────────────────────────────────

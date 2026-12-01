@@ -309,6 +309,52 @@ ENV_RE = re.compile(r"(No module named [\w.'\"]+|ModuleNotFoundError: .*|ImportE
 ZERO_RE = re.compile(r'(Ran 0 tests|NO TESTS RAN|no tests ran|collected 0 items|No tests found)', re.I)
 
 
+# 자식(검사·회귀 명령·러너)에게 넘기지 않는 호출자 환경 — 엔진 제어 변수(PF_*)와 설정·설치 루트. 호출 셸이 export 한 값이 회귀 명령의
+#  판정을 바꾼다(엔진 레포 meta-test 가 PF_CLS_DIR 를 받아 RUN-b 가 실패한 실측). 일꾼이 쓰는 값(PF_TEST_DEADLINE 등)은 start 가 meta.json 에
+#  옮긴 뒤 읽으므로 자식에게 줄 이유가 없다. 세션 표식(CLAUDECODE·CLAUDE_CODE_* 등)은 에이전트 경로의 테스트도 받는 값이라 두되,
+#  이름에 TOKEN·SECRET 이 든 세션 변수는 분리 프로세스의 테스트 코드에 남기지 않는다.
+ENV_DROP = ('CLAUDE_CONFIG_DIR', 'CLAUDE_HOME', 'CLAUDE_PLUGIN_ROOT')
+
+
+def child_env_drop(name):
+    return (name.startswith('PF_') or name in ENV_DROP
+            or (name.startswith('CLAUDE') and re.search(r'TOKEN|SECRET', name) is not None))
+
+
+# scripts.test 앞의 환경 할당(`VAR=v jest …`·`cross-env VAR=v jest …`)을 러너 환경으로 옮긴다 — jest 를 직접 부르면 빠지는 값이다.
+#  반환 (env, status). status: no-prefix · ok · unparsed:<사유>. 셸 연산자·치환이 든 꼴은 옮기지 않고 사유만 남긴다(지어내지 않는다).
+ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
+
+
+def scripts_test_env(test):
+    if re.search(r'&&|\|\||;|\||\$\(|`', test):
+        return {}, 'unparsed:shell-operator'
+    try:
+        toks = shlex.split(test)
+    except ValueError:
+        return {}, 'unparsed:quote'
+    env, i = {}, 0
+    while i < len(toks):
+        t = toks[i]
+        m = ASSIGN_RE.match(t)
+        if m:
+            if '$' in m.group(2):
+                return {}, f'unparsed:expansion({m.group(1)})'
+            env[m.group(1)] = m.group(2)
+        elif t in ('cross-env', 'cross-env-shell') or (t == 'npx' and i + 1 < len(toks) and toks[i + 1] in ('cross-env', 'cross-env-shell')):
+            i += 2 if t == 'npx' else 1
+            continue
+        else:
+            break
+        i += 1
+    if not env:
+        return {}, 'no-prefix'
+    prog = toks[i] if i < len(toks) else ''
+    if os.path.basename(prog) != 'jest' and not (prog == 'npx' and i + 1 < len(toks) and toks[i + 1] == 'jest'):
+        return env, f'ok:program={os.path.basename(prog)[:40]}'
+    return env, 'ok'
+
+
 def runner_kind(cmd):
     if re.search(r'\bnode\b[^|;&]*\s--test\b', cmd):
         return 'tap'
@@ -341,17 +387,24 @@ class Worker:
         self.token = self.S.get('token') or TOKEN_DEFAULT
         self.tm = (self.cls.get('laneMeta') or {}).get('test-runner') or {}
         self.findings = {}
+        self.cur_log = None    # 지금 판정 중인 검사의 로그 파일 이름 — 지적에 붙어 tests-failed 가 꼬리를 보인다
         self.procs = set()
         self.lock = threading.Lock()
 
     def add(self, rule, file, symbol, blocking, summary):
+        # 같은 키(rule·file·symbol)의 두 번째 원인은 버리지 않고 summary 에 잇는다 — file 이 빈 not-verified 는 원인이
+        #  여럿(eslint·러너·tsc)이어도 키가 하나라, 버리면 첫 원인만 남아 나머지를 고칠 단서가 사라진다.
         k = (rule, file or '', symbol or '')
         cur = self.findings.get(k)
         if cur is None:
             self.findings[k] = {'rule': rule, 'file': file or '', 'symbol': symbol or '', 'blocking': bool(blocking),
-                                'summary': summary[:400]}
+                                'summary': summary[:400], 'logs': [self.cur_log] if self.cur_log else []}
         else:
             cur['blocking'] = cur['blocking'] or bool(blocking)
+            if summary[:400] not in cur['summary'].split(' / '):
+                cur['summary'] = (cur['summary'] + ' / ' + summary[:400])[:1200]
+            if self.cur_log and self.cur_log not in cur['logs']:
+                cur['logs'].append(self.cur_log)
 
     def check_snap(self, role):
         s = (self.snaps_in or {}).get(role)
@@ -384,7 +437,7 @@ class Worker:
     def run(self, key, role, cmd, cwd, env_extra=None):
         """bash -c 로 돌리고 출력 전체를 <key>.<role>.log 에 받는다. deadline 을 넘기면 프로세스 그룹째 끝낸다."""
         log = os.path.join(self.d, f'{key}.{role}.log')
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not child_env_drop(k)}
         for k, v in (env_extra or {}).items():
             env[k] = (env.get(k, '') + ' ' + v).strip() if k == 'NODE_OPTIONS' else v
         t = time.time()
@@ -431,8 +484,9 @@ class Worker:
         cfgs = sorted(f for f in os.listdir(target) if re.match(r'^jest\.config\.(js|ts|mjs|cjs|json)$', f))
         if cfgs or re.search(r'(^|[\s/])jest\b', test) or (isinstance(pkg, dict) and 'jest' in pkg):
             m = re.search(r'--config[= ](\S+)', test)
+            env, st = scripts_test_env(test) if re.search(r'(^|[\s/])jest\b', test) else ({}, 'no-jest-in-scripts-test')
             return {'kind': 'jest', 'basis': 'jest.config' if cfgs else 'scripts.test' if 'jest' in test else 'package.json jest',
-                    'config': m.group(1).strip('\'"') if m else None}
+                    'config': m.group(1).strip('\'"') if m else None, 'env': env, 'scriptsTestEnv': st}
         if re.search(r'\bnode\b[^|;&]*\s--test\b', test):
             return {'kind': 'node-test', 'basis': 'scripts.test', 'cmd': test}
         return {'kind': 'undetermined', 'basis': f'scripts.test={test[:80]!r}' if test else 'no-scripts-test'}
@@ -442,7 +496,7 @@ class Worker:
             out = os.path.join(self.d, f'jest.{role}.json')
             return ('test -x node_modules/.bin/jest || { echo "run-tests: node_modules/.bin/jest 가 없다" >&2; exit 127; }; '
                     f'node_modules/.bin/jest --ci --no-coverage --json --outputFile={shlex.quote(out)}'
-                    + (f' --config={shlex.quote(r["config"])}' if r.get('config') else '')), {}
+                    + (f' --config={shlex.quote(r["config"])}' if r.get('config') else '')), dict(r.get('env') or {})
         if r['kind'] == 'node-test':
             return f'PATH="$PWD/node_modules/.bin:$PATH" {r["cmd"]}', {'NODE_OPTIONS': '--test-reporter=tap'}
         return r['cmd'], ({'NODE_OPTIONS': '--test-reporter=tap'} if runner_kind(r['cmd']) == 'tap' else {})
@@ -465,7 +519,8 @@ class Worker:
         if b is None:
             base = set()
             if base_expected:
-                self.add('not-verified', cmd_file, '', False, f'{label}: 기준선 스냅숏이 없어 실패를 전부 새 것으로 본다')
+                self.add('not-verified', cmd_file, '', False, f'{label}: 기준선 스냅숏이 없어 실패를 전부 새 것으로 본다'
+                         + (f' ({self.berr})' if getattr(self, 'berr', None) else ''))
         elif b['exit'] == 'timeout' or (b['exit'] != 0 and not (bp and bp['fails'])):
             # 기준선이 실패했는데 실패 이름이 0개다(크래시·exit 127·134 등) — 오류 0개로 읽으면 대상의 기존 실패가 전부 새 것이 된다
             base, base_known = None, False
@@ -503,7 +558,11 @@ class Worker:
         mut, merr = self.check_snap('mutation') if need_mut else (None, None)
         res = {'runNonce': self.nonce, 'classificationSha256': hashlib.sha256(self.raw).hexdigest(),
                'tree': self.S.get('tree'), 'baselineTree': None, 'startedAt': started,
-               'suites': [], 'checks': {}, 'mutations': None, 'inventory': [], 'runner': None}
+               'suites': [], 'checks': {}, 'mutations': None, 'inventory': [], 'runner': None,
+               # 기준선·변이 체크아웃을 받지 못한 사유 — 기준선이 없으면 실패를 전부 새 것으로 보므로 왜 없었는지가 판정의 근거다
+               # check_snap 은 성공이면 (경로, 트리)를 돌려준다 — 경로가 없을 때만 둘째 값이 사유다
+               'snapshotErrors': {k: v for k, p, v in (('baseline', baseline, berr), ('mutation', mut, merr)) if v and not p}}
+        self.berr = berr if not baseline else None
         inventory = []
         if not target:
             self.add('not-verified', '', '', True, f'검사 대상 체크아웃이 없다 — {terr}')
@@ -535,7 +594,11 @@ class Worker:
             if baseline:
                 jobs['tsc']['baseline'] = (c, baseline, {})
         runner = self.determine_runner(target)
-        res['runner'] = {k: v for k, v in runner.items() if k in ('kind', 'basis', 'config')}
+        res['runner'] = {k: v for k, v in runner.items() if k in ('kind', 'basis', 'config', 'scriptsTestEnv')}
+        if runner.get('env'):
+            res['runner']['envNames'] = sorted(runner['env'])   # 값은 싣지 않는다 — 이름만
+        # 자식에게 넘기지 않은 호출자 변수 이름(값 없음)
+        res['envDropped'] = sorted(k for k in os.environ if child_env_drop(k))
         if runner['kind'] in ('jest', 'node-test', 'command'):
             jobs['jest'] = {}
             for role, p in (('target', target), ('baseline', baseline)):
@@ -577,6 +640,7 @@ class Worker:
 
         # eslint
         if 'eslint' in jobs:
+            self.cur_log = 'eslint.target.log'
             r = tr('eslint', 'target')
             ck = {'ran': True, 'exit': r['exit'], 'errors': 0, 'warnings': 0, 'new': [], 'preexisting': [],
                   'durationMs': r['durationMs'], 'logSha256': r['logSha256']}
@@ -606,6 +670,7 @@ class Worker:
             res['checks']['eslint'] = {'ran': False, 'reason': 'no-eslint-config' if not self.tm.get('eslintConfig') else 'no-lintable-file'}
         # 관례 검사
         if 'convention' in jobs:
+            self.cur_log = 'convention.target.log'
             r = tr('convention', 'target')
             ck = {'ran': True, 'exit': r['exit'], 'new': [], 'preexisting': [], 'durationMs': r['durationMs'], 'logSha256': r['logSha256']}
             if r['exit'] == 'timeout':
@@ -620,6 +685,7 @@ class Worker:
             res['checks']['convention'] = {'ran': False, 'reason': 'convention-scope' if self.tm.get('conventionScope') else 'no-convention-check'}
         # tsc
         if 'tsc' in jobs:
+            self.cur_log = 'tsc.target.log'
             t, b = tr('tsc', 'target'), tr('tsc', 'baseline')
             tp, bp = parse_tsc(t['text'], target), (parse_tsc(b['text'], baseline) if b else None)
             if t['exit'] == 127:
@@ -634,6 +700,7 @@ class Worker:
             res['checks']['tsc'] = {'ran': False, 'reason': 'no-tsconfig'}
         # 테스트 러너
         if 'jest' in jobs:
+            self.cur_log = 'jest.target.log'
             kind = 'jest' if runner['kind'] == 'jest' else 'tap' if runner['kind'] == 'node-test' else runner_kind(runner['cmd'])
             t, b = tr('jest', 'target'), tr('jest', 'baseline')
             tp = self.parse_runner(kind, t, target, 'target')
@@ -659,6 +726,7 @@ class Worker:
             name, cmd = str(s.get('name') or key), str(s.get('cmd') or '')
             row = {'name': name, 'marker': s.get('marker'), 'cmd': cmd}
             sfile = suite_file(cmd, self.token) or str(s.get('marker') or name)
+            self.cur_log = f'{key}.mutation.log' if name == 'mutation' else f'{key}.target.log'
             if name == 'mutation':
                 res['mutations'] = self.judge_mutation(tr(key, 'mutation'), mut, merr, sfile, row)
                 res['suites'].append(row)
@@ -764,7 +832,9 @@ class Worker:
         res['inventory'] = sorted(inventory, key=lambda x: (x['file'], x['name'], x['passed']))
         res['findings'] = [self.findings[k] for k in sorted(self.findings)]
         blocking = any(f['blocking'] for f in res['findings'])
-        res['status'] = 'FALLBACK' if (res.get('runner') or {}).get('kind') == 'undetermined' else 'FAIL' if blocking else 'PASS'
+        # FAIL 이 FALLBACK 보다 앞이다 — 러너를 못 정했어도 이미 잡힌 blocking(tsc·eslint·회귀 명령)을 에이전트 재실행으로 넘기면
+        #  같은 실패를 한 번 더 돌릴 뿐이고, 에이전트 판정이 그것을 덮을 길이 열린다.
+        res['status'] = 'FAIL' if blocking else 'FALLBACK' if (res.get('runner') or {}).get('kind') == 'undetermined' else 'PASS'
         res['finishedAt'] = now_iso()
         write_once(os.path.join(self.d, 'result.json'), json_bytes(res, sort_keys=True, indent=1) + b'\n')
 
@@ -825,7 +895,15 @@ def digest_text(d, nonce):
     head.append(f'findings: blocking={nb} non-blocking={len(fs) - nb}')
     flines = [f'- {"B" if f.get("blocking") else "-"} {f.get("rule")} {f.get("file") or "-"}{("#" + f["symbol"]) if f.get("symbol") else ""}: {f.get("summary")}'[:220]
               for f in sorted(fs, key=lambda f: not f.get('blocking'))]
-    foot = [f'results: {d}', tail]
+    # 게이트(prepare)가 시작한 실행이면 다음 명령 한 줄 — prepare 가 남긴 상태 파일의 명령을 그대로 옮긴다(지어내지 않는다).
+    nxt = []
+    try:
+        st_ = json.load(open(d + '.prepare.json', encoding='utf-8'))
+        if isinstance(st_.get('afterCmd'), str) and st_['afterCmd']:
+            nxt = [f'next: {st_["afterCmd"]}']
+    except Exception:
+        pass
+    foot = nxt + [f'results: {d}', tail]
     keep = len(flines)
     while True:
         body = head + flines[:keep] + ([f'- … 외 {len(flines) - keep}건 (result.json)'] if keep < len(flines) else []) + foot
@@ -834,7 +912,7 @@ def digest_text(d, nonce):
             break
         keep -= 1
     if len(txt.encode('utf-8', 'replace')) >= DIGEST_CAP:   # 그래도 넘치면 머리도 줄인다 — 다이제스트 줄은 지킨다
-        txt = '\n'.join([head[0], foot[0][:300], tail]) + '\n'
+        txt = '\n'.join([head[0], *(x[:600] for x in foot[:-1]), tail]) + '\n'
     return txt
 
 
