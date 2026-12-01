@@ -269,29 +269,8 @@ ZW
 
 이관: 2026-11-26 오버레이 백로그에서.
 
-### 만료돼 축약된 PR 표식이 스키마 v1 로 오분류돼 거부된다
-`skills/preflight/receipt.sh` · verify 검사 순서 · PR 표식 축약 보존과 함께 생김
-
-24h 정리가 `pr` 을 `{'ts': N, 'pruned': True}` 로 축약해 남기는데 여기엔 `indexTree` 가 없다.
-`verify` 는 rec 존재 → **indexTree 부재** → ts 만료 순으로 보므로, 만료된 표식으로 PR 을
-만들려 하면 실제 사유(만료)가 아니라 "구 버전 게이트 기록 (스키마 v1)" 으로 거부된다.
-
-게이트는 열리지 않는다(fail-closed 유지). 잘못되는 것은 **사유**다 — `_deny` 사유가 오분류돼
-deny 사유 분포가 오염된다. 축약 보존 전에는 만료된 `pr` 이 통째로 삭제돼 "기록 없음" 으로
-떨어졌으므로 이 오분류는 축약 보존이 만든 것이다.
-
-```bash
-grep -n "'indexTree' not in rec\|time.time() - rec.get('ts'" skills/preflight/receipt.sh   # 부재 검사가 만료 검사보다 앞
-```
-
-→ 닫는 방법: ts 만료 검사를 indexTree 검사보다 앞으로 옮기거나, `rec.get('pruned')` 를 명시적으로
-거부 분기로 둔다. 어느 쪽이든 `receipt.sh` 정리 루프 위의 "`verify` 는 ts 만료를 따로 거부하므로" 주석을
-**실제로 발화하는 검사 이름**으로 고쳐 적는다 — 지금 그 주석은 결론만 맞고 메커니즘이 틀렸다.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### PR 표식 스텁이 삭제된 브랜치에도 영구히 남는다
-`skills/preflight/receipt.sh` · 정리 루프 · 위 항목과 같은 변경에서 생김
+`skills/preflight/receipt.sh` · 정리 루프 · 「만료돼 축약된 PR 표식이 스키마 v1 로 오분류돼 거부된다」(닫힘)와 같은 변경에서 생김
 
 축약으로 레코드 크기는 수 KB → 약 40 bytes 가 됐지만(재현:
 `python3 -c "import json;d=json.load(open('$(git rev-parse --absolute-git-dir)/claude-preflight.json'));print({k:len(json.dumps(v,ensure_ascii=False)) for b,e in d['branches'].items() for k,v in e.items()})"`),
@@ -1135,6 +1114,38 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### 만료돼 축약된 PR 표식이 스키마 v1 로 오분류돼 거부된다 — 닫힘 (2026-12-01)
+`skills/preflight/receipt.sh` · verify 검사 순서 · PR 표식 축약 보존과 함께 생김
+
+24h 정리가 `pr` 을 `{'ts': N, 'pruned': True}` 로 축약해 남기는데 여기엔 `indexTree` 가 없다.
+`verify` 는 rec 존재 → **indexTree 부재** → ts 만료 순으로 보므로, 만료된 표식으로 PR 을
+만들려 하면 실제 사유(만료)가 아니라 "구 버전 게이트 기록 (스키마 v1)" 으로 거부된다.
+
+게이트는 열리지 않는다(fail-closed 유지). 잘못되는 것은 **사유**다 — `_deny` 사유가 오분류돼
+deny 사유 분포가 오염된다. 축약 보존 전에는 만료된 `pr` 이 통째로 삭제돼 "기록 없음" 으로
+떨어졌으므로 이 오분류는 축약 보존이 만든 것이다.
+
+```bash
+grep -n "'indexTree' not in rec\|time.time() - rec.get('ts'" skills/preflight/receipt.sh   # 부재 검사가 만료 검사보다 앞
+```
+
+→ 닫는 방법: ts 만료 검사를 indexTree 검사보다 앞으로 옮기거나, `rec.get('pruned')` 를 명시적으로
+거부 분기로 둔다. 어느 쪽이든 `receipt.sh` 정리 루프 위의 "`verify` 는 ts 만료를 따로 거부하므로" 주석을
+**실제로 발화하는 검사 이름**으로 고쳐 적는다 — 지금 그 주석은 결론만 맞고 메커니즘이 틀렸다.
+
+이관: 2026-11-26 오버레이 백로그에서.
+
+- 조치(2026-12-01): `verify` 가 `pruned` 표식과 24h ts 만료를 indexTree 검사보다 먼저 거부한다 — 축약 표식은 ts 와 무관하게
+  "게이트 기록이 오래됨" 으로 떨어진다. 정리 루프 위 주석을 그 검사 이름으로 고쳤다. 회귀 `meta-test/engine.sh`
+  「verify 는 저장된 분류의 결속을 다시 본다」 끝의 축약 표식 단언 2건(ts 가 오래된 것·새 것, 출력과 PF_LOG 사유 둘 다 본다).
+  순서를 되돌리는 변이는 2건, `pruned` 분기를 빼는 변이는 새 ts 쪽 1건이 실패한다. 분기를 빼도 거부는 되고(스키마 검사) 사유만 틀린다.
+- 실측: 게이트 로그의 verify 거부 133건 중 스키마 v1 사유는 0건이다 — 오분류는 지금까지 발화한 적이 없다.
+
+```bash
+$ python3 -c 'import json,os;r=[json.loads(l) for l in open(os.path.expanduser("~/.claude/preflight-log.jsonl"))];d=[x for x in r if x.get("event")=="verify" and x.get("outcome")=="denied"];print(len(d),sum("스키마 v1" in (x.get("reason") or "") for x in d))'
+133 0
+```
 
 ### 실행 표식 줄을 지우는 변이가 검증되지 않았다 — 닫힘 (2026-12-01)
 위치: `skills/preflight/receipt.sh` CONTRACT `record-ran-stamp`, `meta-test/engine.sh` WR-f.

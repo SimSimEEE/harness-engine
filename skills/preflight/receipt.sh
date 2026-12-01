@@ -1146,8 +1146,8 @@ _cut = int(os.environ['TS']) - 86400
 # 만료분은 정리한다 (24h 뒤 어차피 무효). **`pr` 만은 지우지 않고 축약해 남긴다** — 왜 이
 # 키가 낡지 않는지는 classify.sh 의 `_branch_has_pr_gate` docstring 에 있다. 통째로 남기면
 # `classification`·`lanes` 까지 영구 보존돼 브랜치당 수 KB 가 쌓이므로, 판정에 필요한
-# "통과한 적이 있다" 한 조각만 남기고 본문은 버린다. `verify` 는 ts 만료를 따로 거부하므로
-# 축약된 기록이 PR 게이트 통과로 재사용되지는 않는다.
+# "통과한 적이 있다" 한 조각만 남기고 본문은 버린다. 축약된 기록은 PR 게이트 통과로 재사용되지
+# 않는다 — `verify` 가 스키마(indexTree) 검사보다 먼저 `pruned` 표식과 24h ts 만료를 거부한다.
 for _b in list(data['branches']):
     _e = data['branches'][_b]
     for _k in [k for k, v in _e.items() if int((v or {}).get('ts', 0)) < _cut]:
@@ -1541,10 +1541,12 @@ if not rec:
     others = [b for b, e in data['branches'].items() if kind in e and b != branch]
     hint = f" (기록이 있는 다른 브랜치: {', '.join(others[:3])})" if others else ""
     _deny(f"이 브랜치의 {kind} 게이트 기록이 없다{hint}. classify.sh 부터 게이트를 돌려라")
+# 만료 검사가 스키마 검사보다 앞이다 — 24h 정리가 축약한 `pr` 표식({'ts','pruned'})에는 indexTree 가
+# 없어서, 순서가 바뀌면 만료가 "스키마 v1" 로 오분류된다. 축약 표식은 ts 와 무관하게 만료로 거부한다.
+if rec.get('pruned') or time.time() - rec.get('ts', 0) > 86400:
+    _deny(f"게이트 기록이 오래됨 ({int((time.time()-rec.get('ts',0))/3600)}시간 전) — classify.sh 부터 게이트를 다시 돌려라")
 if 'indexTree' not in rec:
     _deny("구 버전 게이트 기록 (스키마 v1 — indexTree 없음) — classify.sh 부터 게이트를 다시 돌려라")
-if time.time() - rec.get('ts', 0) > 86400:
-    _deny(f"게이트 기록이 오래됨 ({int((time.time()-rec.get('ts',0))/3600)}시간 전) — classify.sh 부터 게이트를 다시 돌려라")
 
 OK = {'PASS', 'SKIPPED', 'NOT_APPLICABLE'}
 for name, v in (rec.get('lanes') or {}).items():
