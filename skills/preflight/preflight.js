@@ -265,6 +265,9 @@ async function loadTests(t, workflowFn, c) {
             ...(pt ? { planTests: { planId: pt.planId, inventoryComplete: pt.inventoryComplete,
                                     items: ptItems.map(i => ({ ref: i.ref, status: i.status, test: i.test, evidence: i.evidence })) } } : {}),
             inventory: shown,
+            // 데이터 스크립트 예산 때문에 findings 도 잘렸으면 그 사실과 원본 자리를 함께 싣는다
+            ...(Number.isInteger(r.findingsTotal) && r.findingsTotal > (r.findings ?? []).length
+                ? { findingsTotal: r.findingsTotal, findingsNote: `참고 지적 전체 ${r.findingsTotal}건 중 ${(r.findings ?? []).length}건 — 전체는 ${r.resultsPath}/result.json 의 findings` } : {}),
             ...(shown.length < total ? { inventoryTotal: total, inventoryNote: `전체 ${total}건 중 ${shown.length}건(실패 → 변경 테스트 파일 → 나머지 순) — 전체는 ${r.resultsPath}/result.json 의 inventory` } : {}),
         },
     };

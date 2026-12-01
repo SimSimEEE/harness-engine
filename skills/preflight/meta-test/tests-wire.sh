@@ -488,7 +488,18 @@ const fs = require('fs');
 const a = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const wf = async o => JSON.parse(fs.readFileSync(o.scriptPath, 'utf8').match(/^return (".*");$/m)[1]);
 const cls = { runNonce: a.tests.nonce, snapshot: { tree: JSON.parse(fs.readFileSync(process.argv[3], 'utf8')).tree } };
-loadTests(a.tests, wf, cls).then(r => console.log(JSON.stringify([r.error ?? null, r.report?.inventory?.length, r.report?.inventoryTotal, /전체 7096건/.test(r.report?.inventoryNote ?? '')])));
+(async () => {
+    const r = await loadTests(a.tests, wf, cls);
+    // findings 를 예산 때문에 자른 데이터 스크립트 — 합성 보고가 findingsTotal·원본 자리를 싣는다
+    const txt = JSON.parse(fs.readFileSync(a.tests.script, 'utf8').match(/^return (".*");$/m)[1]);
+    const p = JSON.parse(txt);
+    const q = JSON.stringify({ ...p, findings: [{ rule: 'note', file: 'x', symbol: '', summary: 's' }], findingsTotal: 9 });
+    const sp = a.tests.script + '.f.js';
+    fs.writeFileSync(sp, `return ${JSON.stringify(q)};\n`);
+    const r2 = await loadTests({ ...a.tests, script: sp, sha256: _sha256Hex(_utf8Encode(q)) }, wf, cls);
+    console.log(JSON.stringify([r.error ?? null, r.report?.inventory?.length, r.report?.inventoryTotal, /전체 7096건/.test(r.report?.inventoryNote ?? ''),
+        r.report?.findingsTotal ?? null, r2.error ?? null, r2.report?.findings?.length, r2.report?.findingsTotal, /전체 9건/.test(r2.report?.findingsNote ?? '')]));
+})();
 ZJ
 } > "$TW/synth19.cjs"
 _tw19s=$(node "$TW/synth19.cjs" "$TW/args19.json" "$_tw19rp" 2>"$TW/js.err")
@@ -496,8 +507,8 @@ tw19 3000; _tw19b=$(tw19chk)
 _tw19blen=$(_twq "$TW/after19.json" '__import__("json").loads(__import__("json").loads(__import__("re").search(r"^return (\".*\");$", open(d["args"]["tests"]["script"], encoding="utf-8").read(), __import__("re").M).group(1)))["inventory"].__len__()')
 [ "$_tw19" = "True True 7096 [False, False, False] True True True True" ] && [ "$_tw19len" = 400 ] \
   && [ "$_tw19b" = "True True 7096 [False, False, False] True True True True" ] && [ "$_tw19blen" -lt 400 ] \
-  && [ "$_tw19w" = "PASS run-tests" ] && [ "$_tw19s" = '[null,400,7096,true]' ] \
-  && ok "TW19: inventory 7,096건(한국어 이름)이어도 데이터 스크립트가 예산(480,000바이트) 안이다(${_tw19bytes}B) — 실패 → 변경 테스트 파일 → 나머지 순 400건 · inventoryTotal 7096 · 합성 lane PASS·보고 inventoryTotal 7096 · 이름이 길면 반씩 더 줄인다(${_tw19blen}건)" \
+  && [ "$_tw19w" = "PASS run-tests" ] && [ "$_tw19s" = '[null,400,7096,true,null,null,1,9,true]' ] \
+  && ok "TW19: inventory 7,096건(한국어 이름)이어도 데이터 스크립트가 예산(480,000바이트) 안이다(${_tw19bytes}B) — 실패 → 변경 테스트 파일 → 나머지 순 400건 · inventoryTotal 7096 · 합성 lane PASS·보고 inventoryTotal 7096 · 잘린 findings 는 findingsTotal·원본 자리를 싣는다 · 이름이 길면 반씩 더 줄인다(${_tw19blen}건)" \
   || ng "TW19: 큰 inventory 의 데이터 스크립트가 다르다 ($_tw19 · $_tw19len / $_tw19b · $_tw19blen / $_tw19w · $_tw19s)$(_diag "$TW/after19.err")$(_diag "$T/py.err")" "True True 7096 [False, False, False] True True True True · 400 / … · <400"
 bash "$SNW" reap "$TW/r19" --older-than=0 2>/dev/null
 
