@@ -394,20 +394,6 @@ grep -n 'missing=gap' skills/preflight/receipt.sh
 
 이관: 2026-11-26 오버레이 백로그에서.
 
-### 회귀 명령 실행 확인이 오류로 끝난 호출도 센다
-`skills/preflight/receipt.sh` 의 `_scan_transcripts` · CONTRACT: suites-run-is-counted · 2026-10-27 커밋 게이트 참고
-
-전사의 명령은 `tool_use` 가 보이는 순간 `cmds` 에 담긴다. 그 호출의 `tool_result` 가 거부·타임아웃·`is_error`
-여도 회귀 명령 실행 검사는 "돌렸다" 로 센다 — `is_error` 로 빼는 것은 구조화 출력 후보(`cand`/`rejected`)뿐이다.
-우회는 아니다 — 스위트가 실패했으면 test-runner 판정이 FAIL 이어야 하고 그건 lane-status 검사가 막는다.
-다만 "실행 사실을 센다" 는 주장보다 검사가 약하다.
-
-→ 닫는 방법: 구조화 출력이 쓰는 `cand`/`rejected` 와 같이 명령을 `tool_use_id` 로 들고 있다가,
-`is_error` 인 결과의 명령을 뺀다.
-**먼저 셀 것**: test-runner 전사에서 스위트 호출이 `is_error` 로 끝난 경우가 실제로 있는가.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### `all` 로 강제된 test-runner 는 `tscOnly`·`eslintConfig` 를 받지 않는다
 `skills/preflight/classify.sh` · mode=all 강제 선택 블록 · 2026-10-29 커밋 게이트 참고
 
@@ -1114,6 +1100,30 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### 회귀 명령 실행 확인이 오류로 끝난 호출도 센다 — 닫힘 (2026-12-01)
+`skills/preflight/receipt.sh` 의 `_scan_transcripts` · CONTRACT: suites-run-is-counted · 2026-10-27 커밋 게이트 참고
+
+전사의 명령은 `tool_use` 가 보이는 순간 `cmds` 에 담긴다. 그 호출의 `tool_result` 가 거부·타임아웃·`is_error`
+여도 회귀 명령 실행 검사는 "돌렸다" 로 센다 — `is_error` 로 빼는 것은 구조화 출력 후보(`cand`/`rejected`)뿐이다.
+우회는 아니다 — 스위트가 실패했으면 test-runner 판정이 FAIL 이어야 하고 그건 lane-status 검사가 막는다.
+다만 "실행 사실을 센다" 는 주장보다 검사가 약하다.
+
+→ 닫는 방법: 구조화 출력이 쓰는 `cand`/`rejected` 와 같이 명령을 `tool_use_id` 로 들고 있다가,
+`is_error` 결과 중 **실행되지 않은** 호출의 명령을 뺀다. 결과가 `Exit code N` 으로 시작하는 오류는 0 아닌 종료로 끝난
+실행이라 센다.
+**먼저 셀 것**: test-runner 전사에서 스위트 호출이 `is_error` 로 끝난 경우가 실제로 있는가.
+
+이관: 2026-11-26 오버레이 백로그에서.
+
+- 실측(2026-12-01): 로컬 test-runner 전사의 스위트 호출 4,426건 중 `is_error` 결과 62건. 56건은 결과가 `Exit code N` 으로
+  시작하는 실행(기준선 대비 판정한 기존 실패 등)이고, 6건은 돌지 않았다(안전 검사·자동 모드 분류기의 권한 거부, `<tool_use_error>`
+  입력 검증 실패·차단, 분류기 무응답). 6건 모두 그 전사의 유일한 스위트 호출은 아니었다 — 이 6건 때문에 suite-not-run 판정이 바뀐 전사는 없다.
+- 조치(2026-12-01): `_scan_transcripts` 가 명령을 `tool_use_id` 로 들고 있다가, 오류 결과의 본문(문자열·text 블록 목록)이
+  `Exit code <숫자>` 로 시작하지 않으면 그 명령을 `cmds` 에서 뺀다. 본문을 읽지 못하면 미실행으로 본다. 위 닫는 방법의 원문
+  ("`is_error` 인 결과의 명령을 뺀다")은 종료코드 56건을 빼 정상 PASS 를 거부하므로 고쳐 적었다 — 0 아닌 종료는 실행이다.
+  회귀 `meta-test/engine.sh` 「기록 단계: 확정된 하네스를 test-runner 가 부르지 않으면 거부한다」 아래 4건(거부 문자열·거부 블록 목록
+  → suite-not-run, 종료코드 문자열·종료코드 블록 목록 → 기록).
 
 ### 만료돼 축약된 PR 표식이 스키마 v1 로 오분류돼 거부된다 — 닫힘 (2026-12-01)
 `skills/preflight/receipt.sh` · verify 검사 순서 · PR 표식 축약 보존과 함께 생김
