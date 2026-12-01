@@ -23,8 +23,10 @@ usage: lane-cache-measure.py [--log <경로>] [--since YYYY-MM-DD] [--include-fi
              원래 판정이 WARNING 이라 캐시해도 되는 PASS 가 아니므로 hitPass 에 넣지 않는다
   추정 절감 = hitPass 합 / rounds 합 — 분모를 늘 같이 낸다.
   추정 절감 시간 = 결합된 라운드의 (라운드, lane) 중 record `evidence[lane].durSec` 가 있는 것만 모아
-             hitPass 인 쌍의 durSec 합 / 전체 쌍의 durSec 합. durSec 는 그 lane 전사의 첫~마지막 도구 호출 사이라
-             첫 호출 전 모델 시간은 빠진다. 한 라운드에 기록이 여럿 결합되면 처음 것만 쓴다.
+             hitPass 인 쌍의 durSec 합 / 전체 쌍의 durSec 합. durSec 는 에이전트 lane 이면 그 lane 전사들의
+             첫~마지막 도구 호출(판정 출력 제외) 사이라 첫 호출 전과 마지막 호출 뒤의 모델 시간은 빠지고 재시도
+             전사 사이 공백은 들어간다. 결정론 test-runner(run-tests)면 테스트 실행의 벽시계 시간이다.
+             한 라운드에 기록이 여럿 결합되면 처음 것만 쓴다.
              durSec 가 있는 record 가 하나도 없으면(필드 전 로그) 0% 가 아니라 계산 불가라고 낸다.
 
 PASS 결합 규칙 (record 이벤트에는 라운드를 가리키는 키가 없다):
