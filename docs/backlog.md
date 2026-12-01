@@ -20,6 +20,7 @@ PR 게이트가 커밋 게이트에서 이미 PASS 한 lane 을 같은 입력으
 
 **다시 셀 것 (2026-12-08 이후)**: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-01` — lane·변형(t/d)별 hitPass 와
 추정 절감(hitPass (라운드, lane) / non-null (라운드, lane), 분모 같이), hitPass 의 출처(같은 kind 재라운드 / commit→pr 이월).
+2026-12-01 부터 record 이벤트의 evidence 에 lane 별 durSec(첫~마지막 도구 호출)이 남는다 — 재측정 때 추정 절감 시간도 함께 본다.
 
 → 판단 기준: hitPass 비율이 낮으면 lane 캐시를 넣지 않는다 — 결속·무효화 규칙이 늘리는 표면이 절감보다 크다.
 높으면 t·d 중 어느 변형으로 결속할지(리뷰어가 diff 를 보므로 d 가 보수적이다)와 그 lane 들을 정해 설계 항목을 연다.

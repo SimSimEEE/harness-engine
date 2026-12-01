@@ -1435,12 +1435,25 @@ for _k, _v in lanes.items():
         _detail[_k] = _e
     else:
         _detail[_k] = {'status': _v}
+# lane 캐시 절감을 시간으로 재려고 남긴다. 전사의 첫~마지막 도구 호출 사이다 — 첫 호출 전 모델 시간은 빠진다.
+# 읽을 수 없으면 None. 로그용이라 어떤 입력에도 예외를 내지 않는다.
+def _dur_sec(first, last):
+    try:
+        import datetime as _dt
+        a = _dt.datetime.fromisoformat(str(first).replace('Z', '+00:00'))
+        b = _dt.datetime.fromisoformat(str(last).replace('Z', '+00:00'))
+        d = int(round((b - a).total_seconds()))
+        return d if d >= 0 else None
+    except Exception:
+        return None
 _log('record', 'recorded',
      required=procedure['required'], recorded=procedure['recorded'],
      extraLanes=procedure['extraLanes'], notRun=sorted(skipped), waived=_waived,
      laneDetail=_detail,
      evidence={k: {'calls': v['calls'], 'errors': v['errors'], 'live': v.get('live', 0),
-                   'originReads': v.get('originReads', 0)}
+                   'originReads': v.get('originReads', 0),
+                   'first': v.get('first'), 'last': v.get('last'),
+                   'durSec': _dur_sec(v.get('first'), v.get('last')) if v.get('first') and v.get('last') else None}
                for k, v in (evidence or {}).items()} or None,
      plan=_plan().get('status'),
      files=len(((classify.get('files') or {}).get('all')) or []),
