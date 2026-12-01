@@ -94,6 +94,10 @@ root = git('rev-parse', '--show-toplevel').strip()
 if not root:
     print(_json_out({'error': 'not a git repo'})); sys.exit(1)
 R = Path(root)
+# 이후의 git 호출·하위 도구는 전부 레포 루트에서 돈다. 하위 디렉터리를 받으면 ls-files·ls-tree 는 하위 트리만
+# 상대경로로 내고, diff·cat-file 의 pathspec 은 cwd 기준이 된다 — 루트 기준인 `changed` 와 SNAP 이 어긋나
+# 카테고리·test-runner 판정·기준선·untrackedCount 가 호출 위치에 따라 갈렸다(DECISIONS.md 2026-11-30).
+DIR = root
 _head_p = subprocess.run(['git', '-C', DIR, 'rev-parse', '--verify', '-q', 'HEAD'],
                          capture_output=True, text=True)
 has_head = _head_p.returncode == 0

@@ -261,6 +261,34 @@ printf '%s' "$o1" | python3 -c 'import json,sys; sys.exit(0 if "secret-scanner" 
 printf '%s' "$o1" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["notSelected"] else 1)' \
   && ok "안 돌린 lane 의 사유가 남는다" || ng "notSelected 가 비었다" "사유 기록"
 
+echo "== classify: 레포 하위 디렉터리에서 불러도 루트와 같은 분류 =="
+# ls-files·ls-tree 는 cwd 기준 하위 트리를 상대경로로 내고 diff·cat-file 의 pathspec 도 cwd 기준이다. 스냅숏 목록(SNAP)을
+# 하위 디렉터리에서 읽으면 루트의 package.json 이 안 보여 test 스크립트가 없다고 보고(tscOnly)·기준선이 빠지고,
+# 미추적 개수는 하위 트리만 센다. 비교에서 빼는 키는 runNonce 하나다 — repo 는 두 호출 모두 레포 루트다.
+SD="$T/subdir-cls"; git init -q -b main "$SD"; git -C "$SD" config user.email t@t; git -C "$SD" config user.name t
+printf '{"name":"x","scripts":{"test":"jest"}}\n' > "$SD/package.json"
+mkdir -p "$SD/src" "$SD/sub"; printf 'export function f() { return 1; }\n' > "$SD/src/x.ts"; printf 'b\n' > "$SD/sub/b.txt"
+git -C "$SD" add -A; git -C "$SD" "$G" -qm init; git -C "$SD" update-ref refs/remotes/origin/main HEAD   # PR 기준선(merge-base)용
+git -C "$SD" checkout -q -b feat/s
+printf 'export function f() { return 2; }\n' > "$SD/src/x.ts"; git -C "$SD" add -A; printf 'u\n' > "$SD/u.txt"
+_sdv(){ python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["untrackedCount"], (d["laneMeta"].get("test-runner") or {}).get("tscOnly"), bool(d["snapshot"]["baseline"]))' 2>"$T/py.err"; }
+for _m in "$G" pr; do
+    [ "$_m" = pr ] && git -C "$SD" "$G" -qm change
+    "$CL" "$SD" "$_m" >/dev/null 2>"$T/sd.err"; _sd_r=$(cat "$SD/.git/claude-preflight.classify.json" 2>/dev/null)
+    "$CL" "$SD/sub" "$_m" >/dev/null 2>>"$T/sd.err"; _sd_s=$(cat "$SD/.git/claude-preflight.classify.json" 2>/dev/null)
+    _sd_vr=$(printf '%s' "$_sd_r" | _sdv; _pytb $LINENO); _sd_vs=$(printf '%s' "$_sd_s" | _sdv)
+    [ "$_sd_vr" = "1 False True" ] && [ "$(printf '%s' "$_sd_r" | _nononce)" = "$(printf '%s' "$_sd_s" | _nononce)" ] \
+      && ok "$_m: 하위 디렉터리 호출의 분류 artifact 가 루트 호출과 같다 (runNonce 제외 · untrackedCount·test 스크립트·기준선)" \
+      || ng "$_m: 분류가 호출 위치에 따라 갈린다 (루트=[$_sd_vr] 하위=[$_sd_vs])$(_diag "$T/sd.err")" "루트=[1 False True] · runNonce 를 뺀 artifact 동일"
+done
+# 카테고리 조회도 같은 코드다 — 소속 신호(snap_has)를 하위 트리에서 찾으면 shell-tool 레포가 기본 카테고리로 떨어진다.
+SDC="$T/subdir-cat"; mkdir -p "$SDC/skills/preflight" "$SDC/hooks"; git init -q -b main "$SDC"
+: > "$SDC/skills/preflight/meta-test.sh"; : > "$SDC/hooks/preflight-gate.sh"; git -C "$SDC" add -A
+_sdc(){ "$HOME/.claude/skills/preflight/category.sh" "$1" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["category"])' 2>>"$T/py.err"; }
+_sdc_r=$(_sdc "$SDC"); _sdc_s=$(_sdc "$SDC/hooks")
+[ "$_sdc_r" = shell-tool ] && [ "$_sdc_s" = shell-tool ] \
+  && ok "category.sh 를 하위 디렉터리로 불러도 루트와 같은 카테고리다" || ng "카테고리가 호출 위치에 따라 갈린다 (루트=$_sdc_r 하위=$_sdc_s)" "둘 다 shell-tool"
+
 echo "== receipt: @file 인자와 classify 자동 첨부 =="
 lf="$T/lanes.json"; printf '{"%s":"PASS"}' "$LANE" > "$lf"
 git -C "$repo" add -A 2>/dev/null; reclassify
