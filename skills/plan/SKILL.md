@@ -33,6 +33,8 @@ intent → change-planner(초안) → plan.sh check → plan-reviewer → 사용
 - 사용자의 요청 **원문** (해석하지 말고)
 - 대상 레포 경로, 초안 경로
 - 설계 문서 경로 (있으면) — 계획의 `designDoc` 필드에 경로를 넣게 한다
+- `how: test` 항목에는 닫을 테스트를 `test`(`<파일>::<테스트 이름>`)로 지목하게 한다 — PR 게이트가 실행 목록과 기계로 대조한다
+  (형식은 agents/change-planner.md). 강제하지 않는다. 지목은 승인 대상이라 승인 뒤 바꾸면 `approval: CHANGED` 다
 - "초안 경로에만 쓰고 `plan.sh check` 까지 돌려라. `adopt` 하지 마라"
 
 이후 수정 요청은 **같은 planner 에게** `SendMessage` 로 보낸다. 새로 부르면 앞 맥락이 사라진다.

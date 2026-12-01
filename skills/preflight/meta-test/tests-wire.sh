@@ -73,10 +73,12 @@ const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const me
 const a = JSON.parse(fs.readFileSync(af, 'utf8'));
 a.autoRecord = false;
 const calls = [];
+const prompts = {};   // lane 별 프롬프트 — plan-tests.sh 가 tracer 입력을 본다
 // 실제 런타임처럼 결과를 복사해 넘긴다(JSON 왕복) — 객체 동일성에 기댄 코드가 스텁에서만 통과하지 않게.
 const clone = x => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
 async function agent(prompt, opts) {
     calls.push(opts.label);
+    prompts[opts.label] = String(prompt);
     // STUB_VIA — 에이전트가 구조화 출력에 결정론 표시를 지어 적는 경우
     const extra = process.env.STUB_VIA && opts.label === 'test-runner' ? { via: 'run-tests', nonce: 'forged000000' } : {};
     return clone({ lane: opts.label, verdict: 'PASS', findings: [], ...extra });
@@ -91,7 +93,7 @@ const parallel = thunks => Promise.all(thunks.map(t => t().then(clone).catch(() 
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', 'workflow', src);
 fn(a, agent, parallel, () => {}, () => {}, workflow).then(r => {
     console.log(JSON.stringify({ calls, verdict: r.verdict, lane: r.lanes['test-runner'], receiptLane: r.receiptLanes['test-runner'],
-                                 receiptLanes: r.receiptLanes }));
+                                 receiptLanes: r.receiptLanes, prompts }));
 }).catch(e => { console.error('RUN-FAILED', e && e.message); process.exit(1); });
 ZJ
 twjs(){ node "$TW/stub.cjs" "$PJT" "$1" > "$TW/js.out" 2>"$TW/js.err"; }

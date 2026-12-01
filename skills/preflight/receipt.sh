@@ -1247,6 +1247,10 @@ for _b in list(data['branches']):
 # 분모는 계획의 claim 목록(plan.sh claims)이고, 각 claim 의 판정은 **전사의** tracer 출력에서만 읽는다
 # — lanes 인자는 호출자가 고칠 수 있다. tracer 가 빠뜨린 claim 은 닫힌 것이 아니라 "보고 없음" 이다.
 # 닫힘 = 세 축이 전부 FOUND 이거나 해당 없음(NA). MANUAL 은 사람이 확인할 때까지 열린 것으로 센다.
+# 결정론 닫힘(계획 테스트 사전 점검): claim 의 verify 축 항목(qa 밖의 test·review·manual 참조)이 **전부** 계획의 test 지목으로
+#  통과가 확인된 테스트 항목이면 verify 축은 tracer 판정과 무관하게 닫힌 것으로 센다 — 게이트가 tracer 에게 "다시 판정하지 마라" 고
+#  넘긴 항목을 보고가 다시 열지 않게 한다. 근거는 검증한 result.json 으로 tests-evidence.py 가 다시 계산한 evidence.planTests 다
+#  (after-tests 와 같은 함수 — CONTRACT: plan-test-match-is-one-function). review·manual 항목이 하나라도 있으면 tracer 판정을 따른다.
 _CLOSED = ('FOUND', 'NA')
 def _trace_summary():
     if os.environ['KIND'] != 'pr':
@@ -1264,16 +1268,27 @@ def _trace_summary():
         out['reason'] = '전사를 넘기지 않았다' if not tdir else '전사의 추적 출력에 claims 가 없다'
         return out
     by = {c['id']: c for c in to['claims'] if isinstance(c, dict) and isinstance(c.get('id'), str)}
-    opened = []
+    det = set((((tests_evidence or {}).get('planTests') or {}).get('closed')) or [])
+    crefs = pc.get('refs') if isinstance(pc.get('refs'), dict) else {}
+    opened, overridden = [], []
     for cid in pc.get('ids') or []:
         c = by.get(cid)
         if c is None:
             opened.append({'id': cid, 'why': '보고 없음'}); continue
-        bad = [f"{ax} {c.get(ax)}" for ax in ('impl', 'verify', 'validate') if c.get(ax) not in _CLOSED]
+        vrefs = [x for x in (crefs.get(cid) or []) if '/qa#' not in x]
+        det_verify = bool(vrefs) and all(x in det for x in vrefs)
+        if det_verify and c.get('verify') not in _CLOSED:
+            overridden.append(cid)
+        bad = [f"{ax} {c.get(ax)}" for ax in ('impl', 'verify', 'validate')
+               if c.get(ax) not in _CLOSED and not (ax == 'verify' and det_verify)]
         if bad:
             opened.append({'id': cid, 'why': ', '.join(bad)})
     out.update({'closed': out['total'] - len(opened), 'open': opened,
                 'unknown': sorted(set(by) - set(pc.get('ids') or []))})
+    if det:
+        out['testsClosed'] = sorted(det)
+    if overridden:
+        out['verifyByTests'] = overridden
     return out
 
 data['branches'].setdefault(os.environ['BRANCH'], {})[os.environ['KIND']] = {
@@ -1528,6 +1543,8 @@ if t.get('plan') == 'FOUND':
     else:
         op = t.get('open') or []
         lines.append(f"{head}: claim {t.get('total')}개 중 {t.get('closed')}개 닫힘"
+                     + (f" · 테스트 항목 {len(t['testsClosed'])}개는 결정론으로 닫힘" if t.get('testsClosed') else "")
+                     + (f" (tracer 판정과 달라 결정론을 따름: {', '.join(t['verifyByTests'])})" if t.get('verifyByTests') else "")
                      + (" · 열림: " + ", ".join(f"{o['id']}({o['why']})" for o in op) if op else "")
                      + (f" · 계획에 없는 보고: {', '.join(t['unknown'])}" if t.get('unknown') else ""))
 else:

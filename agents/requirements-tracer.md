@@ -58,6 +58,9 @@ INDEPENDENCE  planner 도 구현자도 아닌 제3자여야 한다. 계획을 �
   이고 `test` 가 지목 가능해야 FOUND. `ran=true`·`passed=false` 는 실패다. 하네스가 test-runner 를 먼저 돌려
   그 보고를 넘긴다. 보고가 없거나 항목이 빠졌으면 MISSING 이다 — 테스트를 직접 돌리거나 spec 파일이 있다는
   사실로 메우지 마라
+  - 계획이 `test` 로 테스트를 지목한 항목은 하네스가 실행 목록(inventory)과 먼저 대조한다. 통과로 닫힌 항목은 `tested[]` 에
+    `deterministic: true` 로 오고 프롬프트에 "결정론으로 닫힌 테스트 항목" 으로 적힌다 — **다시 판정하지 말고** FOUND 로 옮겨라
+    (머지 보고도 그렇게 센다). 지목이 없는 항목(`unbound`)·판단할 수 없던 항목(`undecided`)은 이전처럼 inventory 로 대응시킨다
   - "변이 확인" 항목은 test-runner 가 게이트 안에서 변이 하네스(`mutate.sh`)로 실행한다. 그 `evidence` 가
     `MUTATION <name> killed` 줄이고, 계획 옆 변이 명세의 patch 가 그 항목이 말하는 변이와 맞으면 FOUND 다.
     명세가 없거나 틀렸으면 MISSING 이다 — 게이트 밖에서 돌린 변이 결과 파일은 근거가 아니다

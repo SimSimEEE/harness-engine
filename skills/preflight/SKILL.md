@@ -55,7 +55,7 @@ exit 10 으로 끝난다. 근거는 DECISIONS.md 「빈 게이트 단축 경로�
 
 **머지 확인 요청에는 `$P/receipt.sh report pr <repo>` 의 출력을 그대로 붙인다.** 계획이 결속된 PR 이면
 "claim N개 중 M개 닫힘 · 열림: …" 이 함께 나온다 — 분모는 계획의 claim 목록이고 닫힘은 전사의 추적 결과로
-코드가 센다. 열린 claim 이 있으면 그 목록을 사용자에게 보이고, 그대로 머지할지는 사람이 정한다.
+코드가 센다(계획의 `test` 지목으로 결정론으로 닫힌 테스트 항목은 그 수와 함께 따로 표시된다 — § 2 「계획 닫힘 사전 점검」). 열린 claim 이 있으면 그 목록을 사용자에게 보이고, 그대로 머지할지는 사람이 정한다.
 기본은 지금 체크아웃된 브랜치의 기록이다 — 머지 뒤 base 로 돌아왔으면 `report pr <repo> <branch>` 로 브랜치를 넘긴다.
 
 QA 없이 머지할지는 사람이 정한다 — 다만 **모르는 채로 머지되게 두지는 않는다.**
@@ -212,6 +212,9 @@ prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호�
    - `action=workflow` + `args.testsFallback` — 러너를 정하지 못했다. 그대로 Workflow 에 넣는다 — test-runner 에이전트가 돈다.
    - `action=tests-failed` — FAIL. **워크플로를 띄우지 않는다.** `failed[]` 의 `log`·`tail` 을 보고 고친 뒤 `next` 의 prepare 명령
      (`--round=N+1 --prior=<priorFile>`)으로 다시 시작한다. `findingIds`·`recurrence` 는 워크플로 결과의 것과 같은 계산이다.
+     테스트가 PASS 여도 PR 게이트에 결속된 계획의 `how: test` 항목이 `test` 로 지목한 테스트가 실행 목록(inventory)에 없으면 같은
+     `tests-failed` 다 — `failed[].rule` 이 `plan-test-not-run`, `planNotRun` 이 그 참조들이고 `tail` 에 그 파일에서 돈 이름이 있다.
+     테스트를 추가하거나 이름을 계획과 맞춘다. 계획의 `test` 를 고치면 승인 대상이 바뀌므로 `/plan` 으로 재승인한다(아래 「계획 닫힘 사전 점검」).
 
 명령을 고치거나 다른 경로로 부르지 마라. 결과 디렉터리(`<공통 gitdir>/claude-preflight.tests/<nonce>/`)를 셸·Write 로 만지지 마라 — 기록 단계가
 메인 세션 전사에서 정본 명령과 그 출력을 대조해 `tests-no-evidence`(detail `non-canonical-cmd` 포함)·`tests-tampered` 로 거부한다. 로그는 Read 로 본다.
@@ -306,6 +309,14 @@ lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 �
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
 `how: test` 항목이 있으면 `test-runner` 도 같은 방식으로 앞에 선다 — 이때 tracer 는 기준선과 테스트 실행을
 기다리므로 게이트가 그만큼 길어진다 (나머지 lane 과는 여전히 병렬이다).
+
+**계획 닫힘 사전 점검.** 계획의 `how: test` 항목은 선택 필드 `test`(`<파일>::<테스트 이름>` 또는 그 목록)로 닫을 테스트를
+지목할 수 있다. PR 게이트(계획 `FOUND`)의 `after-tests` 가 이를 `result.json` 의 inventory 와 기계로 대조한다(`tests-evidence.py plan_tests` 하나):
+대응 없음 → `plan-test-not-run`(위 `tests-failed`), 실패 → 이미 테스트 FAIL 이라 따로 지적하지 않는다, 통과 → 그 항목을 결정론으로 닫아
+tracer 프롬프트에 싣는다(tracer 는 다시 판정하지 않는다). `test` 가 없는 항목·이름 목록이 불완전한 실행(pytest·unittest 등 — `inventoryGaps`)에서
+판단할 수 없는 항목은 전처럼 tracer 가 inventory 로 대응시킨다. 커밋 게이트는 점검하지 않는다. 이름 형식: jest 는 fullName(describe 와 제목을
+공백 한 칸으로), node TAP 은 `suite > test`, meta-test 회귀 명령은 `✅` 줄 글자(또는 그 `<ID>: ` 앞부분)이고 파일은 레포 상대경로다.
+머지 보고(`report pr`)는 verify 축 항목이 전부 결정론으로 닫힌 claim 을 tracer 판정과 무관하게 verify 닫힘으로 센다.
 
 **"변이 확인" 테스트 항목은 변이 명세가 있어야 닫힌다.** 계획 본체 옆에 `<planId>.mutations.json` 을 둔다
 (`plan.sh mutations <repo>` 가 경로를 알려 주고 형식을 검사한다):

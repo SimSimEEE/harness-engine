@@ -29,6 +29,9 @@
 #     FALLBACK → {"action":"workflow", …, args(+testsFallback:{nonce,resultSha256,runner})} — 러너를 정하지 못했다. test-runner 에이전트가 돈다.
 #     FAIL     → {"action":"tests-failed", round, nonce, resultsPath, failed[{rule,file,symbol,summary,log,tail}], findingIds,
 #                 recurrence, priorFile, next} — 워크플로를 띄우지 않는다. 그 nonce 의 스냅숏은 거둔다.
+#     PASS 라도 계획 테스트 사전 점검(tests-evidence.py plan_tests — PR·all 게이트 + 계획 FOUND 일 때만)에서 계획이 지목한 테스트가
+#                실행 목록에 없으면 같은 tests-failed 다(failed[].rule = plan-test-not-run, planNotRun = 그 참조들).
+#                통과한 지목 항목은 PASS 의 데이터 스크립트에 planTests 로 실린다 — tracer 가 다시 판정하지 않는다.
 #   결과가 아직 없거나 prepare 가 시작한 nonce 가 아니거나 분류가 그 뒤 바뀌었으면 stdout 없이 exit 2.
 # usage: preflight-run.sh gate-args <repo> <classify.sh 인자…>
 #   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — SKILL.md pf_gate_args 와 같은 출력.
@@ -194,6 +197,8 @@ def recurrence(prior, current, files):
         lane, i = k[:k.index(':')], k[k.index(':') + 1:]
         if lane != 'test-runner':
             return False
+        if i.startswith('plan-test-not-run@'):
+            return True    # 계획 테스트 사전 점검은 계획의 항목 전체를 매번 대조한다 — 파일 범위와 무관하게 본 것이다
         return '@' not in i or i[i.index('@') + 1:].split('#')[0] in files
     gone = [k for k in pri if k not in cur]
     return {'recurred': [k for k in pri if k in cur], 'resolved': [k for k in gone if seen(k)],
@@ -256,6 +261,36 @@ sha = hashlib.sha256(raw).hexdigest()
 wfo = state['workflow']
 st = res.get('status')
 
+# 계획 테스트 사전 점검 — PASS 일 때만 본다(FAIL 은 이미 tests-failed 이고, 실패 항목을 다시 지적하지 않는다). 판정은
+#  tests-evidence.py plan_tests 하나다(CONTRACT: plan-test-match-is-one-function). 적용 조건(PR·all 게이트 + 계획 FOUND)도 그 함수가 본다.
+plan_tests = None
+if st == 'PASS':
+    p = subprocess.run(['python3', '-B', os.environ['TEV'], 'plan-tests'], input=json.dumps({'classify': cur, 'result': res}),
+                       capture_output=True, text=True)
+    try:
+        plan_tests = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        plan_tests = None
+    if not isinstance(plan_tests, dict):
+        die(f'계획 테스트 사전 점검을 돌리지 못했다: {p.stderr.strip()[-200:]}', 1)
+    if not plan_tests.get('applies'):
+        plan_tests = None
+
+def plan_symbol(ref):
+    # findingId 는 symbol 의 마지막 구분자(:: . # :) 뒤만 쓴다 — R1/test#1 그대로면 '1' 만 남아 claim 끼리 겹친다
+    return re.sub(r'[^A-Za-z0-9_-]', '-', str(ref or ''))
+
+if plan_tests and plan_tests.get('notRun'):
+    res = dict(res)
+    res['findings'] = [{'rule': 'plan-test-not-run', 'blocking': True, 'logs': [],
+                        'file': (r.get('missingFiles') or [''])[0],
+                        'symbol': plan_symbol(r['ref']),
+                        'summary': f"{r['ref']}: 계획이 지목한 테스트가 실행되지 않았다 — {r['evidence']}",
+                        'tail': '\n'.join([r['evidence']] + ([f"그 파일에서 실행된 이름(일부): {'; '.join(r['candidates'])}"] if r.get('candidates') else [])
+                                          + ['테스트를 추가하거나 이름을 계획과 맞춰라. 계획의 test 를 고치면 재승인(plan.sh approve)이 필요하다.'])}
+                       for r in plan_tests['items'] if r['status'] == 'not-run'] + [f for f in res.get('findings') or [] if not f.get('blocking')]
+    st = 'PLAN-NOT-RUN'
+
 if st == 'PASS':
     fs = [f for f in res.get('findings') or [] if not f.get('blocking')]
     ck = res.get('checks') or {}
@@ -270,7 +305,9 @@ if st == 'PASS':
     payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
                'findings': [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs],
                'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'), 'inventory': res.get('inventory') or [],
-               'resultsPath': c['resultDir']}
+               'resultsPath': c['resultDir'],
+               # 결정론으로 닫힌 계획 테스트 항목 — preflight.js 가 tracer 의 상류 보고(tested[]·planTests)에 싣는다
+               **({'planTests': plan_tests} if plan_tests else {})}
     text = json.dumps(payload, ensure_ascii=False)
     body = ('export const meta = { name: "preflight-tests-data", '
             'description: "run-tests result digest carried as one string literal (no agents)" };\n'
@@ -291,7 +328,8 @@ if st == 'FALLBACK':
     out(o)
     sys.exit(0)
 
-# FAIL — 워크플로를 띄우지 않는다. 지적 id 는 워크플로와 같은 계산이고 다음 라운드 --prior 의 입력이다.
+# FAIL·PLAN-NOT-RUN — 워크플로를 띄우지 않는다. 지적 id 는 워크플로와 같은 계산이고 다음 라운드 --prior 의 입력이다.
+#  PLAN-NOT-RUN 은 테스트는 통과했지만 계획이 지목한 테스트가 실행 목록에 없는 경우다(blocking plan-test-not-run).
 fs = res.get('findings') or []
 ids = list(dict.fromkeys('test-runner:' + finding_id(f, top) for f in sorted(fs, key=lambda f: not f.get('blocking'))))
 prior_file = c['resultDir'] + '.prior.json'
@@ -302,13 +340,14 @@ failed = []
 for f in [f for f in fs if f.get('blocking')]:
     logs = [os.path.join(c['resultDir'], x) for x in (f.get('logs') or [])]
     failed.append({'rule': f.get('rule'), 'file': f.get('file'), 'symbol': f.get('symbol'), 'summary': f.get('summary'),
-                   'log': logs[0] if logs else None, 'tail': tail(logs[0]) if logs else ''})
+                   'log': logs[0] if logs else None, 'tail': tail(logs[0]) if logs else (f.get('tail') or '')})
 subprocess.run(['bash', os.environ['SNT'], 'reap', top, f'--key={nonce}'], capture_output=True, text=True)
 nxt = ['bash', os.environ['PFRUN'], 'prepare', top, args.get('mode') or 'commit', f'--round={rnd + 1}', f'--prior={prior_file}',
        *(state.get('clsArgs') or [])]
 out({'action': 'tests-failed', 'round': rnd, 'nonce': nonce, 'resultsPath': c['resultDir'], 'failed': failed,
      'findingIds': ids, 'recurrence': recurrence(args.get('priorFindings') or [], ids, set(state.get('testFiles') or [])),
      'priorFile': prior_file,
+     **({'planNotRun': plan_tests['notRun']} if st == 'PLAN-NOT-RUN' else {}),
      'next': '워크플로를 띄우지 않는다. failed 의 log·tail 을 보고 고친 뒤 스테이징하고 다음 명령으로 다시 시작해라: '
              + ' '.join(shlex.quote(x) for x in nxt)})
 PY
