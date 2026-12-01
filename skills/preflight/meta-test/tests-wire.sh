@@ -443,6 +443,64 @@ _tw18=$(python3 -c 'import json,sys,subprocess; p=json.load(open(sys.argv[1])); 
   || ng "TW18: --prior 가 정리에 먼저 지워졌다 (rc=$_tw18rc · $_tw18)$(_diag "$TW/prep.err")" "0 · ['test-runner:regression-suite@x.sh'] · 파일은 정리됨"
 bash "$SNW" reap "$TW/r18" --older-than=0 2>/dev/null
 
+# ── TW19 큰 inventory — 테스트가 많은 레포(2026-12-01 재현: jest 7,096개·한국어 이름, 데이터 스크립트 1,250,203바이트)에서도
+#  데이터 스크립트가 workflow({scriptPath}) 한도(UTF-8 524,288바이트) 안에 든다. inventory 는 실패 → 이 분류의 test-runner 파일 →
+#  나머지 순 400건이고 inventoryTotal 이 전체 건수다. 이름이 아주 길면 예산(480,000바이트)에 맞게 반씩 더 줄인다.
+#  합성 lane 은 inventoryTotal 을 전체 건수로 보고한다.
+twrepo "$TW/r19"; twprep "$TW/r19" >/dev/null; twrun
+_tw19n=$(_twq "$TW/prep.json" 'd["nonce"]')
+_tw19rp="$(_twcd "$TW/r19")/claude-preflight.tests/$_tw19n/result.json"
+_tw19a="$(_twq "$TW/prep.json" 'd["afterCmd"]')"
+# <이름 길이> → result.json 의 inventory 를 7,096건(마지막 파일만 이 분류의 test-runner 파일, 실패 3건)으로 바꾸고 after 를 다시 부른다
+tw19(){ python3 - "$_tw19rp" "$1" <<'PY2' 2>"$T/py.err"
+import json, sys
+p, ln = sys.argv[1], int(sys.argv[2])
+r = json.load(open(p, encoding='utf-8'))
+inv = []
+for i in range(7096):
+    f = 'skills/preflight/x.sh' if i >= 7090 else f'src/모듈{i // 40:03d}/서비스.spec.ts'
+    inv.append({'file': f, 'name': (f'주문 {i:04d} 은 취소한 뒤에도 결제 기록을 남긴다 ' * 120)[:ln], 'passed': i not in (10, 20, 30)})
+r['inventory'] = inv
+open(p, 'w', encoding='utf-8').write(json.dumps(r, ensure_ascii=False))
+PY2
+  _pytb $LINENO; bash -c "$_tw19a" > "$TW/after19.json" 2>"$TW/after19.err"; }
+tw19chk(){ python3 - "$TW/after19.json" "$_tw19rp" <<'PY2' 2>"$T/py.err"
+import hashlib, json, re, sys
+a = json.load(open(sys.argv[1])); t = a['args']['tests']
+raw = open(t['script'], 'rb').read()
+lit = re.search(r'^return (".*");$', raw.decode('utf-8'), re.M).group(1)
+txt = json.loads(lit); d = json.loads(txt); inv = d['inventory']
+full = json.load(open(sys.argv[2], encoding='utf-8'))['inventory']
+print(len(raw) <= 480000, len(inv) <= 400, d.get('inventoryTotal'), [x['passed'] for x in inv[:3]], {x['file'] for x in inv[3:9]} == {'skills/preflight/x.sh'},
+      hashlib.sha256(txt.encode()).hexdigest() == t['sha256'], t['resultSha256'] == hashlib.sha256(open(sys.argv[2], 'rb').read()).hexdigest(),
+      len(inv) == 400 or len(inv) < 400 and len(full) == 7096)
+PY2
+  _pytb $LINENO; }
+tw19 60; _tw19=$(tw19chk)
+_tw19bytes=$(_twq "$TW/after19.json" 'len(open(d["args"]["tests"]["script"], "rb").read())')
+_tw19len=$(_twq "$TW/after19.json" '__import__("json").loads(__import__("json").loads(__import__("re").search(r"^return (\".*\");$", open(d["args"]["tests"]["script"], encoding="utf-8").read(), __import__("re").M).group(1)))["inventory"].__len__()')
+python3 -c 'import json,sys; json.dump(json.load(open(sys.argv[1]))["args"], open(sys.argv[2],"w"))' "$TW/after19.json" "$TW/args19.json" 2>"$T/py.err"
+twjs "$TW/args19.json"; _tw19w=$(_twq "$TW/js.out" 'd["lane"]["status"], d["receiptLane"].get("via")')
+# loadTests 구간을 떼어 돌린다 — tracer 가 받는 합성 보고의 inventoryTotal 이 데이터 스크립트가 아니라 result.json 의 전체 건수다
+{ sed -n '/BEGIN classification-load/,/END classification-load/p' "$PJT"; sed -n '/BEGIN tests-synth/,/END tests-synth/p' "$PJT"
+  cat <<'ZJ'
+const fs = require('fs');
+const a = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const wf = async o => JSON.parse(fs.readFileSync(o.scriptPath, 'utf8').match(/^return (".*");$/m)[1]);
+const cls = { runNonce: a.tests.nonce, snapshot: { tree: JSON.parse(fs.readFileSync(process.argv[3], 'utf8')).tree } };
+loadTests(a.tests, wf, cls).then(r => console.log(JSON.stringify([r.error ?? null, r.report?.inventory?.length, r.report?.inventoryTotal, /전체 7096건/.test(r.report?.inventoryNote ?? '')])));
+ZJ
+} > "$TW/synth19.cjs"
+_tw19s=$(node "$TW/synth19.cjs" "$TW/args19.json" "$_tw19rp" 2>"$TW/js.err")
+tw19 3000; _tw19b=$(tw19chk)
+_tw19blen=$(_twq "$TW/after19.json" '__import__("json").loads(__import__("json").loads(__import__("re").search(r"^return (\".*\");$", open(d["args"]["tests"]["script"], encoding="utf-8").read(), __import__("re").M).group(1)))["inventory"].__len__()')
+[ "$_tw19" = "True True 7096 [False, False, False] True True True True" ] && [ "$_tw19len" = 400 ] \
+  && [ "$_tw19b" = "True True 7096 [False, False, False] True True True True" ] && [ "$_tw19blen" -lt 400 ] \
+  && [ "$_tw19w" = "PASS run-tests" ] && [ "$_tw19s" = '[null,400,7096,true]' ] \
+  && ok "TW19: inventory 7,096건(한국어 이름)이어도 데이터 스크립트가 예산(480,000바이트) 안이다(${_tw19bytes}B) — 실패 → 변경 테스트 파일 → 나머지 순 400건 · inventoryTotal 7096 · 합성 lane PASS·보고 inventoryTotal 7096 · 이름이 길면 반씩 더 줄인다(${_tw19blen}건)" \
+  || ng "TW19: 큰 inventory 의 데이터 스크립트가 다르다 ($_tw19 · $_tw19len / $_tw19b · $_tw19blen / $_tw19w · $_tw19s)$(_diag "$TW/after19.err")$(_diag "$T/py.err")" "True True 7096 [False, False, False] True True True True · 400 / … · <400"
+bash "$SNW" reap "$TW/r19" --older-than=0 2>/dev/null
+
 # ── TW15 문서 — 새 사유가 receipt.sh usage·SKILL.md·DECISIONS.md 에, 새 흐름이 SKILL.md 에 있다
 _tw15=1
 for _r in tests-marker-missing tests-not-fallback non-canonical-cmd; do
