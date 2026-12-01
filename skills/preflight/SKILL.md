@@ -202,6 +202,7 @@ $P/profile.sh init <repo> [--category <이름>] [--adjustments <파일>]   # →
 ```
 Workflow({ scriptPath: "$P/preflight.js" 의 절대경로 (심링크면 원본 경로; 읽을 수 있는 파일이어야 한다),
            args: { repo, mode, round, classification: <1번의 JSON 그대로>,
+                   snapshots: <prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}>, snapshotError: <만들지 못한 사유>,
                    priorFindings: <직전 라운드 결과의 findingIds>,
                    prBodyFile: <PR 게이트: 본문 초안 파일의 절대경로>,
                    runId: <같은 분류·라운드를 겹쳐 돌릴 때만 — 실행마다 다른 문자열> } })
@@ -232,13 +233,13 @@ classify.sh 가 0 이 아닌 코드로 끝나면 **args 를 만들지 않고 멈
 <!-- BEGIN gate-args -->
 ```bash
 # usage: [PF_CLS_DIR=<폴더>] pf_gate_args <repo> <classify.sh 인자…>
-#   → stdout: Workflow args 에 합칠 {classificationScript, classificationSha256}
+#   → stdout: Workflow args 에 합칠 {classificationScript, classificationSha256, snapshots?, snapshotError?}
 # 절차(분류 실패면 같은 rc·출력 없음, classify-sha256 필수, 데이터 스크립트 쓰기)는 preflight-run.sh 한 벌이다 — prepare 와 같다.
 pf_gate_args() { "$P/preflight-run.sh" gate-args "$@"; }
 ```
 <!-- END gate-args -->
 
-`pf_gate_args <repo> pr --body-file=<초안>` 처럼 1번과 같은 인자로 부르고, 나온 두 키를 `classification` 자리에 넣는다.
+`pf_gate_args <repo> pr --body-file=<초안>` 처럼 1번과 같은 인자로 부르고, 나온 키를 전부 args 에 넣는다(두 키는 `classification` 자리, 스냅숏 키는 그대로).
 `selected`·`notSelected` 는 분류 파일에서 읽는다.
 
 **PR 게이트에서는 본문 초안을 먼저 파일로 쓰고 `prBodyFile` 로 넘긴다** — 분류기에도 `--body-file=<같은 파일>` 로 준다(본문만 고친 라운드가 라운드로 세진다). 그리고 PR 은 **그 파일로**
@@ -267,10 +268,17 @@ pf_gate_args() { "$P/preflight-run.sh" gate-args "$@"; }
 재측정 실패·상한 초과가 전부 보고서의 "참고" 로만 나온다. 불일치를 지적받으면 보고된 측정 방법과 정의를 보고 원래 측정을
 다시 확인해라. 근거·한계는 `DECISIONS.md` 2026-11-12.
 
-**lane 은 스냅숏을 읽는다(#8).** 체크아웃이 필요한 lane(test-runner)이 있으면 워크플로가 먼저 `snapshot.sh` 로
-분류가 본 트리(커밋 모드 인덱스, PR 모드 HEAD)를 격리 체크아웃으로 풀고 트리 id 를 대조한 뒤 그 경로만 lane 에 준다 —
-원본 워킹트리의 미스테이징·미추적 파일은 검사에 들어가지 않는다. 나머지 lane 은 트리 참조(`git show <트리>:<경로>`)로 읽는다.
-못 만들면 원본으로 대체하지 않고 그 lane 을 결과 없음(ERROR)으로 둔다. 게이트가 끝나면 지운다.
+**lane 은 스냅숏을 읽는다(#8).** 체크아웃이 필요한 lane(test-runner)이 있으면 `preflight-run.sh prepare` 가 워크플로 전에
+`snapshot.sh` 로 분류가 본 트리(커밋 모드 인덱스, PR 모드 HEAD)를 격리 체크아웃으로 푼다(기준선·변이 체크아웃도 같이) —
+경로·트리·만든 분류의 runNonce 는 `args.snapshots`(`{role: {path, tree, runNonce}}`)로, 만들지 못한 사유는 `args.snapshotError` 로 넘어간다. 워크플로는 받은 값을
+다시 대조한다(경로 모양 `/pf-snap.<영숫자>`, target·mutation 트리 = 분류 트리, runNonce = 분류의 runNonce) — 통과한 경로만 lane 에 준다. 원본 워킹트리의
+미스테이징·미추적 파일은 검사에 들어가지 않는다. 나머지 lane 은 트리 참조(`git show <트리>:<경로>`)로 읽는다.
+없거나 대조에 실패하면 원본으로 대체하지 않고 그 lane 을 결과 없음(ERROR)으로 두고 사유를 lane reason 에 남긴다.
+**args 의 `snapshots`·`snapshotError` 는 prepare 출력 그대로 넘긴다 — 지우거나 고치지 마라.** **args 를 다시 쓰지 마라 — 라운드마다,
+같은 내용을 다시 돌릴 때도 prepare 부터 다시 돌린다.** 기록 성공 뒤 스냅숏은 지워지고 변이 하네스는 변이 체크아웃을 건드린다 —
+같은 args 를 재실행·resume 하면 워크플로는 그 경로가 남아 있는지 확인할 수 없다(셸이 없다).
+지우는 것은 기록 성공(`receipt.sh record` — 그 분류의 것만)과 다음 prepare 의 정리(등록 뒤 24시간, 또는 만든 워크트리가 사라진 것)다.
+등록 파일은 공통 gitdir(`git rev-parse --git-common-dir`)의 `claude-preflight.snapshots` 다 — 작업 워크트리를 지워도 그 스냅숏은 다른 워크트리의 prepare 가 거둔다.
 
 lane 은 병렬로, qa 는 순차로 돈다. 테스트 lane 이 있으면 merge-base 기준선을 먼저 잡는다.
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
@@ -371,6 +379,7 @@ FAIL 이든 참고만 남은 PASS 든 같다. 그래야 결과의 `recurrence` �
 커밋으로 간다(별도 Bash 호출). `REFUSED`·`ERROR`·`NOT_RUN`·`SKIPPED` 면 아래 절차대로 메인이 기록한다 — `recorded.output` 에 거부 사유가 있다.
 `NOT_RUN` 은 기록 에이전트가 명령을 돌리지 않았다는 뜻이다(receipt.sh 의 실행 표식 줄이 없다) — receipt.sh 의 거부가 아니다.
 근거는 DECISIONS.md 「워크플로 안에서 기록」.
+record 가 성공하면 그 분류의 스냅숏(prepare 가 만든 체크아웃)을 지운다 — 정리 줄은 stderr 에 나오고 기록 결과와 무관하다.
 
 ```bash
 $P/receipt.sh record commit|pr <repo> @<lanes.json> "" <워크플로 전사 디렉터리>

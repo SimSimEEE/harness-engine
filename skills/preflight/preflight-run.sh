@@ -15,8 +15,13 @@
 #     {"action":"workflow","scriptPath":<preflight.js>,"args":{repo,mode,round,classificationScript,classificationSha256,
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
 #   scriptPath 는 심링크를 푼 preflight.js 다. PF_CLS_DIR 가 있으면 그 폴더에 복사한 사본이다(Workflow 가 읽을 수 있는 자리).
+#   분류의 snapshot.checkout 이 참이면 args 에 snapshots·snapshotError 가 더해진다(아래 snapshots 와 같은 값).
 # usage: preflight-run.sh gate-args <repo> <classify.sh 인자…>
-#   stdout: {classificationScript, classificationSha256} — SKILL.md pf_gate_args 와 같은 출력.
+#   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — SKILL.md pf_gate_args 와 같은 출력.
+# usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>
+#   분류의 snapshot 이 요구하는 체크아웃(target · baseline · mutation)을 snapshot.sh create 로 만들고 등록한다.
+#   stdout: {"snapshots":{role:{path,tree,runNonce}}, "snapshotError"?:<첫 실패 사유>} — 대조를 통과한 것만 snapshots 에 싣는다.
+#   checkout 이 거짓이면 {} 를 낸다. prepare 가 쓰고, 같은 분류로 여러 실행을 겹쳐 돌리는 eval/flip.sh 가 실행마다 쓴다.
 # exit: 0 · 2 인자 거부 · 그 밖은 classify.sh / cls-data-script.py / receipt.sh 의 종료코드
 set -uo pipefail
 P="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,11 +46,69 @@ classify_once() {
     return 0
 }
 
+# 스냅숏 — 워크플로는 셸이 없어 snapshot.sh 를 부르지 못한다. 결정론 단계라 셸이 있는 이 자리에서 만들고 경로·트리를 args 로
+#  넘긴다(DECISIONS.md 2026-12-01 「스냅숏은 prepare 가 만든다」). 워크플로는 받은 값을 다시 대조한다(경로 모양·트리·runNonce).
+# 만든 경로는 등록 파일(snapshot.sh register)에 분류의 runNonce 로 적는다 — 지우는 것은 기록 성공(receipt.sh record → reap --key)과
+#  다음 prepare 의 나이 기준 정리(reap --older-than)다.
+# 실패는 원본 경로로 대체하지 않는다(I4) — 그 role 을 빼고 첫 사유를 snapshotError 로 넘긴다. 대조에 실패한 경로는 바로 지운다.
+make_snapshots() {
+    SNT="$P/snapshot.sh" REPO="$1" python3 - "$2" <<'PY'
+import json, os, re, subprocess, sys
+tool, repo = os.environ['SNT'], os.environ['REPO']
+cls = json.load(open(sys.argv[1]))
+S = cls.get('snapshot') or {}
+out = {}
+if S.get('checkout') and S.get('tree'):
+    key = str(cls.get('runNonce') or cls.get('classificationId') or 'unkeyed')
+    want = [('target', S['tree'])] + ([('baseline', S['baseline'])] if S.get('baseline') else []) \
+         + ([('mutation', S['tree'])] if S.get('mutation') else [])
+    snaps, err = {}, None
+    for role, ref in want:
+        p = subprocess.run(['bash', tool, 'create', repo, ref], capture_output=True, text=True)
+        try:
+            got = json.loads(p.stdout) if p.returncode == 0 else None
+        except ValueError:
+            got = None
+        path = got.get('path') if isinstance(got, dict) else None
+        ok_path = isinstance(path, str) and re.search(r'/pf-snap\.[A-Za-z0-9]+$', path) is not None
+        if ok_path:
+            subprocess.run(['bash', tool, 'register', repo, key, path], capture_output=True, text=True)
+        # 트리 대조 기준은 워크플로와 같다 — target·mutation 은 분류가 본 트리, baseline 은 다른 커밋의 트리라 대조하지 않는다
+        if ok_path and (role == 'baseline' or got.get('tree') == S['tree']):
+            # runNonce — 이 스냅숏을 만든 분류. 워크플로가 분류의 runNonce 와 대조해 다른 prepare 의 스냅숏(지워졌거나 변이로 더러워졌을 수 있다)을 거른다
+            snaps[role] = {'path': path, 'tree': got.get('tree'), 'runNonce': cls.get('runNonce')}
+            continue
+        why = (p.stderr or p.stdout or f'exit {p.returncode}').strip() if not ok_path else \
+              f"트리 대조 불일치: {got.get('tree')} != 분류 {S['tree']}"
+        err = err or f'{role} 스냅숏 실패: {why[:200]}'
+        if ok_path:
+            subprocess.run(['bash', tool, 'remove', repo, path], capture_output=True, text=True)
+    out['snapshots'] = snaps
+    if err:
+        out['snapshotError'] = err
+sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
+PY
+}
+
 case "$sub" in
+snapshots)
+    [ -n "${1:-}" ] && [ -f "$1" ] || { echo "usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>" >&2; exit 2; }
+    top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || { echo "git 레포가 아니다: $repo" >&2; exit 2; }
+    make_snapshots "$top" "$1"
+    exit $?
+    ;;
 gate-args)
     gd=$(git -C "$repo" rev-parse --absolute-git-dir) || exit 1
+    top=$(git -C "$repo" rev-parse --show-toplevel) || exit 1
+    "$P/snapshot.sh" reap "$top" "--older-than=${PF_SNAP_MAX_AGE:-86400}" >&2   # prepare 와 같은 정리(아래 prepare 주석)
     classify_once "$repo" "$@" || exit $?
-    python3 "$P/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}"
+    python3 "$P/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}" > "$tmp/keys.json" || exit $?
+    # 스냅숏도 prepare 와 같이 싣는다 — 이 경로로 만든 args 에 스냅숏이 없으면 체크아웃이 필요한 lane 이 ERROR 다.
+    make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
+        || { echo "스냅숏 단계를 실행하지 못했다 — args 를 만들지 않는다: $(tail -2 "$tmp/snap.err")" >&2; exit 1; }
+    python3 -c 'import json,sys
+d = json.load(open(sys.argv[1])); d.update(json.load(open(sys.argv[2])))
+sys.stdout.write(json.dumps(d, ensure_ascii=False) + "\n")' "$tmp/keys.json" "$tmp/snaps.json"
     exit $?
     ;;
 prepare) ;;
@@ -67,6 +130,11 @@ for _f in "$@"; do
 done
 top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || { echo "git 레포가 아니다: $repo" >&2; exit 2; }
 gd=$(git -C "$top" rev-parse --absolute-git-dir) || exit 1
+# 오래된 스냅숏 정리 — 기록되지 않은 라운드(FAIL·중단·측정)의 스냅숏은 기록 성공 때의 정리를 받지 못한다.
+#  나이로만 고른다: 등록 파일은 그 스냅숏을 만든 게이트가 아직 도는지 모른다(워크플로는 셸이 없어 생존 신호를 남기지 못한다).
+#  같은 레포에서 다른 세션의 게이트가 겹쳐 돌 수 있으므로, 게이트 한 번(워크플로 + QA)보다 훨씬 긴 나이만 지운다 — 기본 24시간.
+#  PF_SNAP_MAX_AGE(초)는 meta-test 가 나이 경계를 시험하는 자리다.
+"$P/snapshot.sh" reap "$top" "--older-than=${PF_SNAP_MAX_AGE:-86400}" >&2
 # --prior 는 분류 전에 읽는다 — 형식이 틀리면 분류를 돌리지 않는다.
 if [ -n "$prior" ]; then
     python3 -c 'import json,sys
@@ -99,6 +167,8 @@ else:
         args['prBodyFile'] = os.path.abspath(kv['body'])
     if kv.get('prior'):
         args['priorFindings'] = json.load(open(kv['prior']))
+    if kv.get('snaps'):
+        args.update(json.load(open(kv['snaps'])))
     out['args'] = args
 out['selected'] = plan['selected']
 out['summary'] = plan['summary']
@@ -131,5 +201,7 @@ if [ -n "${PF_CLS_DIR:-}" ]; then
         || { rm -f "$_real/.preflight.js.tmp.$$"; echo "preflight.js 를 $dir 에 복사하지 못했다" >&2; exit 1; }
     wf="$_real/preflight.js"
 fi
+make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
+    || { echo "스냅숏 단계를 실행하지 못했다 — args 를 만들지 않는다: $(tail -2 "$tmp/snap.err")" >&2; exit 1; }
 emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
-    "body=$body" "prior=${prior:+$tmp/prior.json}"
+    "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json"

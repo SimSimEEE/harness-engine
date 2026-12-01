@@ -1400,8 +1400,8 @@ grep -qF 'CONTRACT: agents-never-touch-git-state' "$PJ" \
 _raw=$(grep -nE '(^|[^A-Za-z0-9_.$])agent\(' "$PJ" | grep -vE '^[0-9]+:[[:space:]]*//' | grep -vF 'const gateAgent = ' | wc -l | tr -d ' ')
 [ "$_raw" = 0 ] \
   && ok "모든 agent() 호출이 gateAgent() 를 지난다" || ng "래퍼를 건너뛰는 agent() 호출이 ${_raw}곳 있다" "0곳 (gateAgent 로 불러라)"
-[ "$(nocc "$PJ" 'gateAgent(')" -ge 8 ] \
-  && ok "gateAgent 호출이 스냅숏·정리·재측정·기준선·Gate·QA 자리 전부에 있다" || ng "gateAgent 호출 자리가 줄었다 ($(nocc "$PJ" 'gateAgent('))" "호출 8곳 이상"
+[ "$(nocc "$PJ" 'gateAgent(')" -ge 7 ] \
+  && ok "gateAgent 호출이 재측정(스냅숏·측정·정리)·기준선·Gate·QA·기록 자리 전부에 있다" || ng "gateAgent 호출 자리가 줄었다 ($(nocc "$PJ" 'gateAgent('))" "호출 7곳 이상"
 # ② 래퍼 블록을 떼어 스텁 agent() 와 실행한다 — 어떤 프롬프트든 금지 규칙이 맨 앞에 붙고 원래 작업은 그대로 남는다.
 { printf 'const calls = [];\nconst agent = async (p, o) => { calls.push([p, o]); return null; };\n'
   sed -n '/BEGIN no-git-state/,/END no-git-state/p' "$PJ"; } > "$T/ngs.js"
@@ -2594,6 +2594,13 @@ const fs = require('fs');
 const [pj, cj, mode, body] = process.argv.slice(2);
 const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const meta');
 const cls = JSON.parse(fs.readFileSync(cj, 'utf8'));
+// prepare(preflight-run.sh)가 args.snapshots 로 넘기는 값을 흉내 낸다 — 분류가 요구하는 role 마다, 트리는 분류의 것 그대로.
+const stubSnaps = c => { const S = c.snapshot || {}; if (!S.checkout || !S.tree) return {};
+    const o = { target: { path: '/tmp/pf-snap.Stubtarget', tree: S.tree } };
+    if (S.baseline) o.baseline = { path: '/tmp/pf-snap.Stubbaseline', tree: S.baseline };
+    if (S.mutation) o.mutation = { path: '/tmp/pf-snap.Stubmutation', tree: S.tree };
+    for (const k in o) o[k].runNonce = c.runNonce;
+    return { snapshots: o }; };
 let seq = 0; const calls = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function agent(prompt, opts) {
@@ -2602,11 +2609,6 @@ async function agent(prompt, opts) {
     c.end = ++seq;
     if (opts.label === 'code-reviewer' && mode === 'reviewerDies') throw new Error('died');
     if (opts.label === 'test-runner' && mode === 'testRunnerDies') throw new Error('died');
-    // 스냅숏 단계(#8 P2) — snapshot.sh 가 낼 출력을 흉내 낸다. 트리는 명령의 대상 그대로 돌려준다.
-    if (opts.label === 'snapshot')
-        return { outputs: [...prompt.matchAll(/role=(\w+): `bash \S+ create \S+ (\S+)`/g)]
-            .map(([, role, ref]) => ({ role, exitCode: 0, stderr: '', stdout: JSON.stringify({ path: `/tmp/pf-snap.Stub${role}`, tree: ref }) })) };
-    if (opts.label === 'snapshot-cleanup') return 'ok';
     const out = { lane: opts.label, verdict: 'PASS', findings: [] };
     if (opts.label === 'baseline') out.metrics = 'tsc 0 / jest 0';
     if (opts.label === 'code-reviewer' && opts.schema.properties.reviewed)
@@ -2620,7 +2622,7 @@ async function agent(prompt, opts) {
 }
 const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)));
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', src);
-fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...(body ? { prBodyFile: body } : {}) }, agent, parallel, () => {}, () => {}).then(() => {
+fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...(body ? { prBodyFile: body } : {}) }, agent, parallel, () => {}, () => {}).then(() => {
     if (mode === 'dumpPrompts') { console.log(calls.map(c => `### ${c.lane}\n${c.prompt}`).join('\n')); return; }
     const by = l => calls.find(c => c.lane === l);
     const cr = by('code-reviewer'), tr = by('requirements-tracer'), ss = by('secret-scanner'), tt = by('test-runner');
@@ -2793,14 +2795,16 @@ const fs = require('fs');
 const [pj, cj] = process.argv.slice(2);
 const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const meta');
 const cls = JSON.parse(fs.readFileSync(cj, 'utf8'));
+// prepare(preflight-run.sh)가 args.snapshots 로 넘기는 값을 흉내 낸다 — 분류가 요구하는 role 마다, 트리는 분류의 것 그대로.
+const stubSnaps = c => { const S = c.snapshot || {}; if (!S.checkout || !S.tree) return {};
+    const o = { target: { path: '/tmp/pf-snap.Stubtarget', tree: S.tree } };
+    if (S.baseline) o.baseline = { path: '/tmp/pf-snap.Stubbaseline', tree: S.baseline };
+    if (S.mutation) o.mutation = { path: '/tmp/pf-snap.Stubmutation', tree: S.tree };
+    for (const k in o) o[k].runNonce = c.runNonce;
+    return { snapshots: o }; };
 const P = {};
 async function agent(prompt, opts) {
     P[opts.label] = prompt;
-    // 스냅숏 단계(#8 P2) — snapshot.sh 가 낼 출력을 흉내 낸다. 트리는 명령의 대상 그대로 돌려준다.
-    if (opts.label === 'snapshot')
-        return { outputs: [...prompt.matchAll(/role=(\w+): `bash \S+ create \S+ (\S+)`/g)]
-            .map(([, role, ref]) => ({ role, exitCode: 0, stderr: '', stdout: JSON.stringify({ path: `/tmp/pf-snap.Stub${role}`, tree: ref }) })) };
-    if (opts.label === 'snapshot-cleanup') return 'ok';
     const out = { lane: opts.label, verdict: 'PASS', findings: [] };
     if (opts.label === 'baseline') out.metrics = 'x';
     for (const k of opts.schema.required || []) if (!(k in out)) out[k] = [];
@@ -2808,7 +2812,7 @@ async function agent(prompt, opts) {
 }
 const parallel = th => Promise.all(th.map(t => t().catch(() => null)));
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', src);
-fn({ repo: cls.repo, mode: cls.mode, classification: cls }, agent, parallel, () => {}, () => {})
+fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls) }, agent, parallel, () => {}, () => {})
     .then(() => console.log(JSON.stringify(P))).catch(e => { console.error(e); process.exit(1); });
 ZJ
 _pp=$(node "$T/stub-prompts.cjs" "$PJ" "$RV/c3.json" 2>/dev/null)
@@ -5182,39 +5186,61 @@ mktr20 'Read:/tmp/pf-snap.Ab12/a.txt' 'Bash:cat /tmp/pf-snap.Ab12/a.txt'
 [ "$(or20)" = "recorded 0" ] && ok "스냅숏 경로만 읽으면 0이다" || ng "스냅숏 읽기를 원본으로 셌다 ($(or20))" "recorded 0"
 mktr20 'Bash:git -C {TOP} rev-parse HEAD' "Bash:git -C '{TOP}' diff --cached"
 [ "$(or20)" = "recorded 0" ] && ok "git -C <원본> 처럼 레포만 가리키는 인자는 세지 않는다" || ng "비내용 위치를 원본 읽기로 셌다 ($(or20))" "recorded 0"
-# I4 — 받은 스냅숏의 트리가 분류와 다르면 lane 에 주지 않고(test-runner 미실행), 만들어진 경로는 정리한다.
+# I4 — 스냅숏은 prepare 가 만들어 args.snapshots 로 넘긴다. 워크플로는 예전 에이전트 출력과 같은 기준으로 대조하고
+#  (경로 모양 /pf-snap.<영숫자>, target 트리 = 분류 트리), 통과하지 못하거나 없으면 test-runner 를 돌리지 않고 ERROR 로 둔다.
+#  어느 경우든 워크플로는 스냅숏 에이전트(생성·정리)를 부르지 않는다. 시나리오는 args 를 덮는 JSON 이다.
 cat > "$T/stub-badtree.cjs" <<'ZJ'
 const fs = require('fs');
-const [pj, cj] = process.argv.slice(2);
+const [pj, cj, scen] = process.argv.slice(2);
 const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const meta');
 const cls = JSON.parse(fs.readFileSync(cj, 'utf8'));
+const T = (cls.snapshot || {}).tree, N = cls.runNonce;
+const S = {
+    good: { snapshots: { target: { path: '/tmp/pf-snap.Goodtarget', tree: T, runNonce: N } } },
+    badtree: { snapshots: { target: { path: '/tmp/pf-snap.Badtarget', tree: '0'.repeat(40), runNonce: N } } },
+    badpath: { snapshots: { target: { path: '/tmp/pf-snap.Bad/../../etc', tree: T, runNonce: N } } },
+    // 앞 라운드 prepare 의 스냅숏 — 트리·경로는 맞지만 다른 분류가 만들었다
+    othernonce: { snapshots: { target: { path: '/tmp/pf-snap.Badother', tree: T, runNonce: 'stale-round' } } },
+    missing: {},
+    given: { snapshots: {}, snapshotError: 'target 스냅숏 실패: INJECTED-REASON' },
+}[scen];
 const P = {};
 async function agent(prompt, opts) {
     P[opts.label] = prompt;
-    if (opts.label === 'snapshot')
-        return { outputs: [...prompt.matchAll(/role=(\w+): `bash \S+ create \S+ (\S+)`/g)]
-            .map(([, role]) => ({ role, exitCode: 0, stderr: '', stdout: JSON.stringify({ path: `/tmp/pf-snap.Bad${role}`, tree: '0'.repeat(40) }) })) };
-    if (opts.label === 'snapshot-cleanup') return 'ok';
     const out = { lane: opts.label, verdict: 'PASS', findings: [] };
     for (const k of (opts.schema && opts.schema.required) || []) if (!(k in out)) out[k] = [];
     return out;
 }
 const parallel = th => Promise.all(th.map(t => t().catch(() => null)));
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', src);
-fn({ repo: cls.repo, mode: cls.mode, classification: cls }, agent, parallel, () => {}, () => {})
-    .then(r => console.log(JSON.stringify({ P, lanes: r.lanes }))).catch(e => { console.error(e); process.exit(1); });
+fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...S }, agent, parallel, () => {}, () => {})
+    .then(r => console.log(JSON.stringify({ P, lanes: r.lanes, report: r.report }))).catch(e => { console.error(e); process.exit(1); });
 ZJ
 IX="$T/snbad"; ixrepo "$IX"; printf 'a\n' > "$IX/a.ts"; git -C "$IX" add -A; git -C "$IX" "$G" -qm init
 printf 'b\n' > "$IX/a.ts"; git -C "$IX" add -A; ixcl "$IX" commit > "$T/snbad.json"
-node "$T/stub-badtree.cjs" "$_PJS" "$T/snbad.json" > "$T/snbad.out" 2>"$T/py.err"  # py-err-front
+: > "$T/snv.err"
+for _sc in good badtree badpath othernonce missing given; do
+  node "$T/stub-badtree.cjs" "$_PJS" "$T/snbad.json" "$_sc" > "$T/snbad-$_sc.out" 2>"$T/snv-$_sc.err" || cat "$T/snv-$_sc.err" >> "$T/snv.err"
+done
+# 대조 통과(good)면 test-runner 가 그 경로를 받는다 — 아래 거부 단언이 "아무 값이나 막는" 것으로 통과하지 않게 하는 대조군
 python3 -c '
 import json,sys; d=json.load(open(sys.argv[1])); P=d["P"]
-ok = ("test-runner" not in P and d["lanes"]["test-runner"]["status"]=="ERROR"
-      and "/tmp/pf-snap.Badtarget" in P.get("snapshot-cleanup","")
-      and all("/tmp/pf-snap.Bad" not in v for k,v in P.items() if k not in ("snapshot","snapshot-cleanup")))
-sys.exit(0 if ok else 1)' "$T/snbad.out" 2>>"$T/py.err" \
-  && ok "트리가 다른 스냅숏은 lane 에 주지 않고 test-runner 는 ERROR, 만들어진 경로는 정리한다" \
-  || ng "대조에 실패한 스냅숏을 lane 이 썼거나 정리하지 않았다$(_diag "$T/py.err")" "test-runner ERROR · cleanup 에 경로 · 다른 프롬프트에 경로 없음"
+sys.exit(0 if "/tmp/pf-snap.Goodtarget" in P.get("test-runner","") and d["lanes"]["test-runner"]["status"]=="PASS"
+         and not {"snapshot","snapshot-cleanup"} & set(P) else 1)' "$T/snbad-good.out" 2>"$T/py.err" \
+  && ok "SNP-v: args.snapshots 의 target 이 대조를 통과하면 test-runner 가 그 경로를 받고, 스냅숏 생성·정리 에이전트는 없다" \
+  || ng "SNP-v: 통과한 스냅숏이 test-runner 에 가지 않았거나 스냅숏 에이전트가 불렸다$(_diag "$T/py.err")$(_diag "$T/snv.err")" "test-runner 프롬프트에 경로 · PASS"
+_snv=""
+for _sc in badtree:트리\ 대조\ 불일치 badpath:경로\ 모양이\ 아니다 othernonce:다른\ 분류의\ 스냅숏 missing:args.snapshots\ 없음 given:INJECTED-REASON; do
+  python3 -c '
+import json,sys; d=json.load(open(sys.argv[1])); P=d["P"]; tr=d["lanes"]["test-runner"]
+ok = ("test-runner" not in P and tr["status"]=="ERROR" and sys.argv[2] in tr.get("reason","") and sys.argv[2] in d.get("report","")
+      and not {"snapshot","snapshot-cleanup"} & set(P)
+      and all("pf-snap.Bad" not in v for v in P.values()))
+sys.exit(0 if ok else 1)' "$T/snbad-${_sc%%:*}.out" "${_sc#*:}" 2>"$T/py.err" || _snv="$_snv ${_sc%%:*}"
+done
+[ -z "$_snv" ] \
+  && ok "SNP-v: 트리 불일치·경로 모양 불일치·runNonce 불일치(앞 라운드 스냅숏)·args 누락·prepare 실패 사유 → test-runner 미실행 ERROR, 사유가 lane reason·보고서에 나오고 어긋난 경로는 어느 프롬프트에도 없다" \
+  || ng "SNP-v: 대조에 실패한 스냅숏을 lane 이 썼거나 사유가 빠졌다 [$_snv]$(_diag "$T/py.err")" "ERROR · reason · 프롬프트에 경로 없음"
 grep -qF 'CONTRACT: origin-reads-counted-not-judged' "$HOME/.claude/skills/preflight/receipt.sh" \
   && ok "원본 읽기 셈 규칙이 주석으로 정의돼 있다" || ng "셈 규칙이 정의되지 않았다" "CONTRACT 주석"
 
@@ -5306,6 +5332,13 @@ const fs = require('fs'); const cp = require('child_process');
 const [pj, cj, scen, runId] = process.argv.slice(2);
 const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const meta');
 const cls = JSON.parse(fs.readFileSync(cj, 'utf8'));
+// prepare(preflight-run.sh)가 args.snapshots 로 넘기는 값을 흉내 낸다 — 분류가 요구하는 role 마다, 트리는 분류의 것 그대로.
+const stubSnaps = c => { const S = c.snapshot || {}; if (!S.checkout || !S.tree) return {};
+    const o = { target: { path: '/tmp/pf-snap.Stubtarget', tree: S.tree } };
+    if (S.baseline) o.baseline = { path: '/tmp/pf-snap.Stubbaseline', tree: S.baseline };
+    if (S.mutation) o.mutation = { path: '/tmp/pf-snap.Stubmutation', tree: S.tree };
+    for (const k in o) o[k].runNonce = c.runNonce;
+    return { snapshots: o }; };
 const S = JSON.parse(scen || '{}');
 const calls = [];
 const cmdOf = p => { const m = p.match(/^- `(.*)`$/m); return m ? m[1] : ''; };
@@ -5323,10 +5356,6 @@ function sub(v, prompt) {
 }
 async function agent(prompt, opts) {
     calls.push({ label: opts.label, agentType: opts.agentType ?? null, prompt, schema: opts.schema ?? null });
-    if (opts.label === 'snapshot')
-        return { outputs: [...prompt.matchAll(/role=(\w+): `bash \S+ create \S+ (\S+)`/g)]
-            .map(([, role, ref]) => ({ role, exitCode: 0, stderr: '', stdout: JSON.stringify({ path: `/tmp/pf-snap.Stub${role}`, tree: ref }) })) };
-    if (opts.label === 'snapshot-cleanup') return 'ok';
     if (opts.label === 'remeasure-snapshot' || opts.label === 'remeasure-cleanup') {
         if (!S.exec) {
             if (opts.label === 'remeasure-cleanup') return 'ok';
@@ -5362,7 +5391,7 @@ const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args',
 // 스텁이 이걸 허용하면 preflight.js 가 Math.random() 을 써도 스텁 실행은 초록이고 실제 게이트만 죽는다(PR #60).
 for (const [o, k] of [[Math, 'random'], [Date, 'now']]) o[k] = () => { throw new Error(`${o === Math ? 'Math' : 'Date'}.${k}() is unavailable in workflow scripts`); };
 // S.args 는 args 를 그대로 덮는다 — 빈 runId('') 처럼 위 위치 인자로는 넘길 수 없는 값을 시험한다.
-fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...(runId ? { runId } : {}), ...(S.args || {}) }, agent, parallel, () => {}, () => {})
+fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...(runId ? { runId } : {}), ...(S.args || {}) }, agent, parallel, () => {}, () => {})
     .then(result => console.log(JSON.stringify({ calls, result })))
     .catch(e => { console.error('RUN-FAILED', e && e.stack); process.exit(1); });
 ZJ
@@ -6533,7 +6562,7 @@ rnrun prepare "$RND/b" commit
 _rncf="$(git -C "$RND/b" rev-parse --absolute-git-dir)/claude-preflight.classify.json"
 _rnsha=$(shasum -a 256 "$_rncf" 2>/dev/null | cut -d' ' -f1)
 [ "$RNRC" = 0 ] && [ -n "$_rnsha" ] \
-  && [ "$(rnj 'd["action"], d["args"]["mode"], d["args"]["round"], "test-runner" in d["selected"], d["args"]["classificationSha256"], os.path.isfile(d["args"]["classificationScript"]), sorted(d["args"]) == ["classificationScript","classificationSha256","mode","repo","round"]' $LINENO)" \
+  && [ "$(rnj 'd["action"], d["args"]["mode"], d["args"]["round"], "test-runner" in d["selected"], d["args"]["classificationSha256"], os.path.isfile(d["args"]["classificationScript"]), sorted(d["args"]) == ["classificationScript","classificationSha256","mode","repo","round","snapshots"]' $LINENO)" \
      = "workflow commit 1 True $_rnsha True True" ] \
   && [ -z "$(fprcpt "$RND/b")" ] && [ "$(rnlog $LINENO)" = "('none', None)" ] \
   && ok "RUN-b: 선택 있는 commit → action=workflow, classificationSha256 = 분류 파일 sha256, 데이터 스크립트 존재, 기록 없음" \
@@ -6603,14 +6632,97 @@ m = re.search(r'<!-- BEGIN gate-args -->\s*```bash\n(.*?)```\s*<!-- END gate-arg
 print(m.group(1) if m else '')
 RNB
 P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit' _ "$T/rn-block.sh" "$RND/b" > "$T/rn-ga.out" 2>"$T/rn-ga.err"
-[ "$(python3 -c 'import json,sys,os; d=json.loads(open(sys.argv[1]).read()); print(sorted(d), d["classificationSha256"] == sys.argv[2] or "sha", os.path.isfile(d["classificationScript"]))' "$T/rn-ga.out" "$(shasum -a 256 "$_rncf" | cut -d' ' -f1)" 2>"$T/py.err")" \
-   = "['classificationScript', 'classificationSha256'] True True" ] \
+[ "$(python3 -c 'import json,sys,os; d=json.loads(open(sys.argv[1]).read()); print(sorted(d), d["classificationSha256"] == sys.argv[2] or "sha", os.path.isfile(d["classificationScript"]), all(os.path.isdir(x["path"]) for x in d["snapshots"].values()))' "$T/rn-ga.out" "$(shasum -a 256 "$_rncf" | cut -d' ' -f1)" 2>"$T/py.err")" \
+   = "['classificationScript', 'classificationSha256', 'snapshots'] True True True" ] \
   && grep -qF 'preflight-run.sh" gate-args' "$T/rn-block.sh" \
-  && ok "RUN-g: SKILL.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키를 낸다" \
-  || ng "RUN-g: gate-args 블록 출력이 어긋난다 ($(head -c 200 "$T/rn-ga.out") $(tail -1 "$T/rn-ga.err"))" "두 키, sha 일치"
+  && ok "RUN-g: SKILL.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키와 (test-runner 분류라) 만든 스냅숏을 낸다" \
+  || ng "RUN-g: gate-args 블록 출력이 어긋난다 ($(head -c 200 "$T/rn-ga.out") $(tail -1 "$T/rn-ga.err"))" "두 키 + snapshots, sha 일치"
 P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit --reveiw' _ "$T/rn-block.sh" "$RND/b" > "$T/rn-ga.out" 2>"$T/rn-ga.err"; _rnga=$?
 [ "$_rnga" = 2 ] && [ ! -s "$T/rn-ga.out" ] \
   && ok "RUN-g: gate-args 블록은 classify.sh 실패 코드를 그대로 돌려주고 출력이 없다" || ng "RUN-g: 블록이 분류 실패를 전달하지 않는다 (rc=$_rnga)" "rc=2, 출력 없음"
+
+# (h) 스냅숏은 prepare 가 만든다(DECISIONS.md 2026-12-01 「스냅숏은 prepare 가 만든다」) — 생성·args 적재·등록, 기록 성공 때 정리, 나이 기준 정리.
+SNT="$HOME/.claude/skills/preflight/snapshot.sh"
+snreg(){ printf '%s' "$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P)/claude-preflight.snapshots"; }
+ixrepo "$RND/h"; printf 'a\n' > "$RND/h/a.ts"; git -C "$RND/h" add -A; git -C "$RND/h" "$G" -qm init
+printf 'b\n' > "$RND/h/a.ts"; git -C "$RND/h" add -A
+_hw0=$(wtcount "$RND/h"); rm -f "$(snreg "$RND/h")"
+rnrun prepare "$RND/h" commit
+_hcf="$(git -C "$RND/h" rev-parse --absolute-git-dir)/claude-preflight.classify.json"
+_hp=$(rnj 'd["args"]["snapshots"]["target"]["path"]' $LINENO)
+[ "$RNRC" = 0 ] && [ "$(rnj '"test-runner" in d["selected"], sorted(d["args"]["snapshots"]), "snapshotError" in d["args"]' $LINENO)" = "True ['target'] False" ] \
+  && [ -d "$_hp" ] && [ "$(git -C "$_hp" rev-parse 'HEAD^{tree}')" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot"]["tree"])' "$_hcf")" ] \
+  && [ "$(rnj 'd["args"]["snapshots"]["target"]["tree"]' $LINENO)" = "$(git -C "$RND/h" write-tree)" ] \
+  && [ "$(rnj 'd["args"]["snapshots"]["target"]["runNonce"]' $LINENO)" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runNonce"])' "$_hcf")" ] \
+  && python3 -c 'import json,sys; k=json.load(open(sys.argv[2]))["runNonce"]; L=[json.loads(l) for l in open(sys.argv[1])]; sys.exit(0 if [(r["key"], r["owner"], r["path"]) for r in L] == [(k, sys.argv[4], sys.argv[3])] else 1)' "$(snreg "$RND/h")" "$_hcf" "$_hp" "$(git -C "$RND/h" rev-parse --show-toplevel)" 2>"$T/py.err" \
+  && ok "SNP-p: checkout 분류의 prepare 가 target 스냅숏을 만들고(체크아웃 트리 = 분류 트리 = 인덱스 트리) args.snapshots 에 runNonce 와 싣고 공통 gitdir 에 runNonce·소유 워크트리로 등록한다" \
+  || ng "SNP-p: prepare 가 스냅숏을 만들지 않았거나 args·등록이 어긋난다 (rc=$RNRC [$_hp] $(head -c 300 "$T/rn.out") $(tail -2 "$T/rn.err" | tr '\n' ' '))$(_diag "$T/py.err")" "target · 트리 일치 · 등록 1줄"
+# 기록이 거부되면 지우지 않는다 — 이 분류의 스냅숏이 남는다
+"$R" record commit "$RND/h" '{"secret-scanner":"PASS","test-runner":"FAIL"}' >/dev/null 2>&1
+_hrc=$?
+[ "$_hrc" != 0 ] && [ -d "$_hp" ] \
+  && ok "SNP-r: 기록이 거부되면(test-runner FAIL) 스냅숏을 지우지 않는다" || ng "SNP-r: 거부된 기록이 스냅숏을 지웠다 (rc=$_hrc)" "rc≠0 · 경로 남음"
+# 같은 레포의 다른 분류(겹쳐 도는 게이트)가 등록한 스냅숏 — 기록 성공 때의 정리가 고르지 않아야 한다
+_ho=$(snpath "$(snp create "$RND/h" HEAD)"); "$SNT" register "$RND/h" other-run "$_ho"
+"$R" record commit "$RND/h" '{"secret-scanner":"PASS","test-runner":"PASS"}' > "$T/h-rec.out" 2>"$T/h-rec.err"
+_hrc=$?
+[ "$_hrc" = 0 ] && grep -q '^recorded: ' "$T/h-rec.out" && [ ! -e "$_hp" ] && [ -d "$_ho" ] \
+  && ! git -C "$RND/h" worktree list --porcelain | grep -qF "$_hp" \
+  && python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])]; sys.exit(0 if [r["key"] for r in L] == ["other-run"] else 1)' "$(snreg "$RND/h")" 2>"$T/py.err" \
+  && ok "SNP-r: 기록이 성공하면 그 분류(runNonce)의 스냅숏만 지우고 등록에서 뺀다 — 다른 분류의 스냅숏은 남는다" \
+  || ng "SNP-r: 기록 성공 뒤 정리가 어긋난다 (rc=$_hrc [$_hp 남음=$([ -e "$_hp" ] && echo y)] [$_ho 남음=$([ -d "$_ho" ] && echo y)] $(tail -2 "$T/h-rec.err" | tr '\n' ' '))$(_diag "$T/py.err")" "recorded · 내 것 없음 · 남의 것 있음"
+# 나이 기준 정리 — prepare 시작 때 등록 파일에서 나이를 넘긴 것만 지운다. 갓 등록한 남의 것(겹쳐 도는 게이트)은 남는다.
+_hn=$(snpath "$(snp create "$RND/h" HEAD)"); "$SNT" register "$RND/h" fresh-run "$_hn"
+python3 -c 'import json,sys
+p=sys.argv[1]; L=[json.loads(l) for l in open(p)]
+for r in L:
+    if r["key"] == "other-run": r["ts"] -= 100000
+open(p,"w").writelines(json.dumps(r)+"\n" for r in L)' "$(snreg "$RND/h")"
+printf 'c\n' > "$RND/h/a.ts"; git -C "$RND/h" add -A
+rnrun prepare "$RND/h" commit
+_hp2=$(rnj 'd["args"]["snapshots"]["target"]["path"]' $LINENO)
+[ "$RNRC" = 0 ] && [ ! -e "$_ho" ] && [ -d "$_hn" ] && [ -d "$_hp2" ] \
+  && python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])]; sys.exit(0 if sorted(r["path"] for r in L) == sorted(sys.argv[2:]) else 1)' "$(snreg "$RND/h")" "$_hn" "$_hp2" 2>"$T/py.err" \
+  && ok "SNP-a: prepare 가 나이를 넘긴 등록 스냅숏만 지운다 — 갓 등록한 다른 실행의 것과 이번 것은 남는다" \
+  || ng "SNP-a: 나이 기준 정리가 어긋난다 (rc=$RNRC old=$([ -e "$_ho" ] && echo 남음) fresh=$([ -d "$_hn" ] && echo 남음))$(_diag "$T/py.err")" "old 없음 · fresh·이번 것 남음"
+# 소유 워크트리가 사라진 스냅숏 — 연결 워크트리에서 prepare 한 뒤(기록하지 않은 라운드) 그 워크트리를 지우면, 등록은 공통 gitdir 에 남아
+#  다른 워크트리(여기서는 원 체크아웃)의 prepare 가 나이와 무관하게 거둔다. 남의 살아 있는 워크트리의 갓 만든 것(_hn)은 남는다.
+_hl="$RND/h-linked"; rm -rf "$_hl"; git -C "$RND/h" worktree add -q --detach "$_hl" HEAD 2>/dev/null
+printf 'linked\n' > "$_hl/a.ts"; git -C "$_hl" add -A
+rnrun prepare "$_hl" commit
+_hlp=$(rnj 'd["args"]["snapshots"]["target"]["path"]' $LINENO)
+_hlreg=$( [ -d "$_hlp" ] && grep -cF "\"$_hlp\"" "$(snreg "$RND/h")" )
+_hlown=$( [ ! -e "$(git -C "$_hl" rev-parse --absolute-git-dir)/claude-preflight.snapshots" ] && echo none )
+git -C "$RND/h" worktree remove --force "$_hl"
+rnrun prepare "$RND/h" commit
+[ "$_hlreg" = 1 ] && [ "$_hlown" = none ] && [ "$RNRC" = 0 ] && [ ! -e "$_hlp" ] && [ -d "$_hn" ] \
+  && ! grep -qF "\"$_hlp\"" "$(snreg "$RND/h")" && ! git -C "$RND/h" worktree list --porcelain | grep -qF "$_hlp" \
+  && ok "SNP-a: 지운 연결 워크트리가 등록한 스냅숏을 다른 워크트리의 prepare 가 거둔다 (등록은 공통 gitdir, 살아 있는 워크트리의 갓 만든 것은 남는다)" \
+  || ng "SNP-a: 소유 워크트리가 사라진 스냅숏이 남았다 (등록=$_hlreg 워크트리별=$_hlown rc=$RNRC [$_hlp 남음=$([ -e "$_hlp" ] && echo y)] fresh=$([ -d "$_hn" ] && echo y))" "등록 1 · 워크트리별 없음 · 거둠 · fresh 남음"
+"$SNT" reap "$RND/h" --older-than=0 2>/dev/null
+[ "$(wtcount "$RND/h")" = "$_hw0" ] && [ ! -s "$(snreg "$RND/h")" ] \
+  && ok "SNP-a: reap --older-than=0 뒤 이 레포에 스냅숏 등록·worktree 가 남지 않는다" || ng "SNP-a: 정리 뒤에도 스냅숏이 남았다 ($(wtcount "$RND/h") vs $_hw0)" "$_hw0"
+# checkout 이 아닌 분류(test-runner 미선택)는 만들지 않는다 — args 에 snapshots 가 없다
+_hc0=$(wtcount "$RND/c")
+rnrun prepare "$RND/c" commit "--body-file=$RND/body-c.md"
+[ "$RNRC" = 0 ] && [ "$(rnj 'd["action"], "snapshots" in d["args"], "snapshotError" in d["args"]' $LINENO)" = "workflow False False" ] \
+  && [ "$(wtcount "$RND/c")" = "$_hc0" ] && [ ! -s "$(snreg "$RND/c")" ] \
+  && ok "SNP-p: checkout 이 아닌 분류면 prepare 가 스냅숏을 만들지 않는다 (args 에 snapshots 없음, 등록 없음)" \
+  || ng "SNP-p: checkout 이 아닌데 스냅숏을 만들었다 (rc=$RNRC $(head -c 200 "$T/rn.out"))" "workflow False False"
+# 생성 실패 — 원본 경로로 대체하지 않고 그 role 을 빼고 사유를 넘긴다. 등록·worktree 가 남지 않는다.
+printf 'd\n' > "$RND/h/a.ts"; git -C "$RND/h" add -A
+PF_SNAP_FAIL_AFTER_ADD=1 rnrun prepare "$RND/h" commit
+[ "$RNRC" = 0 ] && [ "$(rnj 'd["args"]["snapshots"], "주입된 실패" in d["args"].get("snapshotError","")' $LINENO)" = "{} True" ] \
+  && [ "$(wtcount "$RND/h")" = "$_hw0" ] && [ ! -s "$(snreg "$RND/h")" ] \
+  && ok "SNP-p: 스냅숏 생성이 실패하면 args.snapshots 는 비고 snapshotError 에 사유가 실리며 worktree 가 남지 않는다" \
+  || ng "SNP-p: 생성 실패가 args 에 반영되지 않았다 (rc=$RNRC $(head -c 300 "$T/rn.out"))" "{} · 사유"
+"$SNT" reap "$RND/h" --older-than=0 2>/dev/null
+# 워크플로는 스냅숏을 만들거나 지우는 에이전트를 부르지 않는다(되돌림 방지)
+! grep -qE "label: '(snapshot|snapshot-cleanup)'" "$HOME/.claude/skills/preflight/preflight.js" \
+  && grep -qF 'CONTRACT: snapshots-from-args-verified' "$HOME/.claude/skills/preflight/preflight.js" \
+  && grep -qF 'CONTRACT: record-reaps-own-snapshots' "$HOME/.claude/skills/preflight/receipt.sh" \
+  && ok "SNP-w: 워크플로에 스냅숏 생성·정리 에이전트가 없고 계약 주석(args 대조·기록 때 정리)이 있다" \
+  || ng "SNP-w: 워크플로가 스냅숏 에이전트를 부르거나 계약 주석이 없다" "label snapshot·snapshot-cleanup 0곳"
 # END preflight-run
 
 # BEGIN workflow-record — 워크플로 안에서 기록(DECISIONS.md 2026-11-24 「워크플로 안에서 기록」)
@@ -6728,14 +6840,17 @@ const fs = require('fs'), path = require('path'), { spawnSync } = require('child
 const [pj, cj, mode, wfdir] = process.argv.slice(2);
 const src = fs.readFileSync(pj, 'utf8').replace(/^export const meta/m, 'const meta');
 const cls = JSON.parse(fs.readFileSync(cj, 'utf8'));
+// prepare(preflight-run.sh)가 args.snapshots 로 넘기는 값을 흉내 낸다 — 분류가 요구하는 role 마다, 트리는 분류의 것 그대로.
+const stubSnaps = c => { const S = c.snapshot || {}; if (!S.checkout || !S.tree) return {};
+    const o = { target: { path: '/tmp/pf-snap.Stubtarget', tree: S.tree } };
+    if (S.baseline) o.baseline = { path: '/tmp/pf-snap.Stubbaseline', tree: S.baseline };
+    if (S.mutation) o.mutation = { path: '/tmp/pf-snap.Stubmutation', tree: S.tree };
+    for (const k in o) o[k].runNonce = c.runNonce;
+    return { snapshots: o }; };
 const calls = []; let n = 0;
 const row = (ts, b) => JSON.stringify({ timestamp: ts, message: { content: [b] } });
 async function agent(prompt, opts) {
     calls.push(opts.label); n++;
-    if (opts.label === 'snapshot')
-        return { outputs: [...prompt.matchAll(/role=(\w+): `bash \S+ create \S+ (\S+)`/g)]
-            .map(([, role, ref]) => ({ role, exitCode: 0, stderr: '', stdout: JSON.stringify({ path: `/tmp/pf-snap.Stub${role}`, tree: ref }) })) };
-    if (opts.label === 'snapshot-cleanup') return 'ok';
     if (opts.label === 'record') {
         fs.mkdirSync(wfdir, { recursive: true });
         // 실제 런타임 전사 형태 — 머리말 한 줄 + 계산된 프롬프트의 모든 줄을 공백 두 칸 들여 쓴다(2026-11-24 실측)
@@ -6763,7 +6878,7 @@ async function agent(prompt, opts) {
 }
 const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)));
 const lanes = Object.keys(cls.selected || {});
-const a = { repo: cls.repo, mode: cls.mode, classification: cls };
+const a = { repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls) };
 if (mode === 'measure') a.laneModel = Object.fromEntries(lanes.map(l => [l, 'haiku']));
 if (mode === 'off') a.autoRecord = false;
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', 'workflow', src);

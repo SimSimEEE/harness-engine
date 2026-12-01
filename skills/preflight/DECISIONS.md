@@ -844,3 +844,48 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **회귀**: `meta-test/engine.sh` 「classify: 레포 하위 디렉터리에서 불러도 루트와 같은 분류」 — commit·pr 에서 runNonce 를 뺀 artifact 동일
   (루트 값 `untrackedCount` 1 · `tscOnly` false · 기준선 있음) · `category.sh` 하위 디렉터리 조회가 shell-tool.
 - **어디**: `classify.sh`. `ENGINE_VERSION` 은 그대로(루트 호출 결과는 그대로, 영수증·프로필 계약 무관).
+
+## 2026-12-01
+
+### 스냅숏은 prepare 가 만든다 — 워크플로의 생성·정리 에이전트를 없앴다
+
+- **왜**: 워크플로 스크립트는 셸을 못 돌려서, 체크아웃이 필요한 게이트마다 haiku 에이전트에게 `snapshot.sh create`(1회)와
+  `snapshot.sh remove`(1회)를 글자 그대로 실행하게 했다. 출력은 결정론이고 에이전트가 더하는 판단은 없다 — 에이전트를 띄울 때마다
+  드는 시작 컨텍스트 비용만 남는다. 셸이 있는 `preflight-run.sh prepare` 는 이미 워크플로 직전에 돈다.
+- **무엇**:
+  - 생성: `prepare`(와 `gate-args`)가 분류의 `snapshot.checkout` 이 참이면 지금 워크플로가 만들던 role 전부(target · baseline · mutation)를
+    `snapshot.sh create` 로 만들고 `args.snapshots`(`{role: {path, tree}}`)에 싣는다. 실패한 role 은 빼고 첫 사유를 `args.snapshotError` 로 넘긴다 —
+    원본 경로로 대체하지 않는다(I4). 대조에 실패한 경로는 그 자리에서 지운다. 한 벌은 `preflight-run.sh snapshots` 이고 `eval/flip.sh run` 도 실행마다 이것을 쓴다
+    (겹친 실행이 한 체크아웃을 나눠 쓰지 않게 — 기록을 안 하므로 실행이 끝나면 flip 이 지운다).
+  - 정리: 만든 경로는 **공통** gitdir(`--git-common-dir`)의 `claude-preflight.snapshots` 에 분류의 `runNonce`·소유 워크트리(분류한 레포 경로)와 함께
+    등록한다(`snapshot.sh register`). 워크트리별 gitdir 에 두면 머지 뒤 작업 워크트리를 지울 때 등록이 함께 사라지는데, 스냅숏은 공통 레포의
+    연결 워크트리라 남는다 — 거둘 길이 없어진다. 지우는 자리는 둘이다.
+    (a) `receipt.sh record` 성공 → `snapshot.sh reap --key=<그 분류의 runNonce>`(CONTRACT `record-reaps-own-snapshots`). 실패해도 기록은 이미 끝났다.
+    (b) `prepare`(·`gate-args`) 시작 → `reap --older-than=86400`. 나이를 넘긴 것과 **소유 워크트리가 더는 없는 것**을 거둔다.
+    기록되지 않은 라운드(FAIL·NEEDS_CONFIRM·중단·측정)의 스냅숏은 (b)가 거둔다 — 그 워크트리를 지웠으면 다른 워크트리의 prepare 가.
+    워크트리별 gitdir 의 옛 등록 파일은 읽지 않는다 — 그 자리를 쓰던 코드는 배포되지 않았다(같은 변경 안에서 옮겼다).
+  - 워크플로: 생성·정리 에이전트가 없다. `args.snapshots` 를 예전 에이전트 출력과 같은 기준으로 대조한다(경로 모양 `/pf-snap.<영숫자>$`,
+    target·mutation 트리 = 분류의 `snapshot.tree`, baseline 은 다른 커밋이라 트리 대조 없음 — 예전과 같다). 더해 항목마다 실린 `runNonce` 가 분류의
+    `runNonce` 와 같아야 한다 — 앞 라운드 prepare 의 스냅숏은 트리가 같아도 지워졌거나 변이 하네스가 건드렸을 수 있다. 통과한 것만 lane 에 준다.
+    checkout 이 필요한데 없거나 어긋나면 test-runner 를 돌리지 않고 ERROR 로 두며, 사유(`snapshotError` 또는 대조 사유)가 lane reason·보고서에 나온다
+    (CONTRACT `snapshots-from-args-verified`). 워크플로가 스스로 만드는 경로로 돌아가지 않는다(fail-closed).
+- **신뢰 근거**: args 는 메인 세션이 prepare 출력을 옮겨 적는 값이라 예전 에이전트 출력보다 더 믿을 근거가 없다. 그래서 대조는 워크플로에 그대로 남겼다 —
+  분류 트리는 sha256 으로 검증된 분류(`classificationSha256`)에서 오고, 받은 경로의 트리가 그것과 다르면 쓰지 않는다. 트리 대조의 실제 근거
+  (체크아웃 트리 = 대상 트리)는 예전처럼 `snapshot.sh create` 안에서 한다.
+- **나이 기준인 이유**: 등록 파일은 그 스냅숏을 만든 게이트가 아직 도는지 모른다 — 워크플로는 셸이 없어 생존 신호를 남기지 못한다. 같은 레포에서
+  다른 세션의 게이트가 겹쳐 돌 수 있으므로 key 가 남의 것인 스냅숏은 게이트 한 번(워크플로 + QA)보다 훨씬 긴 나이가 지난 뒤에만 지운다.
+  (a)도 key 로만 고르므로 겹친 게이트의 스냅숏은 고르지 않는다. 한계: 두 게이트가 같은 워크트리에서 겹쳐 분류 artifact 를 덮어쓰면, 먼저 기록하는 쪽이
+  남의 artifact(남의 runNonce)로 기록해 남의 스냅숏을 지울 수 있다 — 그 게이트의 test-runner 는 경로를 잃어 실패한다(열리지 않는 쪽). 24시간이 지난 뒤
+  워크플로를 resume 하면 스냅숏이 없다. 같은 args 를 그대로 재실행·resume 하는 것은 runNonce 대조로 막지 못한다(분류도 같은 값이다) —
+  워크플로는 셸이 없어 경로가 남아 있는지 볼 수 없으므로 SKILL.md 가 "args 를 다시 쓰지 말고 라운드마다 prepare" 를 요구한다.
+- **하지 않은 것 — 재측정(③) 스냅숏은 워크플로에 남겼다**(`remeasure-snapshot`·`remeasure-cleanup`):
+  - 대상이 있을 때만(규칙 줄을 바꾸며 비율·부재를 주장한 변경) 만들고, 판정에 개입하지 않는 참고 층이라 실패해도 게이트가 열리고 닫히는 것과 무관하다.
+  - 폴더 이름의 꼬리가 실행마다 갈려야 한다(`args.runId` 또는 `classification.runNonce` — 같은 args 를 겹쳐 돌리는 `eval/flip.sh remeasure` 가 그것에 기댄다).
+    prepare 로 옮기면 그 이름이 args 에 고정돼 겹친 실행이 한 폴더를 나눠 쓰고, flip 의 재측정 측정 경로까지 같이 옮겨야 한다.
+  - 정리는 상위 폴더 하나를 워크플로가 `finally` 에서 지운다 — 기록과 묶이지 않아 (a)의 시점에 맞지 않는다.
+  옮길 때는 위 셋(꼬리 결정 위치, flip remeasure 실행마다 생성, 정리 시점)을 함께 바꾼다.
+- **회귀**: `meta-test/engine.sh` SNP-p(checkout 분류에서 생성·args·공통 gitdir 등록(소유 워크트리) · checkout 아님은 만들지 않음 · 생성 실패는 빈 snapshots + 사유) · SNP-r(기록 거부면 유지 ·
+  성공이면 그 분류 것만 정리) · SNP-a(나이를 넘긴 것만 정리 · 정리 뒤 잔여 없음 · 지운 워크트리의 스냅숏을 다른 워크트리의 prepare 가 거둠) · SNP-v(워크플로 대조: 통과 대조군 · 트리·경로 모양·runNonce 불일치·누락·prepare 사유 → ERROR, 사유가 보고서에)
+  · SNP-w(워크플로에 스냅숏 에이전트 없음). 워크플로 스텁 다섯 개는 스냅숏 에이전트 흉내 대신 `args.snapshots` 를 넘긴다.
+- **어디**: `preflight-run.sh`, `snapshot.sh`(register·reap), `receipt.sh`(record 끝), `preflight.js`, `eval/flip.sh`(run), `SKILL.md` § 2·§ 4.
+  `ENGINE_VERSION` 은 그대로(영수증·프로필 계약 무관 — 워크플로 args 는 같은 설치본의 prepare 가 만든다).

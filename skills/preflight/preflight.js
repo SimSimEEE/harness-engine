@@ -6,7 +6,9 @@ export const meta = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// args: { repo, mode, classification | (classificationScript + classificationSha256), baseline?, round?, prBodyFile?, runId?, autoRecord? }
+// args: { repo, mode, classification | (classificationScript + classificationSha256), baseline?, round?, prBodyFile?, runId?, autoRecord?,
+//         snapshots?, snapshotError? }
+//   snapshots 는 preflight-run.sh prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}, snapshotError 는 만들지 못한 첫 사유다.
 //   classification 은 classify.sh 의 출력 그대로다. 이 워크플로는 lane 을 **고르지 않는다** —
 //   고르는 일은 결정론적 스크립트의 몫이고, 여기서는 실행·집계만 한다.
 //   분류 JSON 이 커서 인라인으로 못 넘기면 SKILL.md 의 pf_gate_args 가 내는 classificationScript(데이터 스크립트
@@ -583,54 +585,49 @@ function priorBlock(lane) {
         : '';
 }
 
-// ── 스냅숏(#8 P2): lane 이 내용을 읽고 명령을 돌릴 체크아웃. 만들고 대조하고 지우는 것은
-//    결정론 코드(snapshot.sh)다 — 여기서는 그 명령을 그대로 돌리게 하고 결과를 받아 대조만 한다.
-//    lane 은 받은 경로만 쓴다. 체크아웃을 못 만들면 원본으로 대체하지 않는다(I4) — 그 체크아웃이
-//    필요한 lane 은 돌리지 않고 결과 없음(ERROR)으로 둔다.
+// ── 스냅숏(#8 P2): lane 이 내용을 읽고 명령을 돌릴 체크아웃. 만들고 대조하고 지우는 것은 결정론 코드다 —
+//    만들기는 preflight-run.sh prepare(snapshot.sh create)가 워크플로 전에 하고 경로·트리를 args.snapshots 로 넘긴다.
+//    지우기는 기록 성공(receipt.sh record)과 다음 prepare 의 나이 기준 정리다(DECISIONS.md 2026-12-01 「스냅숏은 prepare 가 만든다」).
+//    여기서는 받은 값을 대조만 한다. lane 은 받은 경로만 쓴다. 체크아웃이 없으면 원본으로 대체하지 않는다(I4) — 그 체크아웃이
+//    필요한 lane 은 돌리지 않고 결과 없음(ERROR)으로 둔다. 워크플로가 직접 만드는 경로는 없다(되돌리지 마라).
+// CONTRACT: snapshots-from-args-verified
 const SNAP = cls.snapshot ?? null;
 const snaps = {};          // role → { path, tree } — 대조를 통과한 것만. lane 에게는 이것만 준다
-const created = [];        // 만들어진 경로 전부 — 대조에 실패한 것도 정리 대상이다
 let snapError = null;
+const laneNotRun = {};     // lane → 돌리지 않은 사유. 결과 없음(ERROR)의 reason 으로 보고서에 나온다
 const _sq = x => `'${String(x).replace(/'/g, `'\\''`)}'`;
-const SNAP_RESULT = {
-    type: 'object', required: ['outputs'],
-    properties: { outputs: { type: 'array', items: { type: 'object', required: ['role', 'exitCode', 'stdout'],
-        properties: { role: { type: 'string' }, exitCode: { type: 'integer' }, stdout: { type: 'string' }, stderr: { type: 'string' } } } } },
-};
-if (SNAP?.checkout && SNAP.tree) {
-    phase('Snapshot');
-    const want = [['target', SNAP.tree], ...(SNAP.baseline ? [['baseline', SNAP.baseline]] : []),
-                  ...(SNAP.mutation ? [['mutation', SNAP.tree]] : [])];
-    const r = await gateAgent(
-        `아래 명령을 **글자 그대로** 순서대로 실행하고, 명령마다 role·종료코드·stdout·stderr 를 **고치지 말고** 돌려줘라.\n` +
-            `다른 명령은 실행하지 마라. 출력을 요약하거나 해석하지 마라.\n` +
-            want.map(([role, ref]) => `- role=${role}: \`bash ${_sq(SNAP.tool)} create ${_sq(repo)} ${ref}\``).join('\n'),
-        { label: 'snapshot', phase: 'Snapshot', schema: SNAP_RESULT, model: 'haiku', effort: 'low' },
-    ).catch(() => null);
-    for (const [role, ref] of want) {
-        const o = (r?.outputs ?? []).find(x => x.role === role);
-        let got = null;
-        try { got = o && o.exitCode === 0 ? JSON.parse(o.stdout) : null; } catch { got = null; }
-        // 받은 값을 그대로 믿지 않는다 — 트리가 분류가 본 것과 같고, 경로가 snapshot.sh 가 만드는 모양이어야 한다.
-        const okPath = got && typeof got.path === 'string' && /\/pf-snap\.[A-Za-z0-9]+$/.test(got.path);
-        const okTree = got && (role === 'baseline' || got.tree === SNAP.tree);
-        if (okPath) created.push(got.path);
-        if (okPath && okTree) snaps[role] = { path: got.path, tree: got.tree };
-        else {
-            snapError = snapError ?? `${role} 스냅숏 실패: ${o ? (o.stderr || o.stdout || `exit ${o.exitCode}`).slice(0, 200) : '결과 없음'}`;
-        }
+// args 로 받은 값은 **예전 에이전트 출력만큼만 믿는다** — 호출자(메인 세션)가 옮겨 적는 값이라 지어내거나 섞일 수 있다.
+// 그래서 예전과 같은 기준으로 대조한다: 경로가 snapshot.sh 가 만드는 모양(/pf-snap.<영숫자>)이고, target·mutation 의 트리가
+// 분류가 본 트리(snapshot.tree)와 같아야 한다. baseline 은 다른 커밋의 트리라 트리를 대조하지 않는다(예전과 같다).
+// 더해 모든 role 의 runNonce 가 이 분류의 runNonce 와 같아야 한다 — 다른 prepare(앞 라운드)의 스냅숏은 트리가 같아도
+// 이미 지워졌거나(기록 성공·나이 정리) 변이 하네스가 건드렸을 수 있다. 같은 args 를 그대로 다시 돌리는 것(재실행·resume)은
+// 이 대조로 막지 못한다 — 분류도 같은 값이라서다. 그래서 SKILL.md 는 라운드마다 prepare 를 다시 돌리라고 한다.
+// 통과한 것만 돌려준다. 체크아웃이 필요한데 하나라도 빠지거나 어긋나면 error 에 첫 사유를 담는다 — prepare 가 넘긴 사유가 있으면 그것.
+function verifySnapshots(snap, given, givenError, runNonce) {
+    const out = { snaps: {}, error: null };
+    if (!snap?.checkout || !snap.tree) return out;
+    const want = ['target', ...(snap.baseline ? ['baseline'] : []), ...(snap.mutation ? ['mutation'] : [])];
+    const g = given && typeof given === 'object' && !Array.isArray(given) ? given : null;
+    for (const role of want) {
+        const got = g ? g[role] : null;
+        const okPath = !!got && typeof got.path === 'string' && /\/pf-snap\.[A-Za-z0-9]+$/.test(got.path);
+        const okTree = !!got && (role === 'baseline' || got.tree === snap.tree);
+        const okRun = !!got && (got.runNonce ?? null) === (runNonce ?? null);
+        if (okPath && okTree && okRun) { out.snaps[role] = { path: got.path, tree: got.tree }; continue; }
+        const why = !got ? (g ? '스냅숏 없음' : 'args.snapshots 없음 — prepare 가 만든 스냅숏을 넘기지 않았다')
+            : !okPath ? `경로 모양이 아니다: ${String(got.path).slice(0, 120)}`
+            : !okTree ? `트리 대조 불일치: ${String(got.tree).slice(0, 40)} != 분류 ${snap.tree}`
+            : `다른 분류의 스냅숏이다 (runNonce ${String(got.runNonce).slice(0, 40)} != 분류 ${runNonce}) — 이 라운드의 prepare 출력을 넘겨라`;
+        out.error = out.error ?? (typeof givenError === 'string' && givenError ? givenError.slice(0, 300) : `${role} ${why}`);
     }
-    log(snapError ? `⚠️ ${snapError} — 체크아웃이 필요한 lane 은 돌리지 않는다` : `스냅숏: ${Object.entries(snaps).map(([k, v]) => `${k}=${v.path}`).join(' · ')}`);
+    return out;
 }
-// 만든 것은 게이트가 끝나면 지운다 — 성공·실패 무관. 지우는 것도 snapshot.sh 다(이 스크립트가 만든 경로만 지운다).
-async function cleanupSnapshots() {
-    const paths = [...new Set(created)];
-    if (!paths.length) return;
-    await gateAgent(
-        `아래 명령을 **글자 그대로** 실행하고 끝내라. 다른 명령은 실행하지 마라.\n` +
-            paths.map(p => `- \`bash ${_sq(SNAP.tool)} remove ${_sq(repo)} ${_sq(p)}\``).join('\n'),
-        { label: 'snapshot-cleanup', phase: 'Snapshot', model: 'haiku', effort: 'low' },
-    ).catch(() => null);
+{
+    const v = verifySnapshots(SNAP, args?.snapshots, args?.snapshotError, cls.runNonce);
+    Object.assign(snaps, v.snaps);
+    snapError = v.error;
+    if (SNAP?.checkout && SNAP.tree)
+        log(snapError ? `⚠️ ${snapError} — 체크아웃이 필요한 lane 은 돌리지 않는다` : `스냅숏: ${Object.entries(snaps).map(([k, x]) => `${k}=${x.path}`).join(' · ')}`);
 }
 
 // BEGIN snapshot-block — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
@@ -1343,6 +1340,7 @@ async function runGateLane(lane) {
     // 체크아웃이 필요한 lane 인데 만들지 못했으면 돌리지 않는다 — 결과 없음은 ERROR 로 집계된다(I4).
     if (lane === 'test-runner' && SNAP?.checkout && !snaps.target) {
         log(`test-runner 를 돌리지 않는다 — ${snapError ?? '스냅숏 없음'}`);
+        laneNotRun[lane] = `체크아웃이 없어 돌리지 않았다 — ${snapError ?? '스냅숏 없음'}`;
         return null;
     }
     return gateAgent(
@@ -1377,7 +1375,8 @@ async function runGateLane(lane) {
 }
 
 // ── 게이트: 선택된 lane 을 동시에. 증거 체인의 뒤 lane 만 앞 lane 을 기다린다.
-// 스냅숏은 게이트와 QA 가 끝나면 지운다 — 도중에 예외가 나도 지운다(CONTRACT: snapshot-cleaned-in-finally).
+// 재측정 스냅숏은 게이트와 QA 가 끝나면 지운다 — 도중에 예외가 나도 지운다(CONTRACT: snapshot-cleaned-in-finally).
+// 대상 레포 스냅숏은 여기서 지우지 않는다 — prepare 가 만들고 기록 성공·다음 prepare 가 지운다(CONTRACT: snapshots-from-args-verified).
 let results;
 const seqResults = [];
 let rmPromise = null;
@@ -1440,9 +1439,8 @@ for (const chain of qaChains) {
 
 await rmPromise;
 } finally {
-    // ③ 이 아직 읽고 있을 수 있다 — 끝난 뒤에 지운다. 대상 레포 스냅숏과 등록 레포 스냅숏 둘 다.
+    // ③ 이 아직 읽고 있을 수 있다 — 끝난 뒤에 등록 레포 스냅숏을 지운다(대상 레포 스냅숏은 기록 성공·다음 prepare 가 지운다).
     await rmPromise?.catch(() => null);
-    await cleanupSnapshots();
     await cleanupRemeasure();
 }
 
@@ -1461,7 +1459,7 @@ for (const [lane, r] of pairs) {
     // 런타임의 거부 전파 규약에 기대지 않는다 — 규약이 무엇이든 lane 하나의 사망이
     // 집계·report 를 막지 못한다.
     if (!r) {
-        lanes[lane] = { status: 'ERROR', reason: '에이전트가 결과를 내지 못했다 (사망/타임아웃)' };
+        lanes[lane] = { status: 'ERROR', reason: laneNotRun[lane] ?? '에이전트가 결과를 내지 못했다 (사망/타임아웃)' };
         continue;
     }
     // 어휘가 있는 lane 은 id 를 계산값으로 바꾼다. lane 이 지은 이름은 label 로 남긴다.
