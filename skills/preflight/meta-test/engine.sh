@@ -862,6 +862,33 @@ for _case in "mode commit 다른 모드" "mode all 다른 모드" "mode '' 다�
   else ng "$_k='$_v' 거부 사유가 다르다: $(printf '%s' "$out" | head -1)" "$_want"; fi
 done
 cp "$T/vr.bak" "$_VR"
+# 24h 정리가 축약한 `pr` 표식({'ts','pruned'})은 indexTree 가 없다. 만료 사유로 거부돼야 deny 사유 분포가
+# 맞는다 — 스키마 v1 로 떨어지면 게이트는 닫혀도 로그의 사유가 틀린다. ts 가 새 값이어도 축약 표식은 통과 근거가 아니다.
+for _pts in old fresh; do
+  cp "$T/vr.bak" "$_VR"
+  python3 - "$_VR" "$(git -C "$repo" symbolic-ref --short HEAD)" "$_pts" <<'PYPS'
+import json, sys, time
+p, br, which = sys.argv[1:]
+d = json.load(open(p))
+d['branches'][br]['pr'] = {'ts': 1 if which == 'old' else int(time.time()), 'pruned': True}
+json.dump(d, open(p, 'w'), ensure_ascii=False)
+PYPS
+  : > "$T/ps.log"
+  out=$(PF_LOG="$T/ps.log" "$R" verify pr "$repo" 2>&1) && _rc=0 || _rc=1
+  _lr=$(python3 -c 'import json,sys
+r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+v=[x for x in r if x.get("event")=="verify"]
+print((v[-1].get("outcome") or "")+"|"+(v[-1].get("reason") or "") if v else "(no-log)")' "$T/ps.log" 2>"$T/py.err"; _pytb $LINENO)
+  if [ "$_rc" = 0 ]; then ng "축약 표식(ts=$_pts)으로 verify pr 이 통과" "거부"
+  elif printf '%s' "$out" | grep -qF '스키마 v1' || ! printf '%s' "$out" | grep -qF '오래됨'; then
+    ng "축약 표식(ts=$_pts) 거부 사유가 만료가 아니다: $(printf '%s' "$out" | head -1)" "오래됨 · 스키마 v1 아님"
+  else case "$_lr" in
+    denied\|*스키마\ v1*) ng "축약 표식(ts=$_pts) 로그 사유가 스키마 v1 ($_lr)" "오래됨" ;;
+    denied\|*오래됨*) ok "축약된 pr 표식(ts=$_pts) → 만료 사유로 거부 (출력·로그)" ;;
+    *) ng "축약 표식(ts=$_pts) 로그가 만료 거부가 아니다 ($_lr)" "denied|…오래됨" ;;
+  esac; fi
+done
+cp "$T/vr.bak" "$_VR"
 # 모드 허용 규칙은 한 곳에서 나온다 — record 와 verify 가 각자 적으면 다음에 갈린다.
 _okm=$(grep -c 'OKMODES="$(pf_ok_modes "$kind")"' "$R")
 [ "$_okm" = 2 ] && ! grep -qE "_ok_modes = \(_kind" "$R" \
