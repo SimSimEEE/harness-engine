@@ -294,7 +294,15 @@ const RULES = {
         'comment-false-claim': '주석의 메커니즘 주장이 코드·호출부와 다르다',
         'comment-history': '주석에 수정 경위·디버깅 과정이 들었다',
         'convention': '관례 문서 체크리스트 위반',
-        'other': '위 어디에도 맞지 않는다',
+        'check-bypass': '검사·분류기(정규식·토크나이저·파서·트리거 목록·판정 입력)가 일부 입력 형태를 놓치거나 잘못 잡아 우회·오탐이 난다 (인가 판정이면 authz-gap, 요청 필수값 검사면 missing-validation)',
+        'authz-gap': '호출자의 역할·소유·범위 검사가 없거나 위조 가능한 신호(도메인·헤더·호출자가 고르는 파라미터)에 기대어 권한 밖의 데이터를 읽거나 쓸 수 있다',
+        'data-exposure': '로그·알림·오류 메시지·응답 필드에 비밀값·개인정보가 가려지지 않고 남는다 (권한 없는 호출자가 읽을 수 있는 것이 문제면 authz-gap)',
+        'race-window': '동시 요청 사이 읽고-판정하고-쓰는 창으로 내부 상태가 어긋난다 (외부 부수효과가 두 번 나면 duplicate-side-effect)',
+        'failure-path': '실패·예외 경로가 오류를 삼키거나 원인을 뭉개거나 fail-open 이 되고, 부분 실패·거절 뒤 남은 상태를 되돌리거나 빠져나올 경로가 없다 (재시도가 외부 부수효과를 중복하면 duplicate-side-effect, 성공 경로의 저장 시점이면 persistence-timing)',
+        'unbounded-resource': '반복·병렬·조회·적재에 상한이 없거나, 생성한 클라이언트·임시 자원이 정리되지 않거나, 상한에서 표시 없이 잘려 결과가 빠진다',
+        'weak-test': '테스트가 주장하는 동작을 검증하지 못한다 — 실패할 수 없는 단언, 엉뚱한 대상 검사, 단언과 다른 테스트 이름·중복 라벨, 회귀 단언 부재, 결함을 정상으로 고정',
+        'unsupported-claim': 'PR 본문·설계 문서·계획의 수치·사실 주장이 코드·측정과 다르거나 분모·재현 근거가 빠졌다 (코드 주석이면 comment-false-claim)',
+        'other': '위 어디에도 맞지 않는다. 결함의 위치(diff 밖·기존 결함)나 수정 범위는 rule 이 아니다 — 종류로 고른다',
     },
     // 검사기 rule 은 분류기가 검사기에서 받아 온다(laneMeta.checkerRules). 못 받았으면 이 lane 도 어휘 없이 돈다.
     'pr-quality': laneMeta['pr-quality']?.checkerRules?.length ? {

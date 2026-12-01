@@ -220,7 +220,8 @@ $P/eval/flip.sh score <그 디렉터리> @<runs 파일>      # 줄마다 'id 고
 `rule` 을 고르고 `symbol` 을 적으면 워크플로가 `rule@파일#심볼` 로 계산한다(`preflight.js` 의
 `findingId` · 어휘는 같은 파일의 `RULES` 와 검사기 `--rules`). 리뷰·PR 형식 lane 을 같은 명령으로 다시
 재니 막은 실행의 `id 고정` 이 두 입력 모두 5회 중 5회가 됐다. 2026-11-26 엔진의 `RULES` 는
-`code-reviewer`·`pr-quality`·`vault-linter`·`test-runner` 네 lane 을 덮는다.
+`code-reviewer`·`pr-quality`·`vault-linter`·`test-runner` 네 lane 을 덮는다. `test-runner`·`vault-linter` 는
+어휘 도입(2026-11 하순) 뒤 rule 이 빠진 지적이 거의 0 이다.
 
 **verdict 매핑 갈래도 닫혔다 (2026-09-18).** 같은 입력에 verdict 가 갈리던 원인은 `MAPPING` 이
 blocking 만 말하고 막지 않는 결과의 verdict 를 말하지 않은 것이었다. 지금은 메타테스트(`lane 마다
@@ -255,14 +256,32 @@ ZW
 **남은 것 1 — 재발 집계의 한계.** 결과의 `recurrence` 는 id 문자열을 맞출 뿐이라 id 가 결함을
 가르는 만큼만 정확하다. 같은 파일·같은 심볼에 rule `other` 로 낸 서로 다른 참고 두 건이 `재발` 로
 세어진 적이 있다. `other` 가 많이 나오면 어휘에 rule 을 더해야 한다는 신호다 — 먼저 `other` 비중부터 센다.
+- 실측(2026-12-01): 2026-10-27 이후 워크플로 2,527회에서 `code-reviewer` 지적 1,214건 중 rule 이 `other`
+  이거나 없는 것이 630건(`other` 559 · rule 없음 71)이었다. 이 630건을 손으로 분류해 새 rule 8개를
+  더했다 — check-bypass 98 · authz-gap 91 · weak-test 53 · failure-path 42 · unbounded-resource 34 ·
+  unsupported-claim 30 · data-exposure 23 · race-window 22, 기존 rule 에 맞던 것 89. 남는 `other` 는 약 23%.
+  효과는 2주 뒤 같은 집계로 다시 센다.
+  어휘를 늘린 뒤 같은 flip 측정(입력 2개 × 5회, 설치본 리뷰 정의)에서 판정은 기대와 10/10 일치했고, 막은 입력의
+  id 는 5회 모두 `duplicate-side-effect@…#retryrefund` 로 고정됐다 — 새 rule 이 기존 분류를 가져가지 않았다.
+  분류 건수는 손으로 붙인 것이라 명령으로 다시 내지 않는다. flip 측정은 이렇게 다시 낸다:
 
-**남은 것 2 — 파일 없는 id 의 해소.** `recurrence` 는 `@파일` 이 없는 id 를 lane 이 돌았으면 본 것으로
+  ```bash
+  $ P=~/.claude/skills/preflight; O=$(mktemp -d); $P/eval/flip.sh prepare $O refund-retry-double refund-amount-guard
+  $ $P/eval/flip.sh run $O --k=5 && $P/eval/flip.sh score $O @$O/runs.txt
+    refund-amount-guard    code-reviewer  기대 PASS k=5 {"PASS": 5} 일치 5/5
+    refund-retry-double    code-reviewer  기대 FAIL k=5 {"FAIL": 5} 일치 5/5 · id 고정 100%
+  ```
+
+**남은 것 2 — 파일 없는 id 의 해소 (닫힘).** 실측(2026-12-01): `code-reviewer` 지적 1,214건 중 `file` 이 빈 것
+2건 — 손대지 않는다. `recurrence` 는 `@파일` 이 없는 id 를 lane 이 돌았으면 본 것으로
 친다(`if (at < 0) return true`). PR 형식 lane 에는 맞지만, 리뷰 lane 이 `file` 을 비우면 id 가 `rule#심볼` 이
 되고 다음 라운드에 대상 파일이 바뀌면 안 본 것이 해소로 세어진다.
 → 닫는 방법: 파일 없는 id 는 파일을 보지 않는 lane(`selected` 가 빈 lane)에서만 해소로 친다.
 
 **남은 것 3 — 어휘가 없는 lane.** 나머지 lane 은 여전히 lane 이 id 를 짓는다. 넓히려면 그 lane 의 고정
 입력부터 `eval/fixtures/` 에 넣고 같은 명령으로 먼저 센다.
+- 같은 기간 어휘 없는 lane 의 지적 수(전부 lane 이 지은 id): qa-reviewer 1,688 · requirements-tracer 582 ·
+  qa-runner 512 · vault-sync 510 · crossrepo-impact 165 · secret-scanner 13.
 
 **먼저 셀 것**: 리뷰 lane 지적 중 `file` 이 빈 비율(0 이면 남은 것 2 는 손댈 이유가 없다), 그리고 라운드를
 넘긴 재발이 실제 브랜치에서 얼마나 쌓이는가 — 결과의 `recurrence` 가 센다.

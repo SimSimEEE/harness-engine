@@ -5155,6 +5155,19 @@ process.exit(ok ? 0 : 1);
 JS
 node "$T/frules.js" > "$T/frules.out" 2>"$T/py.err" \
   && ok "RULES·SYMBOL_HINT 에 vault-linter·test-runner 어휘가 있고 각자 other 를 포함한다" || ng "두 lane 의 어휘가 RULES·SYMBOL_HINT 에 없다$(_diag "$T/py.err")" "두 키 · other · SYMBOL_HINT"
+# code-reviewer 어휘 — other 표본을 손으로 분류해 더한 8개가 있고 설명이 비지 않았으며 other 가 마지막이다
+# (backlog 「finding id 가 실행마다 달라진다」 남은 것 1).
+{ echo 'const laneMeta = {};'; sed -n '/BEGIN finding-rules/,/END finding-rules/p' "$_PJS"; } > "$T/crrules.js"
+cat >> "$T/crrules.js" <<'JS'
+const R = RULES['code-reviewer'] || {}, K = Object.keys(R);
+const want = ['check-bypass', 'authz-gap', 'data-exposure', 'race-window', 'failure-path', 'unbounded-resource', 'weak-test', 'unsupported-claim'];
+const miss = want.filter(r => !(typeof R[r] === 'string' && R[r].trim()));
+const empty = K.filter(r => !(typeof R[r] === 'string' && R[r].trim()));
+if (miss.length || empty.length || K[K.length - 1] !== 'other') { console.error('miss=' + miss + ' empty=' + empty + ' last=' + K[K.length - 1]); process.exit(1); }
+JS
+node "$T/crrules.js" 2>"$T/py.err" \
+  && ok "code-reviewer 어휘에 새 rule 8개가 있고 모든 설명이 비지 않았으며 other 가 마지막이다" \
+  || ng "code-reviewer 어휘가 어긋났다$(_diag "$T/py.err")" "check-bypass…unsupported-claim · 설명 · other 마지막"
 # 어휘의 정본은 워크플로다 — 에이전트 정의에 rule 이름이 옮겨 적히면 두 벌이 된다.
 # 인용 형태(`x`·'x'·"x")는 모든 이름이 0건이어야 한다. append-only 는 VAULT_RULES 의 영역 이름이라 맨말은 원래 있다 —
 # 그 하나만 맨말 검사에서 뺀다.
