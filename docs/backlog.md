@@ -962,14 +962,6 @@ print(n, bad)
 EOF
 ```
 
-### 실행 표식 줄을 지우는 변이가 검증되지 않았다
-위치: `skills/preflight/receipt.sh` CONTRACT `record-ran-stamp`, `meta-test/engine.sh` WR-f.
-
-`autoRecordStatus` 쪽 변이(`!ran` 분기 끄기)는 WR-l 이 잡는 것을 확인했다. 반대쪽, receipt.sh 의 `echo "pf-record-ran=…"` 를 지우는
-변이는 돌리지 않았다. 지우면 WR-f pass(RECORDED 기대)가 NOT_RUN 으로 깨져야 한다.
-
-→ 닫는 방법: 그 한 줄을 지운 복사본으로 WR-f 를 한 번 돌린다. 깨지지 않으면 receipt.sh 출력의 첫 줄이 표식인지 보는 단언을 더한다.
-
 ## 관측 중 — 데이터가 쌓이면 판단한다
 
 ### `hook-unavailable` 빈도
@@ -1143,6 +1135,30 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### 실행 표식 줄을 지우는 변이가 검증되지 않았다 — 닫힘 (2026-12-01)
+위치: `skills/preflight/receipt.sh` CONTRACT `record-ran-stamp`, `meta-test/engine.sh` WR-f.
+
+`autoRecordStatus` 쪽 변이(`!ran` 분기 끄기)는 WR-l 이 잡는 것을 확인했다. 반대쪽, receipt.sh 의 `echo "pf-record-ran=…"` 를 지우는
+변이는 돌리지 않았다. 지우면 WR-f pass(RECORDED 기대)가 NOT_RUN 으로 깨져야 한다.
+
+**실측 (2026-12-01, main 742b8bf)**: 스크래치 클론에서 `skills/preflight/receipt.sh` 의 `# CONTRACT: record-ran-stamp` 아래 표식 줄
+(65행, `[ "$_opt_marker" = 1 ] && echo "pf-record-ran=$tmarker"`)을 아무 일도 하지 않는 줄로 바꾸고, 변이본과 바꾸지 않은 클론에서
+`bash skills/preflight/meta-test-isolated.sh` 를 각각 한 번 돌렸다.
+
+- 원본: 통과 1188 / 실패 0
+- 변이본: 통과 1185 / 실패 3 — 셋 다 recorded.status 가 NOT_RUN 으로 나온다.
+  - WR-f pass(워크플로 안 기록 끝-대-끝)
+  - WR-f 거부 폴백 안내
+  - WR-h 긴 lane 결과 기록
+
+닫힘: 기존 단언이 표식 줄 삭제를 이미 잡는다. 새 단언은 더하지 않았다 — 「첫 줄이 표식인지 보는 단언」 폴백은 필요 없다.
+
+```bash
+git clone -q ~/dev/harness-engine /tmp/mut && cd /tmp/mut
+sed -i '' '65s/.*/: # MUTANT/' skills/preflight/receipt.sh   # CONTRACT record-ran-stamp 줄
+bash skills/preflight/meta-test-isolated.sh | tail -1   # 통과 1185 / 실패 3 (원본 1188 / 0)
+```
 
 ### PR 본문의 게이트 노출 판정이 실행마다 갈린다 — 닫힘 (2026-11-30)
 `agents/pr-quality.md` § 개인 게이트 노출 금지는 lane 이름을 본문에 쓰면 위반이라고 못박았는데, 판정이 lane 의 판단(어휘 `gate-exposure`)에만
