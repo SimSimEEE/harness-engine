@@ -15,6 +15,10 @@
 #     `--lanes-b64=<b64>` 를 주면 프롬프트 대신 그 값을 쓴다(2.6 형태). 그 뒤 검사는 위 형태와 같다. 로그·영수증 via=workflow.
 #     게이트 결과 기록 (스테이징 후). transcripts-dir 을 넘기면 전사 기반 검사 셋이 켜진다
 #     (no-lane-evidence · concealed-promotion · sequence-violated). 넘겼는데 못 읽으면 거부한다.
+#     lanes 의 test-runner 항목이 결정론 실행 표시 {"status":…,"via":"run-tests","nonce":"<분류 runNonce>"} 를 달면 그 lane 은
+#     에이전트 전사 대신 메인 세션 전사의 run-tests.sh start·wait 실행과 result.json 으로 검증한다(tests-evidence.py — 아직 게이트가
+#     표시를 만들지 않는다). 거부 사유 tests-no-evidence · tests-digest-mismatch · tests-stale · tests-tampered · tests-evidence-elsewhere,
+#     그리고 suite-not-run(result.suites 대조) · concealed-promotion(result.status 대조). 표시가 없으면 아래 검사는 지금 그대로다.
 #     classify 를 생략하면 <gitdir>/claude-preflight.classify.json 을 자동으로 읽는다.
 #     PF_RECORD_VIA=fast-path 는 lib.sh pf_fast_record(preflight-fast.sh·preflight-run.sh prepare)의 단축 경로 기록 표시다 — 필수 lane 이 빈 분류만 받는다.
 #   receipt.sh verify commit|pr <dir>                검증 (exit 0 통과, 1 차단)
@@ -106,6 +110,7 @@ record)
     VIA="${PF_RECORD_VIA:-}" OPT_B64="$_opt_b64" OPT_SHA="$_opt_sha" OPT_MARKER="$_opt_marker" LANES_B64="$lanes_b64" LANES_SHA="$lanes_sha" \
     TMARKER="$tmarker" POS_LANES="${4:-}" POS_TRANSCRIPTS="$transcripts" SECRET_SCAN_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/secret-scan.sh" \
     CLASSIFY_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/classify.sh" \
+    TESTS_EVIDENCE_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tests-evidence.py" \
     PF_CATS="$(pf_category_roots)" python3 - <<'PY'
 import json, os, re, subprocess, sys
 
@@ -845,6 +850,39 @@ if _suites and _trs in ('SKIPPED', 'NOT_APPLICABLE'):
     _log('record', 'refused', reason='suite-not-run', suites=[x.get('name') for x in _suites if isinstance(x, dict)], status=_trs)
     sys.exit(1)
 
+# CONTRACT: tests-evidence-by-marker
+# 결정론 테스트 실행(run-tests.sh start|wait)의 증거 검증. lanes 의 test-runner 항목이 `via: run-tests` 표시를 달 때만 켠다 —
+#  표시가 없으면 아래 전사 기반 검사가 지금처럼 test-runner 에이전트 전사를 본다. 표시를 만드는 쪽(prepare·preflight.js)은 다음 변경이고,
+#  그때 결정론 경로의 분류에서 표시를 요구해야 표시를 빼는 우회가 닫힌다(DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거」).
+#  판정은 tests-evidence.py verify 하나다 — 메인 세션 전사(워크플로 전사 디렉터리에서 거슬러 찾거나 최근 전사 탐색)에서 정본
+#  start·wait 실행, 완료 줄의 sha256 = 지금 result.json, result 의 runNonce·tree·분류 사본 = 이 분류, 시각 순서,
+#  result.suites ⊇ 분류 suites, result.status 와 lanes 상태(승격)를 본다. 검증기를 못 돌리면 기록하지 않는다(tests-no-evidence).
+_tr_lane = lanes.get('test-runner')
+TESTS_DET = isinstance(_tr_lane, dict) and _tr_lane.get('via') == 'run-tests'
+tests_evidence = None
+if TESTS_DET:
+    try:
+        _te_p = subprocess.run(['python3', '-B', os.environ['TESTS_EVIDENCE_TOOL'], 'verify', os.environ['DIR']],
+                               input=_json_out({'classify': classify, 'lane': _tr_lane,
+                                                'transcripts': os.environ.get('TRANSCRIPTS') or '',
+                                                'recordTs': int(os.environ.get('TS') or 0)}),
+                               capture_output=True, text=True, timeout=300)
+        _te = json.loads(_te_p.stdout) if _te_p.returncode == 0 else None
+    except Exception as _e:
+        _te = None
+        _te_p = None
+    if not isinstance(_te, dict):
+        _te = {'ok': False, 'reason': 'tests-no-evidence', 'detail': 'verifier-failed',
+               'lines': ['결정론 테스트 증거 검증기를 돌리지 못했다: ' + ((_te_p.stderr or '').strip()[-200:] if _te_p else 'exception')],
+               'log': {'detail': 'verifier-failed'}}
+    if not _te.get('ok'):
+        print(f"게이트 기록 거부 — 결정론 테스트 실행의 증거가 맞지 않는다 ({_te.get('reason')})")
+        for _l in _te.get('lines') or []: print("  " + str(_l))
+        print("  run-tests.sh start·wait 를 정본 명령 그대로 메인 세션에서 다시 돌리고, 분류부터 다시 시작해라.")
+        _log('record', 'refused', reason=_te.get('reason'), **{k: v for k, v in (_te.get('log') or {}).items() if k != 'reason'})
+        sys.exit(1)
+    tests_evidence = _te.get('evidence')
+
 evidence = {}
 lane_outputs = {}
 tdir = os.environ.get('TRANSCRIPTS') or ''
@@ -860,6 +898,14 @@ if tdir:
     # 출력 원문은 영수증·로그에 싣지 않는다(크고, 판정에 쓰지 않는다). QA 기록만 이것을 쓴다.
     lane_outputs = {l: e.pop('output', None) for l, e in evidence.items()}
     lane_cmds = {l: e.pop('cmds', []) for l, e in evidence.items()}
+    # 결정론 경로의 test-runner 는 에이전트 전사가 아니라 위에서 검증한 실행이 증거다 — 실행 흔적·승격·순서를 그것으로 잰다.
+    #  순서의 앞 lane 끝 시각은 완료 줄이 든 wait tool_result 시각이다. 승격은 위 검증이 result.status 로 이미 봤다.
+    if tests_evidence:
+        evidence['test-runner'] = {'calls': tests_evidence.get('calls') or 1, 'errors': 0, 'live': 0, 'originReads': 0,
+                                   'first': tests_evidence.get('startAt'), 'last': tests_evidence.get('doneAt'),
+                                   'reported': None, 'reportedAt': tests_evidence.get('doneAt') or '', 'via': 'run-tests'}
+        lane_outputs.pop('test-runner', None)
+        lane_cmds.pop('test-runner', None)
     # PASS 인데 도구를 한 번도 안 쓴 lane 은 "검사했다" 는 주장만 있는 것이다
     def _st(v): return (v.get('status') if isinstance(v, dict) else v) or ''
     ran = [l for l in required if _st(lanes.get(l)) not in ('SKIPPED', 'NOT_APPLICABLE')]
@@ -958,7 +1004,7 @@ if tdir:
             if cmd[m.start(1)] == '"': inner = re.sub(r'\\(["\\$`])', r'\1', inner)
             if _ran_script(marker, inner): return True
         return False
-    if _suites and 'test-runner' in ran:
+    if _suites and 'test-runner' in ran and not TESTS_DET:
         _tc = lane_cmds.get('test-runner') or []
         _miss = [x.get('name') for x in _suites
                  if isinstance(x, dict) and x.get('marker') and not any(_ran_script(x['marker'], c) for c in _tc)]
@@ -1122,6 +1168,8 @@ procedure = {
 }
 if VIA:
     procedure['via'] = VIA
+if tests_evidence:
+    procedure['testsEvidence'] = tests_evidence
 
 def _plan():
     # 실패를 NONE 으로 바꾸지 않는다 — 결속된 계획이 "없음" 으로 기록되면 역추적이 끊긴다.

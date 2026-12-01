@@ -17,13 +17,14 @@
 #   meta-test/profile-measure.sh              프로필 생성기 — 현황 점검·이력 실측·승인 조정 기록(#47)
 #   meta-test/overlay.sh                      오버레이 루트·기본 카테고리(fallback)·루트 사이 겹침
 #   meta-test/run-tests.sh                    결정론 테스트 실행(run-tests.sh start|wait) — 아직 게이트에 잇지 않았다
+#   meta-test/tests-evidence.sh               결정론 테스트 실행의 증거 검증(receipt.sh record · tests-evidence.py) — 아직 게이트가 표시를 만들지 않는다
 #   <오버레이>/meta-test.d/*.sh                오버레이 레포의 추가 스위트 — 이름 순, 맨 마지막
 # 새 단언은 그 규칙이 사는 파일에 넣는다. meta-test/ 에 위 목록 밖의 .sh 를 두면 아무것도 돌리기 전에 멈춘다.
 set -uo pipefail
 
 # 스크립트가 중간에 cd 하므로 **시작 시점에** 절대경로를 잡는다.
 MT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh)
+_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh tests-evidence.sh)
 for _f in "$MT_DIR"/meta-test/*.sh; do
     case " ${_mt_engine[*]} " in *" ${_f##*/} "*) ;; *) echo "meta-test: 목록에 없는 파일 — 드라이버에 넣거나 지워라: $_f" >&2; exit 2 ;; esac
 done
@@ -42,7 +43,7 @@ if [ -n "$MT_OVERLAY" ] && [ -f "$MT_OVERLAY/categories/categories.json" ]; then
         [ -f "$MT_OVERLAY/categories/$_c/meta-test.sh" ] && MT_FILES+=("$MT_OVERLAY/categories/$_c/meta-test.sh")
     done <<< "$_mt_ocats"
 fi
-MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh")
+MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh" "$MT_DIR/meta-test/tests-evidence.sh")
 if [ -n "$MT_OVERLAY" ] && [ -d "$MT_OVERLAY/meta-test.d" ]; then
     for _f in "$MT_OVERLAY"/meta-test.d/*.sh; do [ -f "$_f" ] && MT_FILES+=("$_f"); done
 fi

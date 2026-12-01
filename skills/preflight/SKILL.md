@@ -622,7 +622,14 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
    `--lanes-sha256` 과 다르거나 lane 결과의 출처 없이 `--lanes-sha256` 만 왔다(워크플로 안 기록),
    `lanes-payload-unresolved` — 표식이 든 기록 에이전트 프롬프트 또는 그 안의 `pf-record-lanes=` 줄이 하나가 아니다(워크플로 안 기록),
    `transcripts-marker-unresolved` — 표식이 든 최근 워크플로 전사 디렉터리가 하나가 아니다(워크플로 안 기록),
-   전사를 넘겼을 때만: `no-lane-evidence`·`sequence-violated`·`concealed-promotion`·`transcripts-unreadable`)
+   전사를 넘겼을 때만: `no-lane-evidence`·`sequence-violated`·`concealed-promotion`·`transcripts-unreadable`.
+   lanes 의 test-runner 항목이 결정론 실행 표시(`{"via":"run-tests","nonce":…}`, `tests-evidence.py` 머리말)를 달 때만 — 아직 게이트가 만들지 않는다:
+   `tests-no-evidence` — 메인 세션·그 서브에이전트 전사에 정본 wait 의 완료 줄이 든 tool_result 가 없다(echo 흉내·persisted-output·자동 백그라운드 포함, `detail` 로 가른다),
+   `tests-digest-mismatch` — 완료 줄의 sha256 이 지금 result.json 과 다르다(실행 뒤 결과가 바뀜),
+   `tests-stale` — 표시 nonce·result 의 runNonce·tree·분류 사본이 기록하는 분류와 다르거나 start ≤ 완료 ≤ 기록 순서가 어긋났다,
+   `tests-tampered` — 정본 start·wait 밖의 Write·Edit·Bash 가 nonce(결과 경로)를 언급했다,
+   `tests-evidence-elsewhere` — 완료 줄이 다른 세션·워크플로 전사에만 있다, 또는 대체 탐색에서 후보 전사가 여럿이다.
+   이 경로의 `suite-not-run` 은 result.suites 대조(`detail: result-suites`), `concealed-promotion` 은 result.status 대조(`detail: result-status`)다)
 - `event: verify` / `outcome: allowed|denied` — 훅이 실제로 무엇을 통과·차단했는가
 - `event: hook` / `outcome: bypassed` — **`PREFLIGHT_SKIP="<사유>"` 로 게이트를 우회한 사건**
   (사유가 함께 남는다. `=1` 같은 형식적 값은 우회가 아니라 `denied` 다)
