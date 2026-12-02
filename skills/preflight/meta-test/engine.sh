@@ -115,6 +115,16 @@ grep -q upstream-died "$T/py.err" && grep -q JSONDecodeError "$T/py.err" \
 # 형태 가드 — 출현 횟수로 센다 (structural-guards-count-occurrences).
 _pn=$(_nocode "$MT_ALL" | grep -E 'python3 (-c|-)' | grep -oE '2>/dev/null' | wc -l | tr -d ' ')
 [ "$_pn" = 0 ] && ok "python 프로브 줄에서 stderr 를 버리는 자리 0" || ng "python 프로브 줄의 2>/dev/null 이 ${_pn}곳 남았다" "0 — \"\$T/py.err\" 로 받아라"
+# 형태 가드 — pipefail 아래 `printf|echo … | grep -q` 0곳. grep -q 는 첫 일치에서 끝나므로 출력이 파이프 버퍼보다 큰 printf 가
+#  SIGPIPE 로 죽고(141) pipefail 이 조건을 거짓으로 만든다(`!` 이 붙으면 거꾸로 참). 변수는 here-string(`grep -q … <<<"$x"`)으로 넘긴다.
+#  대상은 pipefail 을 거는 파일 — 이 스위트 전체(MT_ALL)·skills/preflight/*.sh·hooks/*.sh. 출현 횟수로 센다. 자기시험 줄은 행말 표식으로 뺀다.
+_sp_re='(printf|echo)[^|]*[|][[:space:]]*grep[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*q'
+_spq(){ local f n=0; for f in "$@"; do grep -q pipefail "$f" 2>/dev/null || continue
+          n=$((n + $(_nocode "$f" | grep -vF '# pipe-guard-self' | grep -oE -- "$_sp_re" | wc -l | tr -d ' '))); done; printf '%s' "$n"; }
+printf 'set -o pipefail\nprintf %s "$x" | grep -qF y\necho "$x" | grep -Eq z\nprintf %s "$x" | grep -oF y | wc -l\n' "'%s'" "'%s'" > "$T/spq.sh"  # pipe-guard-self
+_spn=$(_spq "$MT_ALL" "$MT_DIR"/*.sh "$MT_DIR"/../../hooks/*.sh); _spv=$(_spq "$T/spq.sh")
+[ "$_spn" = 0 ] && [ "$_spv" = 2 ] && ok "pipefail 아래 printf·echo 를 grep -q 로 잇는 자리 0 (here-string 을 쓴다 · 가드는 그 꼴 2곳을 센다)" \
+  || ng "pipefail 아래 printf·echo 를 grep -q 로 잇는 자리가 ${_spn}곳 남았다 (가드 자기시험 ${_spv})" "0 · 자기시험 2 — grep -q … <<<\"\$x\" 로 바꿔라"
 # 줄 단위 정규식은 여러 줄짜리 python 을 못 본다 — 파일 전체에서 짝을 센다. 앞단이 `>` 로 비운
 # 자리마다 python 쪽 `>>` 가 하나씩 있어야 한다. python 이 `>` 로 덮어쓰면 짝이 하나 모자란다.
 # 패턴을 리터럴로 품은 줄(이 가드 자신·위 자기시험)은 행말 표식으로 빼고 센다 — 빼지 않으면
@@ -713,7 +723,7 @@ _after=$(git -C "$repo" rev-parse HEAD)
   || ng "amend 가 sha 를 바꾸지 않았다 — 아래 검사가 무의미하다" "sha 변경"
 out=$("$R" record "$G" "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
 if [ "$_rc" = 0 ]; then ng "amend 이후에도 낡은 분류로 기록됨" "거부 — stale-head"
-elif printf '%s' "$out" | grep -q '분류 이후 커밋이 바뀌었다'; then ok "amend 로 커밋이 바뀌면 기록 거부"
+elif grep -q '분류 이후 커밋이 바뀌었다' <<<"$out"; then ok "amend 로 커밋이 바뀌면 기록 거부"
 else ng "거부는 됐으나 사유가 stale-head 가 아니다: $(printf '%s' "$out" | head -1)" "stale-head"; fi
 reclassify
 if "$R" record "$G" "$repo" "$(lanes_all_pass)" >/dev/null 2>&1
@@ -732,7 +742,7 @@ json.dump(d, open(p,'w'), ensure_ascii=False)
 PYOLD
 out=$("$R" record "$G" "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
 if [ "$_rc" = 0 ]; then ng "head 없는 구 분류가 기록됨" "거부 — classify-schema-old"
-elif printf '%s' "$out" | grep -q '분류 artifact'; then ok "head 없는 구 분류 → 기록 거부"
+elif grep -q '분류 artifact' <<<"$out"; then ok "head 없는 구 분류 → 기록 거부"
 else ng "거부 사유가 구 스키마가 아니다: $(printf '%s' "$out" | head -1)" "classify-schema-old"; fi
 
 # 결속 네 축(mode·branch·head·contentDigest)의 강도가 같은가. head 만 부재를 오류로 보고 mode·branch 는 건너뛰면, 그 필드를
@@ -749,7 +759,7 @@ json.dump(d, open(p,'w'), ensure_ascii=False)
 PYMISS
   out=$("$R" record "$G" "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
   if [ "$_rc" = 0 ]; then ng "$_fld 없는 분류가 기록됨" "거부 — classify-schema-old"
-  elif printf '%s' "$out" | grep -q '분류 artifact'; then ok "$_fld 없는 분류 → 기록 거부"
+  elif grep -q '분류 artifact' <<<"$out"; then ok "$_fld 없는 분류 → 기록 거부"
   else ng "$_fld 거부 사유가 구 스키마가 아니다: $(printf '%s' "$out" | head -1)" "classify-schema-old"; fi
 done
 reclassify
@@ -769,7 +779,7 @@ json.dump(d, open(p,'w'), ensure_ascii=False)
 PYEMPTY
   out=$("$R" record "$G" "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
   if [ "$_rc" = 0 ]; then ng "$_fld 가 빈 문자열인 분류가 기록됨" "거부 — classify-schema-old"
-  elif printf '%s' "$out" | grep -q '분류 artifact'; then ok "$_fld 빈 값 → 기록 거부"
+  elif grep -q '분류 artifact' <<<"$out"; then ok "$_fld 빈 값 → 기록 거부"
   else ng "$_fld 빈 값 거부 사유가 다르다: $(printf '%s' "$out" | head -1)" "classify-schema-old"; fi
 done
 reclassify
@@ -789,7 +799,7 @@ json.dump(d, open(p,'w'), ensure_ascii=False)
 PYLIE
 out=$("$R" record "$G" "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
 if [ "$_rc" = 0 ]; then ng "hasHead:false 로 신고하면 head 결속이 꺼진다" "거부 — 런타임 HEAD 로 판정"
-elif printf '%s' "$out" | grep -q '분류 artifact'; then ok "hasHead 자기신고로 head 결속을 끌 수 없다"
+elif grep -q '분류 artifact' <<<"$out"; then ok "hasHead 자기신고로 head 결속을 끌 수 없다"
 else ng "거부 사유가 다르다: $(printf '%s' "$out" | head -1)" "classify-schema-old"; fi
 reclassify
 
@@ -801,13 +811,13 @@ git -C "$repo" add -A 2>/dev/null
 "$CL" "$repo" commit >/dev/null 2>&1
 out=$("$R" record pr "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
 if [ "$_rc" = 0 ]; then ng "commit 분류로 record pr 이 통과됨" "거부 — mode-mismatch"
-elif printf '%s' "$out" | grep -q '다른 모드의 것이다'; then ok "commit 분류 → record pr 거부"
+elif grep -q '다른 모드의 것이다' <<<"$out"; then ok "commit 분류 → record pr 거부"
 else ng "거부 사유가 mode-mismatch 가 아니다: $(printf '%s' "$out" | head -1)" "mode-mismatch"; fi
 # `all` 도 PR 을 대신하지 못한다 — 근거는 receipt.sh 의 mode 결속 블록 주석에 있다.
 "$CL" "$repo" all >/dev/null 2>&1
 out=$("$R" record pr "$repo" "$(lanes_all_pass)" 2>&1) && _rc=0 || _rc=1
 if [ "$_rc" = 0 ]; then ng "all 분류로 record pr 이 통과됨" "거부 — mode-mismatch"
-elif printf '%s' "$out" | grep -q '다른 모드의 것이다'; then ok "all 분류 → record pr 거부 (PR 상위집합이 아니다)"
+elif grep -q '다른 모드의 것이다' <<<"$out"; then ok "all 분류 → record pr 거부 (PR 상위집합이 아니다)"
 else ng "all 거부 사유가 mode-mismatch 가 아니다: $(printf '%s' "$out" | head -1)" "mode-mismatch"; fi
 
 # 커밋 모드에서는 all 을 관용한다 — 거기서는 실제로 상위집합이다.
@@ -858,7 +868,7 @@ for _case in "mode commit 다른 모드" "mode all 다른 모드" "mode '' 다�
   cp "$T/vr.bak" "$_VR"; _vtamper "$_k" "$_v"
   out=$("$R" verify pr "$repo" 2>&1) && _rc=0 || _rc=1
   if [ "$_rc" = 0 ]; then ng "저장된 분류의 $_k='$_v' 인데 verify pr 이 통과" "거부"
-  elif printf '%s' "$out" | grep -qF "$_want"; then ok "저장된 분류의 $_k='$_v' → verify pr 거부"
+  elif grep -qF "$_want" <<<"$out"; then ok "저장된 분류의 $_k='$_v' → verify pr 거부"
   else ng "$_k='$_v' 거부 사유가 다르다: $(printf '%s' "$out" | head -1)" "$_want"; fi
 done
 cp "$T/vr.bak" "$_VR"
@@ -880,7 +890,7 @@ r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 v=[x for x in r if x.get("event")=="verify"]
 print((v[-1].get("outcome") or "")+"|"+(v[-1].get("reason") or "") if v else "(no-log)")' "$T/ps.log" 2>"$T/py.err"; _pytb $LINENO)
   if [ "$_rc" = 0 ]; then ng "축약 표식(ts=$_pts)으로 verify pr 이 통과" "거부"
-  elif printf '%s' "$out" | grep -qF '스키마 v1' || ! printf '%s' "$out" | grep -qF '오래됨'; then
+  elif grep -qF '스키마 v1' <<<"$out" || ! grep -qF '오래됨' <<<"$out"; then
     ng "축약 표식(ts=$_pts) 거부 사유가 만료가 아니다: $(printf '%s' "$out" | head -1)" "오래됨 · 스키마 v1 아님"
   else case "$_lr" in
     denied\|*스키마\ v1*) ng "축약 표식(ts=$_pts) 로그 사유가 스키마 v1 ($_lr)" "오래됨" ;;
@@ -1736,7 +1746,7 @@ O=$("$CL" "$DS" commit 2>/dev/null)
 if _rvunsel "$O"; then ok "커밋 게이트는 --review 없이 리뷰를 돌리지 않는다"
 else ng "리뷰가 돌았거나 분류기가 죽었다 (출력: '$(_rvout "$O")')" "OK:N"; fi
 # 사유가 없으면 "안 돌렸다" 와 "돌렸는데 결과가 없다" 가 기록에서 구분되지 않는다.
-if printf '%s' "$O" | grep -qF 'no-review-flag'; then ok "안 돈 사유가 no-review-flag 로 남는다"
+if grep -qF 'no-review-flag' <<<"$O"; then ok "안 돈 사유가 no-review-flag 로 남는다"
 else ng "사유가 없어 미실행과 구분되지 않는다" "no-review-flag"; fi
 
 if _rvsel "$("$CL" "$DS" commit --review 2>/dev/null)"; then ok "--review 가 리뷰를 켠다"
@@ -1800,7 +1810,7 @@ O=$("$CL" "$DS" commit 2>/dev/null)
 if _rvsel "$O"; then ok "PR 생성 이후에는 플래그 없이도 리뷰한다"
 else ng "PR 이후 커밋이 어느 게이트도 리뷰하지 않는다 (출력: '$(_rvout "$O")')" "OK:Y"; fi
 # 사유가 남아야 '왜 플래그 없이 돌았는지' 가 영수증에서 읽힌다.
-if printf '%s' "$O" | grep -qF 'pr-gate-recorded'; then ok "플래그 없이 돈 사유가 기록된다"
+if grep -qF 'pr-gate-recorded' <<<"$O"; then ok "플래그 없이 돈 사유가 기록된다"
 else ng "사유 없이 리뷰가 붙는다" "pr-gate-recorded"; fi
 # **만료 경로를 실제로 태운다.** 위 단언은 기록을 손으로 심고 classify 만 돌리므로
 # `receipt.sh` 의 24h 정리를 한 번도 지나지 않는다 — 정리가 `pr` 을 지워도 초록이 나온다.
@@ -1988,7 +1998,7 @@ ok_untracked = "src/modules/entry/cancel.ts" not in stat and "cancel.ts" not in 
 sys.exit(0 if ok_mod and ok_new and ok_untracked else 1)' \
   && ok "수정분과 스테이징된 신규 파일이 변경 내용으로 실리고, 미추적 파일은 안 실린다" \
   || ng "변경 내용이 커밋될 것과 다르다 (스테이징 신규 new · 미추적 제외)" "changedLines + new, 미추적 없음"
-printf '%s' "$QO2" | grep -qE 'sk_live_TESTONLY|sk_live_DOCKTEST' \
+grep -qE 'sk_live_TESTONLY|sk_live_DOCKTEST' <<<"$QO2" \
   && ng "설정 파일의 값이 분류 산출물에 실린다" "통계만" \
   || ok "설정 계열은 통계만 싣는다 (확장자·Dockerfile 둘 다)"
 
@@ -3207,7 +3217,7 @@ printf 'function f() { return 3; }\n' > "$LI/r/a.js"; git -C "$LI/r" add -A; _li
 printf 'code-reviewer v2\n' > "$LI/cfg/agents/code-reviewer.md"; _li_o4=$(_li)  # e[4]: 정의만
 [ "$(_lij 'e[4]["code-reviewer"]["t"] != e[3]["code-reviewer"]["t"] and e[4]["secret-scanner"] == e[3]["secret-scanner"]'; _pytb $LINENO)" = True ] \
   && ok "lane 정의 파일이 바뀌면 그 lane 만 다른 입력이다" || ng "정의 변경이 입력 키에 안 섞인다 ($(_lij 'e[3:5]'))" "code-reviewer t 다름 · secret-scanner 동일"
-[ -n "$_li_o0" ] && ! printf '%s' "$_li_o0" | grep -q laneInputs && ! grep -q laneInputs "$LI/r/.git/claude-preflight.classify.json" \
+[ -n "$_li_o0" ] && ! grep -q laneInputs <<<"$_li_o0" && ! grep -q laneInputs "$LI/r/.git/claude-preflight.classify.json" \
   && ok "laneInputs 는 로그에만 있다 (분류 stdout·artifact 에 없다)" || ng "laneInputs 가 분류 artifact 로 번졌다" "stdout·classify.json 에 laneInputs 없음"
 # 레포 하위 디렉터리에서 불러도 입력 키는 같다 — blob 목록을 cwd 기준으로 읽으면 하위 트리·상대경로만 나와
 # 루트 기준인 lane 파일 경로가 전부 '-' 로 떨어진다.
@@ -3440,7 +3450,7 @@ _pr="$(hookdeny "git -C $HD $CM -m x")"
   || ng "\`git -C <경로> commit\` 판정이 바뀌었다" "commit-global-option 이 아님 [$_pr]"
 # 판정 python 블록은 bash 의 "$( … )" 안에 있다 — 블록 안에 `$(` 글이 있으면 macOS bash 3.2 가 짝 괄호로 읽어 훅 전체가 깨진다.
 _pyb=$(awk '/^eval "\$\(CMD="\$CMD" python3 -c /{f=1;next} f&&/^. 2>\/dev\/null\)" 2>\/dev\/null \|\| exit 0/{f=0} f' "$HK")
-[ -n "$_pyb" ] && ! printf '%s' "$_pyb" | grep -qF '$(' && ok "훅의 판정 python 블록에 \`\$(\` 글이 없다" \
+[ -n "$_pyb" ] && ! grep -qF '$(' <<<"$_pyb" && ok "훅의 판정 python 블록에 \`\$(\` 글이 없다" \
   || ng "훅의 판정 python 블록을 못 찾았거나 \`\$(\` 글이 있다 ($(printf '%s' "$_pyb" | grep -nF '$(' | head -1 | cut -c1-60))" "블록 있음 · \`\$(\` 0"
 # 한 호출 안의 여러 커밋·커밋 앞 GIT_ 환경변수·중첩 셸 안 커밋 — 경로 해석 전에 거부한다.
 # 넓히지 않고 거부한다: 둘째 호출·GIT_DIR·`bash -c` 안 커밋은 대상 레포 해석 재료에 잡히지 않는다.
@@ -3879,7 +3889,7 @@ sys.exit(0 if not [x for x in d["findings"] if x["file"]=="sbx.md"] else 1)' 2>/
   _bad=$(printf '%s\n' "$_exe" | grep -v '^$' | while IFS= read -r p; do
     case "$p" in ("$_cqr"/*|"$_pyr") continue;; esac
     case "$(basename "$p")" in (grep|wc|sort|uniq|head|tail|cut|find|git|cat|tr|ls|ld-linux*|*.so|*.so.*) ;; (*) echo "$p";; esac; done)
-  [ -n "$_prof" ] && printf '%s\n' "$_exe" | grep -qxF "$_git" && [ -z "$_bad" ] \
+  [ -n "$_prof" ] && grep -qxF "$_git" <<<"$_exe" && [ -z "$_bad" ] \
     && ok "Linux 샌드박스 실행 표면: 상자 안 실행 파일은 허용 목록 바이너리·로더·라이브러리·문지기 python 뿐이다" \
     || ng "Linux 상자 안에 허용 목록 밖 실행 파일이 있거나 목록을 못 얻었다 [$(printf '%s' "$_bad" | head -3 | tr '\n' ' ')]" "git 있음, 그 밖 0"
   # Landlock 실행 층 (DECISIONS 「Linux 실행 층(Landlock)」) — 레포에 커밋된 ELF 는 상자 안에 보여도 실행되지 않는다.
@@ -4104,7 +4114,7 @@ sys.exit(0 if sorted({f.get("file") for f in c.get("findings") or []})==["a.md"]
 # 워크플로 — 참고로만 옮긴다 (lanes·blocking·warnings 에 넣으면 판정이 바뀐다)
 PJ="$HOME/.claude/skills/preflight/preflight.js"
 _cj=$(awk '/CONTRACT: claim-check-is-advisory/{f=1} f&&/^}/{print; exit} f' "$PJ")
-printf '%s' "$_cj" | grep -q 'notes.push' && ! printf '%s' "$_cj" | grep -qE 'lanes\[|blocking\.push|warnings\.push' \
+grep -q 'notes.push' <<<"$_cj" && ! grep -qE 'lanes\[|blocking\.push|warnings\.push' <<<"$_cj" \
   && ok "워크플로가 claimCheck 경고를 참고(notes)로만 옮긴다" || ng "claimCheck 가 판정 경로에 들어간다" "notes.push 만"
 
 # ── 판정 흔들림 측정 (eval/flip.sh) ─────────────────────────────────────────
@@ -4199,7 +4209,7 @@ _fs=$(bash "$FL" score "$FE" --json "@$FE/runs-sp.txt" 2>&1)
 printf '%s' "$_fs" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if [r for r in d["rows"] if r["fixture"]=="refund-retry-double"][0]["k"]==1 else 1)' 2>"$T/py.err" \
   && ok "flip score 의 runs-file 은 공백이 든 결과 경로를 받는다" || ng "flip score 가 공백 든 경로에서 깨진다$(_diag "$T/py.err")" "k=1"
 _fo=$(bash "$FL" score "$FE" "refund-retry-double=$FE/other.json" 2>&1); _frc=$?
-[ "$_frc" -ne 0 ] && printf '%s' "$_fo" | grep -q '대상 레포가 다르다' \
+[ "$_frc" -ne 0 ] && grep -q '대상 레포가 다르다' <<<"$_fo" \
   && ok "flip score 는 다른 레포의 결과를 이 입력으로 세지 않는다" || ng "flip score 가 다른 레포 결과를 받는다 [rc=$_frc]" "거부"
 
 # 측정 전용 lane override — 모델 비교가 다른 모델의 결과와 섞이지 않고, 게이트 기록으로 새지 않는다.
@@ -4240,7 +4250,7 @@ _fs=$(bash "$FL" score "$FO" --json "vault-status-enum=$FO/m-good.json" 2>&1)
 printf '%s' "$_fs" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=[x for x in d["rows"] if x["fixture"]=="vault-status-enum"][0]; sys.exit(0 if r["agree"]==1 and r["statuses"]=={"FAIL":1} and d["overrides"] else 1)' 2>"$T/py.err" \
   && ok "flip score 는 측정 전용 결과의 measuredStatus 로 일치를 센다" || ng "flip score 가 측정 전용 결과를 못 센다$(_diag "$T/py.err")" "agree 1, FAIL"
 _fo=$(bash "$FL" score "$FO" "vault-status-enum=$FO/m-plain.json" 2>&1); _frc=$?
-[ "$_frc" -ne 0 ] && printf '%s' "$_fo" | grep -q 'override' \
+[ "$_frc" -ne 0 ] && grep -q 'override' <<<"$_fo" \
   && ok "flip score 는 override 없이 돈 결과를 override 측정으로 세지 않는다" || ng "flip score 가 다른 모델의 결과를 섞는다 [rc=$_frc]" "거부"
 
 # 측정되는 정의는 설치본이다 — 오버레이가 같은 이름을 덮으면 레포 정의가 아니라 그것이 측정된다.
@@ -4336,8 +4346,8 @@ bash "$FL" run "$T/flip-none" >/dev/null 2>&1; [ $? -eq 2 ] || _fb=1
   && ok "flip run 은 재지 않는 lane 주입·claude 없음·manifest 없음을 exit 2 로 거부하고 아무것도 남기지 않는다" || ng "flip run 이 잘못된 실행을 받는다" "셋 다 exit 2 · injected 없음 · 호출 0"
 _fs=$(bash "$FL" score "$FR" "@$FR/runs.txt" 2>&1); _frc=$?
 _fj=$(bash "$FL" score "$FR" --json "@$FR/runs.txt" 2>&1)
-python3 - "$_fj" "$FRD" <<'PY' 2>"$T/py.err" && [ "$_frc" -eq 0 ] && printf '%s' "$_fs" | grep -q 'vault-linter=[0-9a-f]\{7\}(주입)' \
-  && ! printf '%s' "$_fs" | grep -q 'vault-linter: 측정되는 정의는 설치본' && ! printf '%s' "$_fs" | grep -q '바뀌었다' \
+python3 - "$_fj" "$FRD" <<'PY' 2>"$T/py.err" && [ "$_frc" -eq 0 ] && grep -q 'vault-linter=[0-9a-f]\{7\}(주입)' <<<"$_fs" \
+  && ! grep -q 'vault-linter: 측정되는 정의는 설치본' <<<"$_fs" && ! grep -q '바뀌었다' <<<"$_fs" \
   && ok "flip score 는 주입 정의의 다이제스트·출처를 보고하고, 그 lane 에 설치본≠레포 경고를 내지 않는다" \
   || ng "flip score 가 주입 정의를 보고하지 않는다 [rc=$_frc]$(_diag "$T/py.err")" "agents=주입 sha1 · (주입) · 설치본 경고 없음"
 import hashlib, json, os, sys

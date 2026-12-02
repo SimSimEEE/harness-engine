@@ -75,7 +75,7 @@ IM="$HOME/.claude/agents/implementer.md"
 # EO7 — implementer 는 쓰지만 커밋·푸시·머지·승인은 하지 않는다. 입력 셋과 보고 셋이 정의에 있다
 if [ ! -f "$IM" ]; then ng "EO7: implementer 정의가 없다" "$IM"; else
   _fm=$(sed -n '2,/^---$/p' "$IM")
-  printf '%s\n' "$_fm" | grep -q '^  writes: true' && printf '%s\n' "$_fm" | grep -q '^  network: none' \
+  grep -q '^  writes: true' <<<"$_fm" && grep -q '^  network: none' <<<"$_fm" \
     && ok "EO7: implementer 계약 — writes: true · network: none" || ng "EO7: implementer 계약이 어긋난다" "writes: true · network: none"
   grep -qF '**커밋·푸시·머지를 하지 마라. 승인을 대신하지 마라.**' "$IM" \
     && grep -qE '^MUST NOT .*커밋·푸시·머지' "$IM" \

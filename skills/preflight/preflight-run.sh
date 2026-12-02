@@ -30,7 +30,8 @@
 #                workflow({scriptPath}) 한도(UTF-8 524,288바이트) 안에 들게 한다.
 #     FALLBACK → {"action":"workflow", …, args(+testsFallback:{nonce,resultSha256,runner})} — 러너를 정하지 못했다. test-runner 에이전트가 돈다.
 #     FAIL     → {"action":"tests-failed", round, nonce, resultsPath, failed[{rule,file,symbol,summary,log,tail}], findingIds,
-#                 recurrence, priorFile, next} — 워크플로를 띄우지 않는다. 그 nonce 의 스냅숏은 거둔다.
+#                 recurrence, priorFile, next} — 워크플로를 띄우지 않는다. 그 nonce 의 스냅숏은 거둔다. priorFile 은 findingIds 다음에
+#                 직전 라운드 priorFindings 의 다른 lane id 를 중복 없이 잇는다(워크플로가 안 돌아 다시 보지 못한 지적의 재발 셈을 잇는다).
 #     PASS 라도 계획 테스트 사전 점검(tests-evidence.py plan_tests — PR·all 게이트 + 계획 FOUND 일 때만)에서 계획이 지목한 테스트가
 #                실행 목록에 없으면 같은 tests-failed 다(failed[].rule = plan-test-not-run, planNotRun = 그 참조들).
 #                통과한 지목 항목은 PASS 의 데이터 스크립트에 planTests 로 실린다 — tracer 가 다시 판정하지 않는다.
@@ -363,8 +364,12 @@ if st == 'FALLBACK':
 fs = res.get('findings') or []
 ids = list(dict.fromkeys('test-runner:' + finding_id(f, top) for f in sorted(fs, key=lambda f: not f.get('blocking'))))
 prior_file = c['resultDir'] + '.prior.json'
-write_atomic(prior_file, json.dumps(ids, ensure_ascii=False).encode('utf-8'))
 args = wfo['args']
+# 다음 라운드의 --prior 는 test-runner id 먼저, 이어서 직전 라운드의 다른 lane id(이번에 워크플로가 안 돌아 다시 보지 못한 것)를
+#  중복 없이 그대로 넘긴다 — 버리면 다음 라운드에서 그 lane 이 같은 지적을 내도 재발이 아니라 새 지적으로 센다.
+carry = [k for k in (args.get('priorFindings') or [])
+         if isinstance(k, str) and k.find(':') > 0 and not k.startswith('test-runner:')]
+write_atomic(prior_file, json.dumps(list(dict.fromkeys(ids + carry)), ensure_ascii=False).encode('utf-8'))
 rnd = int(args.get('round') or 1)
 failed = []
 for f in [f for f in fs if f.get('blocking')]:

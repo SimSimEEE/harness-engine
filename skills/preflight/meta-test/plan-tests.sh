@@ -94,6 +94,30 @@ _pt2e=$(_twq "$(twrt "$_ptg" ptgap)" '[x for x in d.get("inventoryGaps") or [] i
   && ok "PT2: 이름 목록을 내지 않는 회귀 명령은 result.inventoryGaps 에 남는다 (목록이 불완전하다는 근거)" \
   || ng "PT2: inventoryGaps 가 다르다 ($_pt2e)$(_diag "$TW/run.err")" "['suite:plain']"
 
+# PT2 location 없는 TAP — 항목의 YAML 블록에 location 이 없으면 파일을 모른다(file ''). run-tests.py 는 그 실행을 inventoryGaps 에
+#  `suite:<이름>:no-location` 으로 남기고, 그 결과로 대조하면 파일을 지목한 계획 항목은 not-run 이 아니라 undecided 다.
+#  회귀 명령은 TAP 을 찍는 스크립트를 `node <파일> --test` 꼴로 불러 node TAP 해석기(runner_kind=tap)를 타게 한다.
+cat > "$PT/notap.cjs" <<'EOF'
+console.log(["TAP version 13", "# Subtest: suite", "    # Subtest: case", "    ok 1 - case", "      ---", "      duration_ms: 1",
+  "      ...", "    1..1", "ok 1 - suite", "  ---", "  duration_ms: 2", "  type: 'suite'", "  ...", "1..1", "# tests 1", "# pass 1", "# fail 0"].join("\n"));
+EOF
+_ptl=$(twsyn ptloc "{\"tscOnly\": false, \"suites\": [{\"name\": \"tapnoloc\", \"marker\": \"x\", \"cmd\": \"node $PT/notap.cjs --test\", \"why\": [\"a.ts\"]}]}")
+_ptlr=$(twrt "$_ptl" ptloc)
+_pt2f=$(python3 - "$_ptlr" "$TEVP" <<'PY' 2>"$T/py.err"
+import json, subprocess, sys
+r = json.load(open(sys.argv[1]))
+gaps = [x for x in r.get('inventoryGaps') or [] if x.startswith('suite:')]
+items = [{'ref': 'R1/test#1', 'id': 'R1', 'test': ['test/b.test.mjs::suite > case']}]
+cls = {'selected': {'requirements-tracer': ['p']}, 'laneMeta': {'test-runner': {'planTest': {'items': items}}}}
+st = lambda g: json.loads(subprocess.run(['python3', sys.argv[2], 'plan-tests'], input=json.dumps({'classify': cls, 'result': {'inventory': r['inventory'], 'inventoryGaps': g}}),
+                                         capture_output=True, text=True).stdout)['items'][0]['status']
+print(r['status'], [(x['file'], x['name']) for x in r['inventory']], gaps, st(gaps))
+PY
+)
+[ "$_pt2f" = "PASS [('', 'suite > case')] ['suite:tapnoloc:no-location'] undecided" ] \
+  && ok "PT2: TAP 항목에 location 이 없으면 inventoryGaps 에 suite:<이름>:no-location 이 남고, 그 파일을 지목한 계획 항목은 not-run(blocking)이 아니라 undecided" \
+  || ng "PT2: location 없는 TAP 처리가 다르다 ($_pt2f)$(_diag "$TW/run.err")$(_diag "$T/py.err")" "PASS [('', 'suite > case')] ['suite:tapnoloc:no-location'] undecided"
+
 # ── PT3 실제 해석기의 이름 형식 — run-tests.py 의 parse_jest_json(jest --json 픽스처)·parse_tap(node --test TAP 픽스처)이 낸 inventory 로 대조한다.
 #  jest fullName 은 describe 와 제목을 공백 한 칸으로 잇고(fullName 이 없으면 ' > '), TAP 은 Subtest 경로를 ' > ' 로 잇는다.
 mkdir -p "$PT/fx/src" "$PT/fx/test"

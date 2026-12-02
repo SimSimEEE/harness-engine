@@ -172,9 +172,12 @@ def _rel(path, root):
 
 
 def parse_tap(text, root):
-    """node --test 의 TAP. 실패 id 는 '<테스트 파일>::<이름 > 경로>'. suite 항목은 세지 않는다."""
+    """node --test 의 TAP. 실패 id 는 '<테스트 파일>::<이름 > 경로>'. suite 항목은 세지 않는다.
+    YAML 블록에 location 이 없는 항목(옛 node·다른 TAP 생산자)은 file 이 빈 문자열이고 unlocated 로 센다 — 호출자가 그 실행을
+    inventoryGaps 에 남겨, 그 파일을 지목한 계획 항목이 "실행 안 됨" 이 아니라 미정이 되게 한다(파일을 모르면 없다고 단정할 수 없다)."""
     lines = text.splitlines()
     stack, inv, fails = [], [], set()
+    unlocated = 0
     counts = {}
     for i, ln in enumerate(lines):
         m = TAP_SUB.match(ln)
@@ -202,6 +205,7 @@ def parse_tap(text, root):
             if kind == 'suite' or m.group(4) in ('SKIP', 'TODO'):
                 continue
             ok = m.group(2) == 'ok'
+            unlocated += not loc
             inv.append({'file': loc, 'name': full, 'passed': ok})
             if not ok:
                 fails.add(f'{loc}::{full}')
@@ -212,7 +216,7 @@ def parse_tap(text, root):
     if 'pass' not in counts and not inv:
         return None
     return {'fails': fails, 'inventory': inv, 'counts': {'pass': counts.get('pass', 0), 'fail': counts.get('fail', 0)},
-            'zero': counts.get('tests') == 0,
+            'zero': counts.get('tests') == 0, 'unlocated': unlocated,
             'summary': f"tests {counts.get('tests', '?')} · pass {counts.get('pass', '?')} · fail {counts.get('fail', '?')}"}
 
 
@@ -724,6 +728,8 @@ class Worker:
                 inventory += tp['inventory']
             if not tp or kind not in ('jest', 'tap') or t['exit'] == 'timeout':
                 self.inv_gaps.append(f'runner:{runner["kind"]}')
+            elif tp.get('unlocated'):
+                self.inv_gaps.append(f'runner:{runner["kind"]}:no-location')   # 파일을 모르는 항목이 있다(parse_tap)
             res['checks']['jest'] = ck
         else:
             res['checks']['jest'] = {'ran': False, 'reason': runner['kind'] + ':' + runner['basis']}
@@ -764,6 +770,8 @@ class Worker:
                                     lambda i: '', base_expected and rk in ('tap', 'jest-text'), sfile)
                 if tp:
                     inventory += tp['inventory']
+                    if tp.get('unlocated'):
+                        self.inv_gaps.append(f'suite:{name}:no-location')   # 파일을 모르는 항목이 있다(parse_tap)
                 else:
                     self.inv_gaps.append(f'suite:{name}')
             else:

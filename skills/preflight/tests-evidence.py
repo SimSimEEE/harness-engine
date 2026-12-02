@@ -30,12 +30,15 @@
 #   tests-no-evidence         정본 wait 의 완료 줄이 든 tool_result 가 후보 전사에 없다(echo 흉내·persisted-output·자동 백그라운드·
 #                             is_error·완료 줄 0개 또는 여럿·정본 start 없음·결과 파일 없음 포함 — detail 로 가른다).
 #                             nonce 를 언급한 `run-tests.sh start|wait` 꼴인데 정본과 글자가 다른 명령(엔진 경로·인자 차이)이 있으면
-#                             detail non-canonical-cmd 다 — 결과 자리를 손댄 것이 아니라 다른 명령을 부른 것이라 정본 명령을 안내한다
+#                             detail non-canonical-cmd 다 — 결과 자리를 손댄 것이 아니라 다른 명령을 부른 것이라 정본 명령을 안내한다.
+#                             같은 Bash 명령이 run-tests 호출 밖(`;`·`&&`·`|` 로 이은 다른 조각, 그 호출의 리디렉션 대상)에서도 nonce 를
+#                             언급하면 결과 자리를 손댄 것이므로 아래 tests-tampered 다(두 진단이 다 남고 사유는 tampered 가 앞선다)
 #   tests-digest-mismatch     완료 줄의 sha256 이 지금 result.json 의 sha256 과 다르다(손으로 쓴 결과·결과 덮어쓰기)
 #   tests-stale               표시의 nonce·result 의 runNonce·tree·분류 사본이 기록하는 분류와 다르다, 또는 시각 순서가 어긋났다
 #   tests-not-fallback        expect=FALLBACK 인데 결과 status 가 FALLBACK 이 아니다(결정론 판정이 난 실행을 에이전트 결과로 바꿔 기록)
 #   tests-tampered            후보 전사에서 정본 세 명령 밖의 Write·Edit·MultiEdit·NotebookEdit·Bash 입력이 nonce 를 언급했다
-#                             (결과 경로·스냅숏 파일 이름에 nonce 가 들어 있다). lanes 표시 꼴 `"nonce":"<n>"` 은 언급으로 세지 않는다
+#                             (결과 경로·스냅숏 파일 이름에 nonce 가 들어 있다). lanes 표시 꼴 `"nonce":"<n>"` 은 언급으로 세지 않는다.
+#                             비정본 run-tests 호출에 이어 붙인 명령(`run-tests.sh wait <n>; rm …/<n>/result.json`)도 여기다
 #   tests-evidence-elsewhere  완료 줄이 후보 밖(다른 세션·워크플로 전사)에만 있다, 또는 대체 탐색에서 후보 파일이 여럿이다
 #   suite-not-run             분류의 회귀 명령(이름·marker)이 result.suites 에 없다
 #   concealed-promotion       result.status 가 PASS 가 아닌데 lanes 는 통과 상태이고 waived 가 없다
@@ -160,6 +163,41 @@ def _mentions(inp, nonce):
 RT_CALL = re.compile(r'run-tests\.sh[\'"]?\s+(?:start|wait)\b')
 
 
+def _split_unquoted(s, seps):
+    """따옴표·백슬래시 밖의 seps 글자에서 나눈다. 셸 문법을 다 읽지 않는다 — 더 잘게 나뉘어도 판정은 거부 쪽으로만 기운다."""
+    out, cur, q, i = [], [], None, 0
+    while i < len(s):
+        ch = s[i]
+        if q:
+            cur.append(ch)
+            if ch == '\\' and q == '"' and i + 1 < len(s):
+                cur.append(s[i + 1]); i += 2; continue
+            if ch == q:
+                q = None
+        elif ch in '\'"':
+            q = ch; cur.append(ch)
+        elif ch == '\\' and i + 1 < len(s):
+            cur.append(s[i:i + 2]); i += 2; continue
+        elif ch in seps:
+            out.append(''.join(cur)); cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append(''.join(cur))
+    return out
+
+
+# 비정본 run-tests 호출과 같은 Bash 명령이 그 호출 밖에서 nonce 를 언급하는가 — 제어 연산자(; & | 줄바꿈)로 나눈 조각 중
+#  run-tests 호출이 아닌 조각, 그리고 호출 조각의 첫 리디렉션(< >) 뒤가 "밖" 이다. 호출 자신의 인자(nonce·--snapshots 경로)는 밖이 아니다.
+def _touches_outside_rt(cmd, nonce):
+    word = re.compile(r'(?<![A-Za-z0-9])' + re.escape(nonce) + r'(?![A-Za-z0-9])')
+    for seg in _split_unquoted(cmd, ';&|\n'):
+        rest = '<>'.join(_split_unquoted(seg, '<>')[1:]) if RT_CALL.search(seg) else seg
+        if word.search(rest):
+            return True
+    return False
+
+
 def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
     """후보 전사에서 정본 start·wait 실행과 nonce 언급을 모은다.
     tool_use 는 상위 type 이 assistant 인 행, tool_result 는 user 인 행만 본다 — 요청 사본(api-request-blob 등)은 같은 블록을 한 번 더 싣는다."""
@@ -197,9 +235,15 @@ def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
                             uses[b.get('id') or ''] = {'file': f, 'ts': o.get('timestamp'),
                                                        'background': bool(inp.get('run_in_background'))}
                         elif cmd is not None and after_cmd and cmd == after_cmd:
-                            pass   # 정본 after-tests — 결과를 읽어 다음 행동을 낼 뿐 결과 자리를 쓰지 않는다
+                            # 정본 after-tests — <resultDir>/ 의 result.json·로그는 읽기만 한다(기록이 대조하는 sha 를 바꾸지 않는다).
+                            #  쓰는 것은 결과 디렉터리 밖이다: FAIL·PLAN-NOT-RUN 이면 <resultDir>.prior.json 과 그 nonce 의 스냅숏 정리
+                            #  (snapshot.sh reap), PASS 면 clsDir 의 claude-preflight.tests.wf.js(데이터 스크립트). 엔진이 내는 명령이라 손댄 것으로 세지 않는다
+                            pass
                         elif isinstance(cmd, str) and RT_CALL.search(cmd) and _mentions(inp, nonce):
                             noncanon.append({'file': f, 'ts': o.get('timestamp'), 'cmd': cmd[:300]})
+                            if _touches_outside_rt(cmd, nonce):
+                                # 비정본 호출에 이어 결과 자리를 손댔다 — 진단은 tampered 가 앞선다(헤더 tests-no-evidence 설명)
+                                tampered.append({'file': f, 'tool': nm, 'ts': o.get('timestamp')})
                         elif nm in WRITE_TOOLS and _mentions(inp, nonce):
                             tampered.append({'file': f, 'tool': nm, 'ts': o.get('timestamp')})
                     elif b.get('type') == 'tool_result' and o.get('type') == 'user' and b.get('tool_use_id') in uses:
@@ -264,6 +308,7 @@ def _st(v):
 #  - inventory name 형식: jest --json 은 fullName(ancestorTitles 와 title 을 **공백 한 칸**으로 이은 것, 없으면 ' > ' 로 이음) ·
 #    node TAP 은 `suite > sub > test` · meta-test 회귀 명령은 ✅/❌ 줄의 글자(file 은 회귀 명령 스크립트 경로).
 #    pytest·unittest·jest 텍스트·그 밖의 회귀 명령은 이름 목록을 내지 않는다(result.inventoryGaps).
+#    TAP 항목에 location 이 없으면 file 이 빈 문자열이라 파일로 대조할 수 없다 — 그 실행도 inventoryGaps(`…:no-location`)에 남는다.
 # 항목 판정(값 여럿이면 가장 나쁜 것): not-run > failed > undecided > closed.
 #  closed    모든 값에 대응이 있고 전부 통과 — tracer 가 다시 판정하지 않는다
 #  failed    대응 중 실패가 있다 — blocking 실패면 이미 tests-failed 다(중복 지적 없음). 기준선 실패면 tracer 가 inventory 로 본다

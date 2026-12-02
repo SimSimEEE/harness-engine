@@ -30,7 +30,7 @@ case "$cmd" in
 esac
 
 # 실행 단위 상위 폴더 이름 — 워크플로가 정해 snapshot·remove 양쪽에 같은 값을 준다(TMPDIR 아래).
-_into_ok(){ printf '%s' "$1" | grep -qE '^pf-snap\.[A-Za-z0-9_]+$'; }
+_into_ok(){ grep -qE '^pf-snap\.[A-Za-z0-9_]+$' <<<"$1"; }
 if [ "$cmd" = remove ]; then
     [ $# -gt 0 ] || { echo "remove: 경로가 필요하다" >&2; exit 2; }
     rc=0
