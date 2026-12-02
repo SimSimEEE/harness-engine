@@ -495,12 +495,12 @@ fi
 # 실행 후 트리를 예측하려 들지 말고 거부한다. 스테이징을 별도 호출로 분리하면 그만이다.
 split_reason=""
 if [ "$kind" = "commit" ]; then
-    if printf '%s' "$CMD" | grep -Eq '(^|[;&|]|[[:space:]])git[[:space:]]+(-C[[:space:]]+("[^"]+"|[^[:space:]]+)[[:space:]]+)?(add|rm|mv|restore|reset|stash|apply)([[:space:]]|$)'; then
+    if grep -Eq '(^|[;&|]|[[:space:]])git[[:space:]]+(-C[[:space:]]+("[^"]+"|[^[:space:]]+)[[:space:]]+)?(add|rm|mv|restore|reset|stash|apply)([[:space:]]|$)' <<<"$CMD"; then
         split_reason="같은 명령 안에서 인덱스를 바꾼 뒤 commit 한다"
     else
         # 토큰 위치를 다시 유도하지 않는다 — 앞에 같은 단어가 있으면 조각이 어긋난다.
         tail=${SUFFIX%%[;&|]*}
-        if printf '%s' "$tail" | grep -Eq '(^|[[:space:]])-[a-zA-Z]*a[a-zA-Z]*([[:space:]]|$)|(^|[[:space:]])--all([[:space:]]|$)'; then
+        if grep -Eq '(^|[[:space:]])-[a-zA-Z]*a[a-zA-Z]*([[:space:]]|$)|(^|[[:space:]])--all([[:space:]]|$)' <<<"$tail"; then
             split_reason="commit -a/--all 은 commit 시점에 스테이징한다"
         fi
     fi

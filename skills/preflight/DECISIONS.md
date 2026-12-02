@@ -1050,3 +1050,29 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **어디**: `plan.sh`(check·how_items·claims), `run-tests.py`(inventoryGaps), `tests-evidence.py`(plan_tests·plan-tests·verify), `preflight-run.sh`(after-tests),
   `preflight.js`(RULES·tests-synth·tracer 프롬프트·recurrence), `receipt.sh`(_trace_summary·report pr), agents/change-planner.md·requirements-tracer.md,
   skills/plan/SKILL.md, SKILL.md § 2. `ENGINE_VERSION` 은 그대로 — 계획 check 는 모르는 키를 거부하지 않아 옛 엔진도 `test` 가 든 계획을 받고, 프로필 스키마는 바뀌지 않았다.
+
+## 2026-12-02
+
+### 결정론 테스트 경로의 후속 4건 — location 없는 TAP · 다른 lane 의 직전 id · 손댄 흔적 진단 · SIGPIPE
+
+- **location 없는 TAP**: node TAP 항목의 YAML 블록에 `location` 이 없으면 `parse_tap` 은 file 을 빈 문자열로 두고 `unlocated` 로 센다.
+  run-tests.py 는 그 실행을 `inventoryGaps` 에 `runner:<kind>:no-location`·`suite:<이름>:no-location` 으로 남긴다 — 기존 "목록이 불완전하다" 와
+  같은 길이라 plan_tests 가 그 파일을 지목한 항목을 not-run(blocking) 대신 undecided(tracer 몫)로 둔다. 파일을 모르는 목록으로 "안 돌았다" 고
+  단정하면 실제로 돈 테스트를 이유로 PR 이 막힌다.
+- **tests-failed 의 priorFile**: test-runner id 다음에 직전 라운드 `priorFindings` 중 다른 lane id(`<lane>:` 꼴, test-runner 밖)를 중복 없이 잇는다.
+  이 분기는 워크플로를 띄우지 않으므로 다른 lane 은 이번 라운드에 아무것도 보지 않았다 — 버리면 다음 라운드에서 같은 지적이 새 지적으로 세진다.
+  `findingIds`·`recurrence` 는 그대로다(그 id 들은 이미 `recurrence.unchecked` 에 나온다).
+- **손댄 흔적 진단**: nonce 를 언급한 비정본 `run-tests.sh start|wait` 호출과 같은 Bash 명령이 호출 밖(제어 연산자로 이은 다른 조각, 호출의
+  첫 리디렉션 뒤)에서도 nonce 를 언급하면 `tests-tampered` 로도 센다 — 기록 거부 사유가 non-canonical-cmd 에서 tests-tampered 로 바뀐다(거부는 같다).
+  호출 자신의 인자(nonce·`--snapshots` 경로)는 밖이 아니다. 따옴표 밖 글자로만 나누는 거친 분할이라 `$( )` 안의 명령은 호출 안으로 본다 —
+  잘못 나뉘어도 판정은 거부 쪽으로만 기운다. 정본 after-tests 면제 주석은 실제 쓰기(`<resultDir>.prior.json`·스냅숏 정리·clsDir 의 데이터 스크립트,
+  `<resultDir>/` 는 읽기만)로 고쳤다.
+- **SIGPIPE**: `set -o pipefail` 아래 `printf|echo "$x" | grep -q` 는 출력이 파이프 버퍼보다 크면 grep -q 가 먼저 끝나 printf 가 SIGPIPE(141)로 죽고
+  조건이 거짓이 된다(`!` 이 붙으면 참). 재현: 1MB 문자열 앞머리에 찾는 글을 두면 파이프 꼴은 20회 중 20회 거짓, here-string 은 0회.
+  pipefail 을 거는 파일(meta-test 전체·hooks/preflight-gate.sh·claim-remeasure.sh)의 28곳을 here-string(`grep -q … <<<"$x"`)으로 바꾸고,
+  형태 가드(engine.sh — 그 꼴 0곳, 자기시험 2곳)를 더했다. 앞단이 명령인 꼴(`git worktree list | grep -qF` 등 8곳)은 출력이 작고, here-string 으로
+  바꾸면 앞단의 종료코드를 조건에서 잃어 그대로 두었다. eval 픽스처의 `echo | grep -q` 3곳은 `set -e` 뿐이라(pipefail 없음) 해당하지 않는다.
+- **회귀**: plan-tests.sh PT2(location 없는 TAP → `suite:…:no-location` · undecided) · tests-wire.sh TW8(비정본 호출 + `rm` → tests-tampered,
+  `| tail` 은 non-canonical-cmd) · TW10(priorFile 에 다른 lane id) · engine.sh 형태 가드.
+- **어디**: `run-tests.py`(parse_tap·inventoryGaps), `preflight-run.sh`(after-tests FAIL 분기), `tests-evidence.py`(scan·`_touches_outside_rt`·머리말),
+  `hooks/preflight-gate.sh`·`claim-remeasure.sh`·meta-test. `ENGINE_VERSION` 은 그대로 — 결과·프로필 스키마에 새 키가 없다(`inventoryGaps` 값만 늘었다).

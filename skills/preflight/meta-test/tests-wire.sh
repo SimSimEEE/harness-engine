@@ -227,6 +227,16 @@ grep -qF "정본 wait:" "$TW/rec.out"; _tw8g=$?
 [ "$_tw8" = "('refused', 'tests-no-evidence', 'non-canonical-cmd')" ] && [ "$_tw8g" = 0 ] \
   && ok "TW8: 정본과 글자가 다른 run-tests.sh wait(엔진 경로 차이)는 tests-no-evidence/non-canonical-cmd 이고 정본 명령을 안내한다" \
   || ng "TW8: 비정본 명령 판정이 다르다 ($_tw8 · $(tail -3 "$TW/rec.out" | tr '\n' ' '))" "('refused', 'tests-no-evidence', 'non-canonical-cmd')"
+# 같은 비정본 호출에 결과 자리를 손대는 명령을 이으면(`; rm …/<nonce>/result.json`) 진단은 tests-tampered 다 — 호출 밖에서 nonce 를 언급했다.
+#  호출 밖이 nonce 를 언급하지 않으면(`2>&1 | tail -3`) 그대로 non-canonical-cmd 다.
+_tw8d=$(python3 "$TEVW" cmds "$TW/r" "$(_twq "$TW/prep.json" 'd["nonce"]')" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["resultDir"])' 2>>"$T/py.err")
+twtx "$TW/c8b/projects/p1/s1.jsonl" "$_tw8w; rm -f $_tw8d/result.json"; mkdir -p "$TW/c8b/projects/p1/s1/subagents/workflows/wf_1"
+_tw8b=$(twrec "$TW/c8b" "$TW/r" "$_twl" "$TW/c8b/projects/p1/s1/subagents/workflows/wf_1")
+twtx "$TW/c8c/projects/p1/s1.jsonl" "$_tw8w 2>&1 | tail -3"; mkdir -p "$TW/c8c/projects/p1/s1/subagents/workflows/wf_1"
+_tw8c=$(twrec "$TW/c8c" "$TW/r" "$_twl" "$TW/c8c/projects/p1/s1/subagents/workflows/wf_1")
+[ -n "$_tw8d" ] && [ "$_tw8b" = "('refused', 'tests-tampered', 'nonce-mentioned')" ] && [ "$_tw8c" = "('refused', 'tests-no-evidence', 'non-canonical-cmd')" ] \
+  && ok "TW8: 비정본 run-tests 호출에 결과 자리를 지우는 명령을 이으면 tests-tampered · 호출 밖이 nonce 를 언급하지 않으면(파이프 tail) non-canonical-cmd 그대로" \
+  || ng "TW8: 비정본 호출 + 결과 자리 손댐의 진단이 다르다 ($_tw8b · $_tw8c)$(_diag "$T/py.err")" "tests-tampered/nonce-mentioned · tests-no-evidence/non-canonical-cmd"
 
 # ── TW9 FAIL — 워크플로 없이 tests-failed: 실패 목록(log·꼬리)·findingIds·prior 파일, 그 nonce 의 스냅숏은 거둔다.
 : > "$TW/r/skills/preflight/broken"; git -C "$TW/r" add -A
@@ -277,6 +287,16 @@ _tw10sj=$(node "$TW/fid2.cjs" 2>"$TW/fid.err")
 [ "$_tw10" = "2 True []" ] && [ "$_tw10j" = "$_tw10ids" ] && [ "$_tw10sj" = "$(printf '%s\n' "$_tw10s" | tail -1)" ] \
   && ok "TW10: tests-failed 의 priorFile 을 --prior 로 넘기면 같은 결함이 recurrence.recurred 로 이어진다 · 지적 id 는 preflight.js findingId 와 같다(정규화 갈래 포함)" \
   || ng "TW10: 왕복이 어긋난다 ($_tw10 · py=$_tw10ids js=$_tw10j · 정규화 py=$(printf '%s\n' "$_tw10s" | tail -1) js=$_tw10sj)$(_diag "$TW/fid.err")" "2 True [] · 같은 id"
+# 직전 라운드의 다른 lane id 는 워크플로가 안 돌아 다시 보지 못했다 — priorFile 이 test-runner id 다음에 그대로(중복 없이) 이어
+#  다음 라운드에서 같은 지적이 나오면 재발로 센다. 형식이 틀린 id(lane: 없음)는 recurrence 처럼 버린다.
+python3 -c 'import json,sys; json.dump(json.loads(sys.argv[2]) + ["code-reviewer:logic-error@a.ts#f", "pr-quality:title-format", "code-reviewer:logic-error@a.ts#f", "noprefix"], open(sys.argv[1], "w"))' \
+  "$TW/prior10b.json" "$_tw10ids" 2>"$T/py.err"
+twprep "$TW/r" --round=3 --prior="$TW/prior10b.json" >/dev/null
+twrun
+_tw10b=$(_twq "$TW/after.json" 'd["round"], json.load(open(d["priorFile"])) == d["findingIds"] + ["code-reviewer:logic-error@a.ts#f", "pr-quality:title-format"], d["recurrence"]["unchecked"]')
+[ "$_tw10b" = "3 True ['code-reviewer:logic-error@a.ts#f', 'pr-quality:title-format']" ] \
+  && ok "TW10: tests-failed 의 priorFile 은 test-runner id 다음에 직전 라운드의 다른 lane id 를 중복 없이 잇는다 (워크플로가 안 돌아 못 본 지적의 재발 셈을 다음 라운드로)" \
+  || ng "TW10: 다른 lane 의 직전 id 가 priorFile 에서 빠졌다 ($_tw10b)$(_diag "$TW/after.err")$(_diag "$T/py.err")" "3 True [code-reviewer…, pr-quality…]"
 rm -f "$TW/r/skills/preflight/broken"; git -C "$TW/r" add -A
 
 # ── TW11 FALLBACK — 러너를 정하지 못한 레포는 워크플로(에이전트 경로)로 가고 testsFallback 을 싣는다. 표시 없는 기록은

@@ -212,6 +212,7 @@ prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호�
    - `action=workflow` + `args.testsFallback` — 러너를 정하지 못했다. 그대로 Workflow 에 넣는다 — test-runner 에이전트가 돈다.
    - `action=tests-failed` — FAIL. **워크플로를 띄우지 않는다.** `failed[]` 의 `log`·`tail` 을 보고 고친 뒤 `next` 의 prepare 명령
      (`--round=N+1 --prior=<priorFile>`)으로 다시 시작한다. `findingIds`·`recurrence` 는 워크플로 결과의 것과 같은 계산이다.
+     `priorFile` 에는 `findingIds` 다음에 직전 라운드의 다른 lane id 가 중복 없이 이어진다 — 이번 라운드에 돌지 않은 lane 의 재발 셈이 끊기지 않는다.
      테스트가 PASS 여도 PR 게이트에 결속된 계획의 `how: test` 항목이 `test` 로 지목한 테스트가 실행 목록(inventory)에 없으면 같은
      `tests-failed` 다 — `failed[].rule` 이 `plan-test-not-run`, `planNotRun` 이 그 참조들이고 `tail` 에 그 파일에서 돈 이름이 있다.
      테스트를 추가하거나 이름을 계획과 맞춘다. 계획의 `test` 를 고치면 승인 대상이 바뀌므로 `/plan` 으로 재승인한다(아래 「계획 닫힘 사전 점검」).
@@ -313,7 +314,7 @@ lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 �
 **계획 닫힘 사전 점검.** 계획의 `how: test` 항목은 선택 필드 `test`(`<파일>::<테스트 이름>` 또는 그 목록)로 닫을 테스트를
 지목할 수 있다. PR 게이트(계획 `FOUND`)의 `after-tests` 가 이를 `result.json` 의 inventory 와 기계로 대조한다(`tests-evidence.py plan_tests` 하나):
 대응 없음 → `plan-test-not-run`(위 `tests-failed`), 실패 → 이미 테스트 FAIL 이라 따로 지적하지 않는다, 통과 → 그 항목을 결정론으로 닫아
-tracer 프롬프트에 싣는다(tracer 는 다시 판정하지 않는다). `test` 가 없는 항목·이름 목록이 불완전한 실행(pytest·unittest 등 — `inventoryGaps`)에서
+tracer 프롬프트에 싣는다(tracer 는 다시 판정하지 않는다). `test` 가 없는 항목·이름 목록이 불완전한 실행(pytest·unittest 등, TAP 에 `location` 이 없는 항목이 있는 실행 — `inventoryGaps`)에서
 판단할 수 없는 항목은 전처럼 tracer 가 inventory 로 대응시킨다. 커밋 게이트는 점검하지 않는다. 이름 형식: jest 는 fullName(describe 와 제목을
 공백 한 칸으로), node TAP 은 `suite > test`, meta-test 회귀 명령은 `✅` 줄 글자(또는 그 `<ID>: ` 앞부분)이고 파일은 레포 상대경로다.
 머지 보고(`report pr`)는 verify 축 항목이 전부 결정론으로 닫힌 claim 을 tracer 판정과 무관하게 verify 닫힘으로 센다.
