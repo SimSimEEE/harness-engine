@@ -723,6 +723,8 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
   게이트 1회당 하위 에이전트 **토큰**은 이 로그가 아니라 워크플로 전사(`~/.claude/projects/*/*/subagents/workflows/wf_*/`)에서 센다 —
   `python3 $P/gate-token-measure.py --window NAME:START:END [--window …] [--json]`(또는 `--since`). 판정에 개입하지 않는 관측 도구이고,
   게이트 에이전트 집합은 classify.sh·preflight.js 에서 파생한다. 분모 정의는 출력 첫 줄에 나온다.
+  그 짝으로 lane 별 **실적**(돈 횟수·FAIL/WARNING 비율·blocking·참고 지적 수·blocking 상위 rule)은 워크플로 기록(`workflows/wf_*.json`)에서 센다 —
+  `python3 $P/lane-value-measure.py --window NAME:START:END [--window …] [--tokens] [--json]`. `--tokens` 는 같은 창의 lane 별 총토큰과 blocking 1건당 토큰을 붙인다. 역시 관측 전용이다.
 
 위 두 이벤트는 `receipt.sh` 도 훅도 아닌 **`classify.sh`** 가 직접 남긴다 — 게이트 통과를
 기다리지 않아야 하는 것들이다. `event: hook` 셋은 훅이 남긴다.
