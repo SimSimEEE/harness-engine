@@ -174,7 +174,7 @@ mkdir -p "$EGD/nopy"; ln -sf "$(command -v cat)" "$EGD/nopy/cat"
 egrun "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" "${ON[@]}" PATH="$EGD/nopy"; _e=$(egv); [ "$_e" = "- 0" ] || _bad="$_bad [python3 없음 → $_e]"
 egrun '{"tool_name":"Read","tool_input":{"file_path":"x"}}' "${ON[@]}"; _e=$(egv); [ "$_e" = "- 0" ] || _bad="$_bad [Read → $_e]"
 mkdir -p "$EGD/dirlog"
-printf '%s' "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" | env -u PF_OVERLAY_DIR PF_MAIN_EDIT_GUARD=enforce PF_CONFIG="$EGD/nocfg.json" PF_LOG="$EGD/dirlog" "$EG" > "$EGD/out" 2>"$EGD/err"; _egrc=$?
+printf '%s' "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" | env -u PF_OVERLAY_DIR -u PF_MAIN_EDIT_MAX_LINES PF_MAIN_EDIT_GUARD=enforce PF_CONFIG="$EGD/nocfg.json" PF_LOG="$EGD/dirlog" "$EG" > "$EGD/out" 2>"$EGD/err"; _egrc=$?
 _e=$(egv); [ "$_e" = "deny 0" ] || _bad="$_bad [로그 쓰기 실패 → $_e]"
 [ -z "$_bad" ] && ok "EG13: 깨진 입력·tool_input 문자열·경로 없음 → 통과(stdout 없음, exit 0, error 기록) · python3 없음도 조용 · Read 무시 · 로그 실패해도 판정은 그대로" \
   || ng "EG13: fail-open 이 깨졌다:$_bad" "목록대로"
@@ -222,7 +222,7 @@ ZEG
 EGO="$EGD/inst-ov"; mkdir -p "$EGO/.claude" "$EGD/ovsrc"; printf '{"mainEditGuard":"enforce"}\n' > "$EGD/ovsrc/edit-guard.json"
 HOME="$EGO" CLAUDE_HOME="$EGO/.claude" bash "$_mt_repo/install.sh" --copy --overlay "$EGD/ovsrc" >/dev/null 2>&1
 rm -f "$EGD/log.jsonl"
-printf '%s' "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" | env -u PF_MAIN_EDIT_GUARD -u PF_OVERLAY_DIR -u PF_CONFIG HOME="$EGO" PF_LOG="$EGD/log.jsonl" "$EGO/.claude/hooks/main-edit-guard.sh" > "$EGD/out" 2>"$EGD/err"; _egrc=$?
+printf '%s' "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" | env -u PF_MAIN_EDIT_GUARD -u PF_MAIN_EDIT_MAX_LINES -u PF_OVERLAY_DIR -u PF_CONFIG HOME="$EGO" PF_LOG="$EGD/log.jsonl" "$EGO/.claude/hooks/main-edit-guard.sh" > "$EGD/out" 2>"$EGD/err"; _egrc=$?
 _e=$(egv)
 [ -f "$EGO/.claude/harness-overlay/edit-guard.json" ] && [ "$_e" = "deny 1 deny repo-edit" ] \
   && ok "EG15: install.sh --copy --overlay → edit-guard.json 을 harness-overlay 로 옮기고, 설치본 훅이 config overlayDir 로 그 모드(enforce)를 읽는다" \
