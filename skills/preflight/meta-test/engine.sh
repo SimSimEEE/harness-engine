@@ -127,6 +127,19 @@ printf 'set -o pipefail\nprintf %s "$x" | grep -qF y\necho "$x" | grep -Eq z\npr
 _spn=$(_spq "$MT_ALL" "$MT_DIR"/*.sh "$MT_DIR"/../../hooks/*.sh); _spv=$(_spq "$T/spq.sh")
 [ "$_spn" = 0 ] && [ "$_spv" = 2 ] && ok "pipefail 아래 printf·echo 를 grep -q 로 잇는 자리 0 (here-string 을 쓴다 · 가드는 그 꼴 2곳을 센다)" \
   || ng "pipefail 아래 printf·echo 를 grep -q 로 잇는 자리가 ${_spn}곳 남았다 (가드 자기시험 ${_spv})" "0 · 자기시험 2 — grep -q … <<<\"\$x\" 로 바꿔라"
+# 형태 가드 — `$name` 바로 뒤에 비ASCII 문자(→ ≠ · 등)를 중괄호 없이 붙인 자리 0곳. UTF-8 로캘의 bash 3.2(macOS /bin/bash)는
+#  멀티바이트 문자의 바이트를 변수명으로 읽어 `set -u` 에서 `a\xe2: unbound variable` 로 스위트를 죽인다(LC_ALL=C 에선 멀쩡해서 놓친다).
+#  `${name}→` 로 쓴다. 이 스위트는 `set -u` 를 걸므로 pipefail 유무와 무관하게 전 파일이 대상 — MT_ALL·skills/preflight/*.sh·hooks/*.sh.
+#  바이트 검사는 LC_ALL=C 로 고정한다: C 로캘에서 [ -~] 와 [:cntrl:] 밖의 문자는 0x80 이상 바이트뿐이라 호출자 로캘과 무관하게 같은 답이 나온다.
+#  주석 줄은 _nocode 로 뺀다(주석의 `$T·` 는 무해). 출현 횟수로 센다. 자기시험 줄은 행말 표식으로 뺀다.
+_mbre='[$][A-Za-z_][A-Za-z0-9_]*[^ -~[:cntrl:]]'
+_mbv(){ local f n=0; for f in "$@"; do
+          n=$((n + $(_nocode "$f" | grep -vF '# mb-guard-self' | LC_ALL=C grep -oE -- "$_mbre" | wc -l | tr -d ' '))); done; printf '%s' "$n"; }
+printf 'echo "[$want≠$got]"  # mb-guard-self\n' > "$T/mbv-bad.sh"  # mb-guard-self
+printf 'echo "[$want≠$got]"\necho "$a→$b"\n# $c→ 주석\n' > "$T/mbv-two.sh"  # mb-guard-self
+_mbn=$(_mbv "$MT_ALL" "$MT_DIR"/*.sh "$MT_DIR"/../../hooks/*.sh); _mbb=$(_mbv "$T/mbv-bad.sh"); _mbt=$(_mbv "$T/mbv-two.sh")
+[ "$_mbn" = 0 ] && [ "$_mbb" = 0 ] && [ "$_mbt" = 2 ] && ok "\$name 바로 뒤에 비ASCII 문자를 붙인 자리 0 (\${name} 을 쓴다 · 가드는 그 꼴 2곳을 세고 표식 줄·주석은 안 센다)" \
+  || ng "\$name 바로 뒤에 비ASCII 문자가 붙은 자리가 ${_mbn}곳 남았다 (가드 자기시험 표식 ${_mbb} · 꼴 ${_mbt})" "0 · 표식 0 · 꼴 2 — \${name}→ 로 바꿔라"
 # 줄 단위 정규식은 여러 줄짜리 python 을 못 본다 — 파일 전체에서 짝을 센다. 앞단이 `>` 로 비운
 # 자리마다 python 쪽 `>>` 가 하나씩 있어야 한다. python 이 `>` 로 덮어쓰면 짝이 하나 모자란다.
 # 패턴을 리터럴로 품은 줄(이 가드 자신·위 자기시험)은 행말 표식으로 빼고 센다 — 빼지 않으면

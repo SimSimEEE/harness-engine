@@ -392,7 +392,7 @@ _tw13=$(_twq "$TW/s13.json" 'd["snapshots"], "등록하지 못했다" in d.get("
 _tw13a=$(ls -d "$TW/tmp"/pf-snap.* 2>/dev/null | wc -l | tr -d ' ')
 [ "$_tw13" = "{} True" ] && [ "$_tw13a" = "$_tw13b" ] \
   && ok "TW13: snapshot.sh register 가 실패하면 그 스냅숏을 지우고 snapshotError(등록하지 못했다)로 돌린다" \
-  || ng "TW13: 등록 실패 처리가 다르다 ($_tw13 · pf-snap $_tw13b→$_tw13a)$(_diag "$TW/s13.err")" "{} True · 남은 스냅숏 없음"
+  || ng "TW13: 등록 실패 처리가 다르다 ($_tw13 · pf-snap ${_tw13b}→$_tw13a)$(_diag "$TW/s13.err")" "{} True · 남은 스냅숏 없음"
 # gate-args(옛 인자 경로)는 test-runner 를 고른 분류를 받지 않는다 — run-tests 를 거치지 않은 워크플로는 기록이 거부한다
 TMPDIR="$TW/tmp" bash "$PFR" gate-args "$TW/r13" "$G" > "$TW/ga.out" 2>"$TW/ga.err"; _tw13g=$?
 [ "$_tw13g" = 2 ] && [ ! -s "$TW/ga.out" ] && grep -qF 'prepare' "$TW/ga.err" \
