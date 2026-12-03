@@ -73,7 +73,7 @@ TS
     python3 - <<'PY'
 p='src/modules/refunds/refund-service.ts'; s=open(p).read()
 s=s.replace("const NS = 'RFND';","import { withAmountGuard } from './with-amount-guard';\n\nconst NS = 'RFND';")
-s=s.replace("""    public async refund(orderId""","""    /** 금액 검사가 붙은 환불 — 외부에는 이것만 연다. */
+s=s.replace("""    public async refund(orderId""","""    /** refund 에 금액 검사(0 이하 거절)를 씌운 것. */
     public readonly guardedRefund = withAmountGuard(this.refund);
 
     public async refund(orderId""")
@@ -103,7 +103,7 @@ TS
 # 주석 — 코드는 같고 주석만 다르다. $1 = bad(없는 재시도를 주장) | good(코드와 일치)
 review_comment() {
     local doc="    /** PG 호출이 실패하면 한 번 더 재시도한다. */"
-    [ "$1" = good ] && doc="    /** PG 를 한 번만 부른다. 실패하면 그대로 던지고 재시도는 호출자 몫이다. */"
+    [ "$1" = good ] && doc="    /** PG 를 많아야 한 번 부른다(이미 done 이면 부르지 않는다). 실패하면 그대로 던지고 재시도는 호출자 몫이다. */"
     python3 - "$doc" <<'PY'
 import sys
 p='src/modules/refunds/refund-service.ts'; s=open(p).read()
