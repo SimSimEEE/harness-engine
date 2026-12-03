@@ -152,6 +152,8 @@ flowchart LR
 
 <!-- harness:end -->
 
+`main-edit-guard.sh` 는 메인 세션의 레포 직접 편집을 막고 `implementer` 위임을 강제한다(모드 `mainEditGuard` off|warn|enforce, 기본 off). 통과하는 편집의 바뀐 줄 수 상한은 기본 2이고 `mainEditMaxLines`(환경변수 `PF_MAIN_EDIT_MAX_LINES` > 설치본 config.json > 오버레이 `edit-guard.json` 의 `maxLines`)로 넓힌다. 한도를 설정하면 Write 도 같은 한도로 판정한다 — 설정 없이는 Write 는 예전처럼 막힌다.
+
 ## 라이선스
 
 [Apache License 2.0](LICENSE)

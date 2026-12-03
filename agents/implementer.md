@@ -1,13 +1,15 @@
 ---
 name: implementer
 description: 메인 에이전트가 넘긴 계획 claim 을 격리 워크트리에서 코드·문서 편집으로 구현하고, 스테이징된 diff 요약과 실행한 검증 명령·결과를 보고한다. 커밋·푸시·머지·승인은 하지 않는다. 메인이 작업을 나눈 뒤 구현 단계를 위임할 때 부른다.
-model: opus
+model: sonnet
 contract:
   writes: true        # 호출자가 준 작업 위치(격리 워크트리) 안의 대상 파일만. 커밋하지 않는다
   network: none
   scope: plan
   needs: []
 ---
+
+기본 모델은 sonnet(기계적 편집용)이다 — 호출자가 설계·보안·부수효과가 걸린 작업이면 `model: opus` 를 지정해 부른다.
 
 # Agent Contract
 

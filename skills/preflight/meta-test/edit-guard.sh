@@ -15,10 +15,10 @@ ti.update(json.loads(sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "{}")
 d = {"hook_event_name": "PreToolUse", "tool_name": sys.argv[1], "tool_input": ti, "cwd": sys.argv[5], "session_id": "s1"}
 d.update(json.loads(sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else "{}"))
 print(json.dumps(d))' "$1" "$2" "${3:-}" "${4:-}" "$EGD/repo" 2>"$T/py.err"; }
-# egrun <입력> [VAR=값 ...] — 모드 환경변수·오버레이는 지운 채 시작한다(호출자가 준 것만 쓴다).
+# egrun <입력> [VAR=값 ...] — 모드·한도 환경변수·오버레이는 지운 채 시작한다(호출자가 준 것만 쓴다).
 # 로그는 $EGD/log.jsonl(매번 새로), stdout 은 $EGD/out, stderr 는 $EGD/err, 종료코드는 $_egrc.
 egrun(){ local in="$1"; shift; rm -f "$EGD/log.jsonl"
-  printf '%s' "$in" | env -u PF_MAIN_EDIT_GUARD -u PF_OVERLAY_DIR PF_CONFIG="$EGD/nocfg.json" PF_LOG="$EGD/log.jsonl" "$@" "$EG" > "$EGD/out" 2>"$EGD/err"; _egrc=$?; }
+  printf '%s' "$in" | env -u PF_MAIN_EDIT_GUARD -u PF_MAIN_EDIT_MAX_LINES -u PF_OVERLAY_DIR PF_CONFIG="$EGD/nocfg.json" PF_LOG="$EGD/log.jsonl" "$@" "$EG" > "$EGD/out" 2>"$EGD/err"; _egrc=$?; }
 # egv — 판정 한 줄: "<응답> <로그 outcome> <로그 reason>". 출력 유무만으로 allow 를 판정하지 않는다 —
 # allow 는 로그의 outcome=allow 로 확인한다(CONTRACT: hook-verdict-is-one-function 과 같은 이유).
 # 응답: - (stdout 없음) | deny | warn | broken(<원인>). 로그 줄이 없으면 "0".
@@ -179,17 +179,17 @@ _e=$(egv); [ "$_e" = "deny 0" ] || _bad="$_bad [로그 쓰기 실패 → $_e]"
 [ -z "$_bad" ] && ok "EG13: 깨진 입력·tool_input 문자열·경로 없음 → 통과(stdout 없음, exit 0, error 기록) · python3 없음도 조용 · Read 무시 · 로그 실패해도 판정은 그대로" \
   || ng "EG13: fail-open 이 깨졌다:$_bad" "목록대로"
 
-# EG14 — 로그 필드: 정해진 11개 키, 값은 결정 그대로
+# EG14 — 로그 필드: 정해진 12개 키, 값은 결정 그대로
 egrun "$(egin Edit "$EGD/repo/sub/exists.txt" "$E3")" "${ON[@]}"
 _e=$(python3 -c 'import json,sys,os
 r = json.loads(open(sys.argv[1]).read().splitlines()[-1])
-keys = sorted(r) == sorted(["ts","event","outcome","reason","mode","tool","agentType","sessionId","repo","path","changedLines"])
+keys = sorted(r) == sorted(["ts","event","outcome","reason","mode","tool","agentType","sessionId","repo","path","changedLines","maxLines"])
 print(keys, isinstance(r["ts"], int), r["event"], r["outcome"], r["reason"], r["mode"], r["tool"], r["agentType"], r["sessionId"],
-      os.path.realpath(r["repo"]) == os.path.realpath(sys.argv[2]), r["path"] == sys.argv[3], r["changedLines"])' \
+      os.path.realpath(r["repo"]) == os.path.realpath(sys.argv[2]), r["path"] == sys.argv[3], r["changedLines"], r["maxLines"])' \
   "$EGD/log.jsonl" "$EGD/repo" "$EGD/repo/sub/exists.txt" 2>"$T/py.err")
-[ "$_e" = "True True edit-guard deny repo-edit enforce Edit None s1 True True 3" ] \
-  && ok "EG14: 로그 한 줄 — ts·event=edit-guard·outcome·reason·mode·tool·agentType·sessionId·repo·path·changedLines" \
-  || ng "EG14: 로그 필드가 어긋난다: $_e$(_diag "$T/py.err")" "True True edit-guard deny repo-edit enforce Edit None s1 True True 3"
+[ "$_e" = "True True edit-guard deny repo-edit enforce Edit None s1 True True 3 2" ] \
+  && ok "EG14: 로그 한 줄 — ts·event=edit-guard·outcome·reason·mode·tool·agentType·sessionId·repo·path·changedLines·maxLines" \
+  || ng "EG14: 로그 필드가 어긋난다: $_e$(_diag "$T/py.err")" "True True edit-guard deny repo-edit enforce Edit None s1 True True 3 2"
 
 # EG15 — 등록: settings.hooks.json 의 PreToolUse 에 하나(편집 도구 matcher, Bash 없음, timeout 5), PostToolUse 에는 없다.
 # install.sh 병합은 코드 변경 없이 이 항목을 넣고 반복해도 하나다
@@ -227,3 +227,91 @@ _e=$(egv)
 [ -f "$EGO/.claude/harness-overlay/edit-guard.json" ] && [ "$_e" = "deny 1 deny repo-edit" ] \
   && ok "EG15: install.sh --copy --overlay → edit-guard.json 을 harness-overlay 로 옮기고, 설치본 훅이 config overlayDir 로 그 모드(enforce)를 읽는다" \
   || ng "EG15: 복사 설치의 오버레이 edit-guard.json 이 훅에 닿지 않는다 [$_e]" "harness-overlay/edit-guard.json · deny"
+
+# ---- 바뀐 줄 한도(mainEditMaxLines) — 근거는 DECISIONS.md 2026-12-03 「메인 직접 편집 한도를 설정으로」 ----
+# egm <N> <M> — N줄·M줄 두 Edit 의 MultiEdit 입력. egn <N> — N줄 → N줄 전부 다른 Edit 입력(바뀐 줄 N). egw <N> <파일줄수> — 기존 파일(줄 i = "L<i>")의 앞 N줄만 바꾼 Write content
+egn(){ python3 -c 'import json,sys; n=int(sys.argv[1]); print(json.dumps({"old_string":"\n".join("o%d"%i for i in range(n)),"new_string":"\n".join("n%d"%i for i in range(n))}))' "$1"; }
+egm(){ python3 -c 'import json,sys; print(json.dumps({"edits":[{"old_string":"\n".join("o%d"%i for i in range(int(n))),"new_string":"\n".join("n%d"%i for i in range(int(n)))} for n in sys.argv[1:]]}))' "$@"; }
+egw(){ python3 -c 'import json,sys; n,t=int(sys.argv[1]),int(sys.argv[2]); print(json.dumps({"content":"\n".join(("X%d" if i<n else "L%d")%i for i in range(t))+"\n"}))' "$1" "$2"; }
+python3 -c 'print("".join("L%d\n"%i for i in range(40)),end="")' > "$EGD/repo/sub/big.txt"
+mkdir -p "$EGD/cfgs" "$EGD/ovs"
+_mkcfg(){ printf '{"mainEditMaxLines":%s}\n' "$1" > "$EGD/cfgs/c$2.json"; }
+_mkov(){ mkdir -p "$EGD/ovs/o$2"; printf '{"maxLines":%s}\n' "$1" > "$EGD/ovs/o$2/edit-guard.json"; }
+_mkcfg 30 30; _mkov 30 30; _mkcfg 10 10; _mkov 20 20; _mkcfg 5 5
+_edv(){ egrun "$(egin Edit "$EGD/repo/sub/exists.txt" "$(egn "$1")")" "${ON[@]}" "${@:2}"; printf '%s %s' "$(egv)" "$(egfield maxLines | cut -d' ' -f2)"; }
+
+# EG16 — 설정이 없으면 한도 2 그대로: 2줄 allow, 3줄 deny, 사유는 "2줄 이하", Write 는 예전처럼(기존 deny repo-edit·새 파일 deny new-file), 로그 maxLines=2
+_bad=''
+_e=$(_edv 2); [ "$_e" = "- 1 allow small-edit 2" ] || _bad="$_bad [2줄 → $_e]"
+_e=$(_edv 3); [ "$_e" = "deny 1 deny repo-edit 2" ] || _bad="$_bad [3줄 → $_e]"
+egrun "$(egin Write "$EGD/repo/sub/exists.txt" '{"content":"a\nb\nX\n"}')" "${ON[@]}"; _e=$(egv); [ "$_e" = "deny 1 deny repo-edit" ] || _bad="$_bad [기본 한도 기존 Write 1줄 → $_e]"
+egrun "$(egin Write "$EGD/repo/sub/tiny.txt" '{"content":"x\n"}')" "${ON[@]}"; _e=$(egv); [ "$_e" = "deny 1 deny new-file" ] || _bad="$_bad [기본 한도 새 파일 1줄 → $_e]"
+[ -z "$_bad" ] && ok "EG16: 설정 없음 → 한도 2 불변(2줄 통과·3줄 차단), Write 는 기본에서 예전대로 차단, 로그 maxLines=2" || ng "EG16: 기본 한도 동작이 어긋난다:$_bad" "목록대로"
+
+# EG17 — 한도 30 을 env·config·오버레이 각각으로: 30줄 allow, 31줄 deny, 로그 maxLines=30. 사유 문구도 실제 한도를 말한다
+_bad=''
+for _src in env config overlay; do
+  case "$_src" in env) _a=(PF_MAIN_EDIT_MAX_LINES=30) ;; config) _a=(PF_CONFIG="$EGD/cfgs/c30.json") ;; overlay) _a=(PF_OVERLAY_DIR="$EGD/ovs/o30") ;; esac
+  _e=$(_edv 30 "${_a[@]}"); [ "$_e" = "- 1 allow small-edit 30" ] || _bad="$_bad [$_src 30줄 → $_e]"
+  _e=$(_edv 31 "${_a[@]}"); [ "$_e" = "deny 1 deny repo-edit 30" ] || _bad="$_bad [$_src 31줄 → $_e]"
+done
+_why=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hookSpecificOutput"]["permissionDecisionReason"])' "$EGD/out" 2>"$T/py.err")
+case "$_why" in *'31줄 변경'*'30줄 이하 Edit'*) ;; *) _bad="$_bad [사유 문구 → $_why]" ;; esac
+# MultiEdit 합계도 같은 한도
+egrun "$(egin MultiEdit "$EGD/repo/sub/exists.txt" "$(egm 20 10)")" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; _e=$(egv); [ "$_e" = "- 1 allow small-edit" ] || _bad="$_bad [MultiEdit 20+10 → $_e]"
+egrun "$(egin MultiEdit "$EGD/repo/sub/exists.txt" "$(egm 20 11)")" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; _e=$(egv); [ "$_e" = "deny 1 deny repo-edit" ] || _bad="$_bad [MultiEdit 20+11 → $_e]"
+# replace_all 은 한도와 무관하게 막는다
+egrun "$(egin Edit "$EGD/repo/sub/exists.txt" '{"old_string":"a","new_string":"b","replace_all":true}')" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; _e=$(egv); [ "$_e" = "deny 1 deny replace_all" ] || _bad="$_bad [replace_all → $_e]"
+[ -z "$_bad" ] && ok "EG17: 한도 30 — env·config·오버레이 각각 30줄 통과·31줄 차단, 사유가 실제 한도, MultiEdit 합계 20+10 통과·20+11 차단, replace_all 은 계속 차단" || ng "EG17: 설정 한도가 어긋난다:$_bad" "목록대로"
+
+# EG18 — 우선순위: env(5) > config(10) > 오버레이(20) > 기본 2. 적용된 한도는 로그 maxLines 로 본다
+_bad=''
+_pm(){ local e; e=$(_edv 1 "${@:2}" | cut -d' ' -f5); [ "$e" = "$1" ] || _bad="$_bad [${*:2} → $e 기대 $1]"; }
+_pm 5  PF_MAIN_EDIT_MAX_LINES=5 PF_CONFIG="$EGD/cfgs/c10.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 10 PF_CONFIG="$EGD/cfgs/c10.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 20 PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 2  PF_CONFIG="$EGD/nocfg.json"
+# 설치본 config 가 가리키는 오버레이(overlayDir)도 오버레이 단계다
+printf '{"overlayDir":"%s"}\n' "$EGD/ovs/o20" > "$EGD/cfgs/cov.json"; _pm 20 PF_CONFIG="$EGD/cfgs/cov.json"
+[ -z "$_bad" ] && ok "EG18: 한도 우선순위 — env > config > 오버레이(PF_OVERLAY_DIR·overlayDir) > 기본 2 (로그 maxLines)" || ng "EG18: 한도 우선순위가 어긋난다:$_bad" "5 / 10 / 20 / 2 / 20"
+
+# EG19 — 잘못된 값(정수 아님·음수·실수·불리언·빈 문자열)은 무시하고 다음 단계로 내려간다. 무시한 출처는 maxLinesIgnored 에 남는다. 0 은 유효하다
+_bad=''
+printf '{"mainEditMaxLines":2.5}\n' > "$EGD/cfgs/cf.json"; printf '{"mainEditMaxLines":true}\n' > "$EGD/cfgs/cb.json"; printf '{"mainEditMaxLines":-4}\n' > "$EGD/cfgs/cn.json"
+printf '{"mainEditMaxLines":"abc"}\n' > "$EGD/cfgs/cs.json"; printf '{"mainEditMaxLines":"7"}\n' > "$EGD/cfgs/c7s.json"
+_pm 10 PF_MAIN_EDIT_MAX_LINES=abc PF_CONFIG="$EGD/cfgs/c10.json"
+_pm 10 PF_MAIN_EDIT_MAX_LINES=-3 PF_CONFIG="$EGD/cfgs/c10.json"
+_pm 10 PF_MAIN_EDIT_MAX_LINES=2.5 PF_CONFIG="$EGD/cfgs/c10.json"
+_pm 20 PF_CONFIG="$EGD/cfgs/cf.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 20 PF_CONFIG="$EGD/cfgs/cb.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 20 PF_CONFIG="$EGD/cfgs/cn.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 20 PF_CONFIG="$EGD/cfgs/cs.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+_pm 7  PF_CONFIG="$EGD/cfgs/c7s.json"
+_pm 10 PF_MAIN_EDIT_MAX_LINES= PF_CONFIG="$EGD/cfgs/c10.json"
+mkdir -p "$EGD/ovs/obad"; printf '{"maxLines":"x"}\n' > "$EGD/ovs/obad/edit-guard.json"
+_pm 2  PF_MAIN_EDIT_MAX_LINES=abc PF_CONFIG="$EGD/cfgs/cn.json" PF_OVERLAY_DIR="$EGD/ovs/obad"
+_e=$(egfield maxLinesIgnored); [ "$_e" = "1 ['env', 'config', 'overlay']" ] || _bad="$_bad [무시한 출처 기록 → $_e]"
+_e=$(_edv 1 PF_MAIN_EDIT_MAX_LINES=0); [ "$_e" = "deny 1 deny repo-edit 0" ] || _bad="$_bad [한도 0 에서 1줄 → $_e]"
+printf '{"mainEditMaxLines":0}\n' > "$EGD/cfgs/c0.json"; _pm 0 PF_CONFIG="$EGD/cfgs/c0.json" PF_OVERLAY_DIR="$EGD/ovs/o20"
+[ -z "$_bad" ] && ok "EG19: 잘못된 값 무시 후 다음 단계로(env·config·오버레이 각 단계, \"7\" 문자열은 7), maxLinesIgnored 기록, 0 은 유효(1줄도 차단)" || ng "EG19: 잘못된 값 처리가 어긋난다:$_bad" "목록대로"
+
+# EG20 — Write 는 한도가 설정돼 있을 때만 한도로 판정한다(기존 파일 = 현재 내용과의 바뀐 줄 수, 새 파일 = content 줄 수)
+_bad=''
+_wv(){ egrun "$(egin Write "$1" "$2")" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; printf '%s %s' "$(egv)" "$(egfield changedLines | cut -d' ' -f2)"; }
+_e=$(_wv "$EGD/repo/sub/big.txt" "$(egw 30 40)"); [ "$_e" = "- 1 allow small-write 30" ] || _bad="$_bad [기존 40줄 중 30줄 변경 → $_e]"
+_e=$(_wv "$EGD/repo/sub/big.txt" "$(egw 31 40)"); [ "$_e" = "deny 1 deny repo-edit 31" ] || _bad="$_bad [31줄 변경 → $_e]"
+_e=$(_wv "$EGD/repo/sub/big.txt" '{"content":"x\n"}'); [ "$_e" = "deny 1 deny repo-edit 40" ] || _bad="$_bad [40줄 파일을 1줄로 덮어쓰기(삭제 40) → $_e]"
+_e=$(_wv "$EGD/repo/sub/big.txt" "$(egw 0 40)"); [ "$_e" = "- 1 allow small-write 0" ] || _bad="$_bad [동일 내용 Write → $_e]"
+_e=$(_wv "$EGD/repo/sub/new30.txt" "$(egw 30 30)"); [ "$_e" = "- 1 allow small-new-file 30" ] || _bad="$_bad [새 파일 30줄 → $_e]"
+_e=$(_wv "$EGD/repo/sub/new31.txt" "$(egw 31 31)"); [ "$_e" = "deny 1 deny new-file 31" ] || _bad="$_bad [새 파일 31줄 → $_e]"
+_e=$(_wv "$EGD/repo/deepnew/x/y.txt" '{"content":"one\n"}'); [ "$_e" = "- 1 allow small-new-file 1" ] || _bad="$_bad [없는 디렉터리 새 파일 → $_e]"
+# 읽지 못하는 기존 경로(디렉터리) — 줄 수를 모르니 allow 하지 않는다. 훅은 조용히 deny(repo-edit) 로 끝난다
+_e=$(_wv "$EGD/repo/sub" '{"content":"x\n"}'); [ "$_e" = "deny 1 deny repo-edit None" ] || _bad="$_bad [읽을 수 없는 기존 경로 → $_e]"
+# content 가 문자열이 아니면 판정 근거가 없다 — 기존 규칙대로 deny
+egrun "$(egin Write "$EGD/repo/sub/exists.txt" '{"content":5}')" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; _e=$(egv); [ "$_e" = "deny 1 deny repo-edit" ] || _bad="$_bad [content 숫자 → $_e]"
+# 한도를 오버레이·config 로 줘도 같다
+egrun "$(egin Write "$EGD/repo/sub/new30.txt" "$(egw 30 30)")" "${ON[@]}" PF_CONFIG="$EGD/cfgs/c30.json"; _e=$(egv); [ "$_e" = "- 1 allow small-new-file" ] || _bad="$_bad [config 한도 새 파일 → $_e]"
+egrun "$(egin Write "$EGD/repo/sub/new30.txt" "$(egw 30 30)")" "${ON[@]}" PF_OVERLAY_DIR="$EGD/ovs/o30"; _e=$(egv); [ "$_e" = "- 1 allow small-new-file" ] || _bad="$_bad [오버레이 한도 새 파일 → $_e]"
+# NotebookEdit 는 한도와 무관하게 차단
+egrun "$(egin NotebookEdit "$EGD/repo/nb.ipynb" '{"new_source":"x"}')" "${ON[@]}" PF_MAIN_EDIT_MAX_LINES=30; _e=$(egv); [ "$_e" = "deny 1 deny repo-edit" ] || _bad="$_bad [NotebookEdit → $_e]"
+[ -z "$_bad" ] && ok "EG20: Write(한도 설정 시) — 기존 파일은 diff 줄 수(30 통과·31 차단·삭제도 셈), 새 파일은 content 줄 수(30 통과·31 차단), 읽을 수 없는 경로·비문자열 content 는 deny, NotebookEdit 차단" || ng "EG20: Write 한도 판정이 어긋난다:$_bad" "목록대로"
