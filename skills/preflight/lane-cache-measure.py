@@ -34,6 +34,8 @@ usage: lane-cache-measure.py [--log <경로>] [--since YYYY-MM-DD] [--include-fi
   testsReuse          prepare 가 남긴 `event=tests-reuse` 를 분류 runNonce 로 한 번씩 센다 — kind 별 used / notUsed(사유별).
                       PR 게이트의 적중률 = pr.used / (pr.used + pr.notUsed 합)
   recordsTestsReused  기록된 record 중 `testsVia == "run-tests-reuse"`(재사용 증거로 기록) 수. testsVia 별 수는 recordsTestsVia
+  reviewReuse         같은 셈을 `event=review-reuse`(code-reviewer 재사용 판정, DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」)로 낸다.
+  recordsReviewReused 기록된 record 중 `reviewVia == "review-reuse"` 수
 
 PASS 결합 규칙 (record 이벤트에는 라운드를 가리키는 키가 없다):
   record 이벤트(`event=record, outcome=recorded`)의 `laneDetail[lane].status == "PASS"` 를 그 record 와 같은
@@ -102,6 +104,10 @@ def _is_fixture(repo):
     return isinstance(repo, str) and repo.startswith(FIXTURE_PREFIXES)
 
 
+# 재사용 판정 이벤트 → 셈 이름 접두사. tests-reuse 는 test-runner(#58), review-reuse 는 code-reviewer
+REUSE_EVENTS = {'tests-reuse': 'testsReuse', 'review-reuse': 'reviewReuse'}
+
+
 def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_lib):
     stats = collections.defaultdict(lambda: {v: {'rounds': 0, 'hitAny': 0, 'hitPass': 0, 'hitWaived': 0,
                                                  'hitPassBy': collections.Counter(),
@@ -117,8 +123,10 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
     pairs = collections.defaultdict(dict)         # 라운드 키 -> {(lane, variant): hitPass 여부} — 시간 가중용
     timed = set()                                 # durSec 를 이미 더한 라운드 키
     n = collections.Counter()
-    reuse = collections.defaultdict(lambda: {'used': 0, 'notUsed': collections.Counter()})   # kind -> 재사용 판정
-    reuse_seen = set()                            # 분류 runNonce — 같은 분류의 판정은 한 번만 센다
+    # 재사용 판정 — 이벤트(tests-reuse · review-reuse)마다 kind -> {used, notUsed}. 같은 분류(runNonce)의 판정은 이벤트마다 한 번만 센다
+    reuse = {x: collections.defaultdict(lambda: {'used': 0, 'notUsed': collections.Counter()}) for x in REUSE_EVENTS}
+    reuse_seen = set()                            # (이벤트, 분류 runNonce)
+    review_via = collections.Counter()            # record 의 reviewVia
     tests_via = collections.Counter()             # record 의 testsVia
     for raw in lines:
         if not raw.strip():
@@ -138,13 +146,14 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                 n['fixtureSkipped'] += 1
             continue
         ev = e.get('event')
-        if ev == 'tests-reuse':
-            rn = e.get('runNonce') or ('event', n['testsReuseEvents'])
-            n['testsReuseEvents'] += 1
+        if ev in REUSE_EVENTS:
+            cname = REUSE_EVENTS[ev] + 'Events'
+            rn = (ev, e.get('runNonce') or ('event', n[cname]))
+            n[cname] += 1
             if rn in reuse_seen:
                 continue
             reuse_seen.add(rn)
-            r_ = reuse[str(e.get('kind'))]
+            r_ = reuse[ev][str(e.get('kind'))]
             if e.get('outcome') == 'used':
                 r_['used'] += 1
             else:
@@ -197,6 +206,8 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
             n['records'] += 1
             if e.get('testsVia'):
                 tests_via[str(e['testsVia'])] += 1
+            if e.get('reviewVia'):
+                review_via[str(e['reviewVia'])] += 1
             ev_ = e.get('evidence') if isinstance(e.get('evidence'), dict) else {}
             if any(_dur(x) is not None for x in ev_.values()):
                 n['recordsWithDurSec'] += 1
@@ -257,10 +268,12 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
     time_savings = {v: {'hitPassSec': tot[v]['hitPassSec'], 'denominatorSec': tot[v]['durSec'], 'pairs': tot[v]['durPairs'],
                         'ratio': (tot[v]['hitPassSec'] / tot[v]['durSec']) if tot[v]['durSec'] else None}
                     for v in VARIANTS} if timed_ok else None
-    tests_reuse = {k: {'used': v['used'], 'notUsed': dict(v['notUsed']), 'decisions': v['used'] + sum(v['notUsed'].values())}
-                   for k, v in sorted(reuse.items())}
-    return {'counts': dict(n), 'lanes': lanes, 'testsReuse': tests_reuse,
+    def _reuse_out(ev):
+        return {k: {'used': v['used'], 'notUsed': dict(v['notUsed']), 'decisions': v['used'] + sum(v['notUsed'].values())}
+                for k, v in sorted(reuse[ev].items())}
+    return {'counts': dict(n), 'lanes': lanes, 'testsReuse': _reuse_out('tests-reuse'),
             'recordsTestsReused': tests_via.get('run-tests-reuse', 0), 'recordsTestsVia': dict(tests_via),
+            'reviewReuse': _reuse_out('review-reuse'), 'recordsReviewReused': review_via.get('review-reuse', 0),
             'total': {v: {**tot[v], 'hitPassBy': dict(tot[v]['hitPassBy'])} for v in VARIANTS},
             'estimatedSavings': savings, 'estimatedTimeSavings': time_savings, 'laneErrors': dict(errors)}
 
@@ -287,6 +300,11 @@ def report(res):
     if res.get('recordsTestsVia'):
         out.append(f"재사용 증거로 기록된 record {res['recordsTestsReused']} · testsVia 별 "
                    + ', '.join(f'{k} {v}' for k, v in sorted(res['recordsTestsVia'].items())))
+    for k, v in (res.get('reviewReuse') or {}).items():
+        out.append(f"code-reviewer 재사용({k}) = used {_fmt_ratio(v['used'], v['decisions'])} · 안 쓴 사유 "
+                   + (', '.join(f'{r} {x}' for r, x in sorted(v['notUsed'].items())) or '없음'))
+    if res.get('recordsReviewReused'):
+        out.append(f"리뷰 재사용으로 기록된 record {res['recordsReviewReused']}")
     if not c.get('roundsWithLaneInputs'):
         out.append('laneInputs 있는 라운드 0 — 셀 것이 없다')
         return '\n'.join(out)

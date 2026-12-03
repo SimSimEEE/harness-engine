@@ -7,12 +7,14 @@ export const meta = {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // args: { repo, mode, classification | (classificationScript + classificationSha256), baseline?, round?, prBodyFile?, runId?, autoRecord?,
-//         snapshots?, snapshotError?, tests?, testsFallback? }
+//         snapshots?, snapshotError?, tests?, testsFallback?, reviewReuse? }
 //   snapshots 는 preflight-run.sh prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}, snapshotError 는 만들지 못한 첫 사유다.
 //   tests 는 결정론 테스트 실행(run-tests.sh)이 PASS 로 끝난 뒤 preflight-run.sh after-tests 가 넣는 {nonce, resultSha256, script, sha256} —
 //   PR 게이트가 커밋 게이트 결과를 재사용하면 prepare 가 바로 넣고 reusedFrom {nonce, mode, receipt} 가 더해진다(표시 via run-tests-reuse) —
 //   있으면 test-runner 에이전트·기준선 에이전트를 부르지 않고 그 결과로 lane 을 합성한다(아래 tests-synth). testsFallback 은 러너를 정하지
 //   못한 실행의 표시라 정보일 뿐이다(test-runner 에이전트가 돈다).
+//   reviewReuse 는 PR 게이트 prepare 가 커밋 게이트의 code-reviewer PASS 를 재사용할 때 넣는 {nonce, forRunNonce, receipt} 다 — 있으면
+//   code-reviewer 에이전트를 부르지 않고 재사용 lane 을 합성한다(아래 review-synth, 표시 via review-reuse).
 //   classification 은 classify.sh 의 출력 그대로다. 이 워크플로는 lane 을 **고르지 않는다** —
 //   고르는 일은 결정론적 스크립트의 몫이고, 여기서는 실행·집계만 한다.
 //   분류 JSON 이 커서 인라인으로 못 넘기면 SKILL.md 의 pf_gate_args 가 내는 classificationScript(데이터 스크립트
@@ -286,6 +288,30 @@ async function loadTests(t, workflowFn, c) {
 // 결정론 테스트 실행 결과 — 있으면 test-runner 는 합성 lane 이다. 실패는 lane 하나의 ERROR 다(워크플로 전체를 멈추지 않는다).
 const testsIn = await loadTests(args?.tests, o => workflow(o), cls);
 const TESTS_DET = testsIn != null;
+// ── 커밋 게이트 리뷰 결과 재사용 (DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」).
+// args.reviewReuse 는 메인이 옮겨 적는 값이라 결속만 본다 — 이 분류의 것인가(forRunNonce = 분류 runNonce)·code-reviewer 를 골랐나.
+// 재사용 조건은 기록 단계(receipt.sh → tests-evidence.py review_reuse_check)가 다시 계산한다(CONTRACT: review-reuse-is-one-function).
+// 어긋나면 합성하지 않고 그 lane 을 결과 없음(ERROR)으로 둔다 — test-runner 재사용과 같이 에이전트로 되돌아가지 않는다(prepare 부터 다시).
+// CONTRACT: review-synth-bound-to-classification
+function loadReviewReuse(rv, c) {
+    if (rv == null) return null;
+    if (!rv || typeof rv !== 'object' || typeof rv.nonce !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(rv.nonce))
+        return { error: 'args.reviewReuse 가 {nonce, forRunNonce, receipt} 꼴이 아니다 — prepare 출력 그대로 넘겨라' };
+    if (rv.forRunNonce !== c?.runNonce)
+        return { error: `다른 분류의 재사용이다 (forRunNonce ${rv.forRunNonce} != 분류 runNonce ${c?.runNonce}) — 이 라운드의 prepare 출력을 넘겨라` };
+    if (!Object.prototype.hasOwnProperty.call(c?.selected ?? {}, 'code-reviewer'))
+        return { error: 'code-reviewer 를 고르지 않은 분류에 리뷰 재사용이 실렸다' };
+    const reusedFrom = { nonce: rv.nonce, mode: 'commit', receipt: rv.receipt ?? null };
+    return {
+        nonce: rv.nonce,
+        report: {
+            lane: 'code-reviewer', verdict: 'PASS', findings: [], via: 'review-reuse', nonce: rv.nonce, reusedFrom,
+            metrics: `재사용: 커밋 게이트 리뷰 PASS (분류 runNonce ${rv.nonce} — 같은 리뷰 입력 d·리뷰 엔진·리뷰 지시, 지적 0). 리뷰어를 부르지 않았다`,
+        },
+    };
+}
+const reviewIn = loadReviewReuse(args?.reviewReuse, cls);
+let reviewSynthUsed = false;
 // 합성 분기를 탔는가 — 표시는 이 플래그로 단다. 런타임은 thunk 결과를 복사해 넘기므로 객체 동일성(r === testsIn.report)으로 가르면 늘 거짓이다.
 //  TESTS_DET 이면 runGateLane 이 test-runner 에이전트를 부르기 전에 돌아가므로 그 lane 결과의 출처는 합성뿐이다.
 let testsSynthUsed = false;
@@ -1424,6 +1450,17 @@ async function upstreamBlock(lane) {
 }
 
 async function runGateLane(lane) {
+    // 커밋 게이트 리뷰 재사용 — 리뷰어를 부르지 않는다. 결속이 어긋났으면 결과 없음(ERROR)이다.
+    if (lane === 'code-reviewer' && reviewIn) {
+        if (reviewIn.error) {
+            log(`code-reviewer 재사용 결과를 쓰지 않는다 — ${reviewIn.error}`);
+            laneNotRun[lane] = `커밋 게이트 리뷰 재사용을 받지 못했다 — ${reviewIn.error}`;
+            return null;
+        }
+        log(`code-reviewer: 커밋 게이트 리뷰 PASS 를 재사용한다 (분류 runNonce ${reviewIn.nonce}, 같은 리뷰 입력·지적 0)`);
+        reviewSynthUsed = true;
+        return reviewIn.report;
+    }
     // 결정론 실행이 있으면 test-runner 는 에이전트를 부르지 않는다 — 합성 보고가 결과이고, 결속이 어긋났으면 결과 없음(ERROR)이다.
     if (lane === 'test-runner' && TESTS_DET) {
         if (testsIn.error) {
@@ -1611,6 +1648,8 @@ for (const [lane, r] of pairs) {
     // 결정론 실행으로 합성한 lane 은 표시를 단다 — 기록이 이 표시로 메인 세션 전사의 실행 증거를 검증한다(receipt.sh tests-evidence-by-marker)
     //  표시 값은 결과 객체가 아니라 워크플로가 검증한 testsIn 에서 온다 — 에이전트가 구조화 출력에 via 를 적어도 표시가 되지 않는다.
     if (lane === 'test-runner' && TESTS_DET && testsSynthUsed && !testsIn.error) Object.assign(lanes[lane], { via: testsIn.via, nonce: testsIn.nonce });
+    // 리뷰 재사용 lane 도 같다 — 표시는 검증한 reviewIn 에서 온다. 기록이 이 표시로 재사용 조건을 다시 계산한다(receipt.sh review-reuse-by-marker)
+    if (lane === 'code-reviewer' && reviewIn && reviewSynthUsed && !reviewIn.error) Object.assign(lanes[lane], { via: 'review-reuse', nonce: reviewIn.nonce });
 }
 for (const [lane, reason] of Object.entries(notSelected)) {
     lanes[lane] = { status: 'SKIPPED', reason };
@@ -1774,7 +1813,8 @@ const receiptLanes = Object.fromEntries(
         ...(v.reason ? { reason: v.reason } : {}),
         // 결정론 실행 표시 — 기록이 이것으로 run-tests 증거를 검증한다(receipt.sh CONTRACT: tests-evidence-by-marker)
         //  재사용이면 via run-tests-reuse 이고 nonce 는 커밋 게이트 실행의 것이다 — 기록이 재사용 조건을 다시 계산한다
-        ...(v.via === 'run-tests' || v.via === 'run-tests-reuse' ? { via: v.via, nonce: v.nonce } : {}),
+        //  리뷰 재사용이면 via review-reuse 이고 nonce 는 커밋 게이트 분류의 runNonce 다 — 기록이 재사용 조건을 다시 계산한다
+        ...(v.via === 'run-tests' || v.via === 'run-tests-reuse' || v.via === 'review-reuse' ? { via: v.via, nonce: v.nonce } : {}),
     }]),
 );
 

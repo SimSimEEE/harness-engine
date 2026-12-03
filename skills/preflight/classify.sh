@@ -1419,9 +1419,12 @@ def _round_digest():
 _rdig, _rextra = _round_digest()
 
 # CONTRACT: lane-inputs-log-only
-# lane 별 입력 다이제스트 — lane 캐시(같은 입력이면 다시 돌리지 않음)의 적중률을 재려고 round 이벤트에만 싣는다.
+# lane 별 입력 다이제스트 — lane 캐시(같은 입력이면 다시 돌리지 않음)의 적중률을 재려고 round 이벤트에 싣는다.
 # 분류 artifact·stdout 에는 넣지 않는다: artifact 의 sha256 이 워크플로 인자·영수증 대조에 쓰여 거기 번진다.
-# 판정에 쓰지 않는다. 계산이 실패하면 그 lane 에 error 를 남기고 stderr 로 알린 뒤 분류는 그대로 간다.
+# 같은 값을 gitdir 사이드카(claude-preflight.lane-inputs.json — 이 분류의 runNonce·classificationId 와 함께)에도 쓴다. 읽는 곳은
+#  code-reviewer 재사용(tests-evidence.py lane_inputs) 하나다 — 키를 다시 계산하지 않고 이 함수의 값을 쓴다(DECISIONS.md 2026-12-03
+#  「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」). 분류 판정에는 쓰지 않는다. 계산이 실패하면 그 lane 에 error 를 남기고 stderr 로 알린 뒤
+#  분류는 그대로 간다(사이드카의 그 lane 도 error 라 재사용하지 않는다).
 # 대상: commit·all 은 인덱스, pr 은 HEAD. 기준: commit·all 은 HEAD, pr 은 merge-base. 없는 경로·기준은 '-'.
 # t 는 대상만, d 는 기준+대상(리뷰어는 diff 를 본다). 모든 해시에 ENGINE_VERSION 과 lane 정의 파일 내용을 섞는다.
 # basis 와 그 근거는 DECISIONS.md 2026-11-30 「lane 입력 다이제스트」. 집계는 lane-cache-measure.py.
@@ -1646,4 +1649,14 @@ except Exception as e:
     print(f'classify artifact 기록 실패: {e}', file=sys.stderr)
 else:
     print(f'classify-sha256: {hashlib.sha256(_bytes).hexdigest()}', file=sys.stderr)
+
+# laneInputs 사이드카 (CONTRACT: lane-inputs-log-only) — 이 분류의 runNonce·classificationId 로 묶는다. 다른 세션이 분류를 덮으면 runNonce 가
+#  달라져 읽는 쪽이 버린다. 실패는 분류를 막지 않는다(재사용만 안 된다).
+try:
+    _lip = os.path.join(os.environ['GITDIR'], 'claude-preflight.lane-inputs.json')
+    Path(_lip + '.tmp').write_text(_json_out({'runNonce': _payload_obj['runNonce'], 'classificationId': classification_id,
+                                              'mode': MODE, 'laneInputs': _linputs}) + '\n', encoding='utf-8', errors='surrogateescape')
+    os.replace(_lip + '.tmp', _lip)
+except Exception as e:
+    print(f'laneInputs 사이드카 기록 실패: {e}', file=sys.stderr)
 PY

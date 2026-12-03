@@ -14,6 +14,8 @@
 #     {"action":"recorded","via":"fast-path","repo","mode":"commit","selected":[],"summary":[…],"next":<커밋 명령 안내>}
 #     {"action":"workflow","scriptPath":<preflight.js>,"args":{repo,mode,round,classificationScript,classificationSha256,
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
+#     PR 게이트가 커밋 게이트의 code-reviewer PASS 를 재사용하면 args.reviewReuse {nonce, forRunNonce, receipt} 가 더해진다(review_gate —
+#       tests-evidence.py review_reuse_check). code-reviewer 를 고른 분류의 출력(workflow·run-tests)에는 reviewReuse {used, fromNonce|reason} 가 있다.
 #   scriptPath 는 심링크를 푼 preflight.js 다. PF_CLS_DIR 가 있으면 그 폴더에 복사한 사본이다(Workflow 가 읽을 수 있는 자리).
 #   분류의 snapshot.checkout 이 참이면 args 에 snapshots·snapshotError 가 더해진다(아래 snapshots 와 같은 값).
 #     {"action":"run-tests","nonce","startCmd","waitCmd","afterCmd","selected","summary","next"}
@@ -414,6 +416,7 @@ if sub == 'plan':
     write_atomic(c['resultDir'] + '.prepare.json', json.dumps(state, ensure_ascii=False).encode('utf-8'))
     out({'action': 'run-tests', 'nonce': nonce, 'startCmd': c['start'], 'waitCmd': c['wait'], 'afterCmd': c['after'],
          'selected': wfo['selected'], 'summary': wfo['summary'], 'testsReuse': reuse_line(rc),
+         **({'reviewReuse': wfo['reviewReuse']} if 'reviewReuse' in wfo else {}),
          'next': 'startCmd 를 한 번 실행하고, waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 같은 글자로 반복해라 — 호출마다 별도 Bash 호출로, '
                  'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고 결과 디렉터리를 셸로 '
                  '만지지 마라(기록 단계가 전사에서 글자 그대로 대조한다).'})
@@ -534,6 +537,13 @@ else:
         args['priorFindings'] = json.load(open(kv['prior']))
     if kv.get('snaps'):
         args.update(json.load(open(kv['snaps'])))
+    # 커밋 게이트 리뷰 재사용(review_gate) — 쓰면 args.reviewReuse 로 워크플로에 넘긴다(preflight.js 가 code-reviewer 를 합성한다)
+    rv = json.load(open(kv['review'])) if kv.get('review') else None
+    if rv and rv.get('used'):
+        args['reviewReuse'] = {'nonce': rv['nonce'], 'forRunNonce': rv['forRunNonce'], 'receipt': rv.get('receipt')}
+    if rv and rv.get('reason') != 'not-selected':
+        out['reviewReuse'] = ({'used': True, 'fromNonce': rv['nonce']} if rv.get('used')
+                              else {'used': False, 'reason': rv.get('reason'), 'detail': rv.get('detail')})
     out['args'] = args
 out['selected'] = plan['selected']
 out['summary'] = plan['summary']
@@ -556,6 +566,38 @@ if pf_fast_eligible "$mode" ${cls_args[@]+"${cls_args[@]}"} \
     exit $?
 fi
 
+# 커밋 게이트 리뷰 결과 재사용 판정 — tests-evidence.py review_reuse_check 하나다(CONTRACT: review-reuse-is-one-function). 기록 단계가 같은
+#  함수를 다시 돌린다. 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
+#  판정은 관측 로그 event review-reuse 로 남긴다(code-reviewer 를 고른 분류만 — lane-cache-measure.py 가 센다). 로그 실패는 넘어간다.
+review_gate() {
+    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" <<'PY'
+import json, os, subprocess, sys, time
+top, clsf, outf = sys.argv[1:4]
+cls = json.load(open(clsf))
+p = subprocess.run(['python3', '-B', os.environ['TEV'], 'review-reuse-check', top], input=json.dumps(cls), capture_output=True, text=True)
+try:
+    rc = json.loads(p.stdout) if p.returncode == 0 else None
+except ValueError:
+    rc = None
+if not isinstance(rc, dict):
+    rc = {'used': False, 'reason': 'checker-failed', 'detail': (p.stderr or '').strip()[-200:]}
+rc['forRunNonce'] = cls.get('runNonce')
+if rc.get('reason') != 'not-selected':
+    try:
+        rec = {'ts': int(time.time()), 'event': 'review-reuse', 'outcome': 'used' if rc.get('used') else 'not-used',
+               'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
+               'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
+               'runNonce': cls.get('runNonce'), 'reason': rc.get('reason'), 'fromNonce': rc.get('nonce')}
+        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+json.dump(rc, open(outf, 'w'), ensure_ascii=False)
+PY
+}
+review_gate "$top" "$tmp/cls.json" "$tmp/review.json" \
+    || echo '{"used":false,"reason":"checker-failed","detail":"review_gate 실패"}' > "$tmp/review.json"
+
 dir="${PF_CLS_DIR:-$gd}"
 python3 "$P/cls-data-script.py" "$top" "$gd/claude-preflight.classify.json" "$sha" "$dir" > "$tmp/keys.json" || exit $?
 wf=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$P/preflight.js") || exit 1
@@ -571,10 +613,10 @@ make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
 if [ "$(tests_det "$tmp/cls.json")" = 1 ]; then
     # test-runner 를 골랐다 — 워크플로 인자는 상태 파일에 두고 run-tests 행동을 낸다. 워크플로는 after-tests 가 낸다.
     emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
-        "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" > "$tmp/wf.json" || exit 1
+        "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" "review=$tmp/review.json" > "$tmp/wf.json" || exit 1
     tests_gate plan "$top" "$tmp/cls.json" "$tmp/wf.json" "$dir" \
         "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"})"
     exit $?
 fi
 emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
-    "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json"
+    "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" "review=$tmp/review.json"
