@@ -4143,11 +4143,16 @@ python3 - "$FE" <<'PY' && [ "$_frc" -eq 0 ] && ok "flip prepare: 입력마다 �
 import json, sys, os
 o = sys.argv[1]; m = json.load(open(os.path.join(o, 'manifest.json')))
 # test-runner 입력(node-*·overlay-hooks-*)은 없다 — 결정론 실행기가 판정하므로 meta-test/run-tests.sh 로 옮겼다(2026-12-02).
+# 각 입력의 기대 판정은 fixtures/<이름>.sh 가 쓰는 expect.json 이다.
 assert set(m['fixtures']) == {'refund-retry-double', 'refund-amount-guard', 'body-gate-terms', 'vault-status-enum',
                               'vault-clean-note', 'vault-multi-defect', 'vault-date-format', 'vault-lookalike-clean',
                               'branch-type-not-allowed', 'commit-missing-type-prefix', 'commit-korean-subject', 'body-missing-verification',
                               'body-gate-paraphrase', 'body-gate-flow-narration', 'body-english-test-plan-heading', 'body-benign-check-words',
-                              'branch-refact-type-ok'}, m['fixtures'].keys()
+                              'branch-refact-type-ok',
+                              'finish-before-apply', 'finish-after-apply', 'empty-destroy-block', 'guard-wrapper-drops-this',
+                              'guard-wrapper-keeps-this', 'list-owner-query-param', 'empty-every-skips-alert',
+                              'empty-checked-before-every', 'comment-claims-retry', 'comment-matches-code',
+                              'reconnect-rewrites-others', 'unconditional-write-after-check', 'regex-matches-submodule'}, m['fixtures'].keys()
 for n, f in m['fixtures'].items():
     a = json.load(open(f['args'])); c = a['classification']
     assert set(c['selected']) == set(f['expect']), (n, c['selected'])
