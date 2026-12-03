@@ -989,6 +989,32 @@ print(n, bad)
 EOF
 ```
 
+### 토큰 절감 0단계 — lane 실적 기준선
+목적: 게이트 토큰을 줄이는 변경(lane 생략·축소·캐시 등)이 결함을 잡는 능력을 깎지 않았는지 보려면, 변경 전후의 lane 별 실적(돈 횟수·FAIL/WARNING 비율·blocking 지적 수)과
+비용(lane 별 총토큰)을 **같은 창**으로 나란히 봐야 한다. 비용 쪽은 `gate-token-measure.py` 가 있고, 실적 쪽 짝이 `lane-value-measure.py` 다 — 둘 다 관측 도구이고 판정·게이트에 개입하지 않는다.
+- **재현**: `python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-02 --tokens` (변경 뒤에는 `--window B:<변경일>:<재측정일>` 을 하나 더 준다).
+  분모는 출력 첫 줄 — lanes 가 있는 preflight 워크플로 기록(wf_*.json) 하나가 게이트 1회, lane 이 돈 것은 status 가 SKIPPED 가 아닌 것, 비율은 (FAIL+WARNING)/돈 횟수.
+- **읽는 법**: lane 을 줄인 뒤 그 lane 의 blocking 지적이 사라졌는지 다른 lane 으로 옮겨 갔는지(상위 rule 이 다른 lane 에 새로 생겼는지), 「blocking 1건당 토큰」이 내려갔는지를 같이 본다.
+  blocking 이 0 인 lane(secret-scanner·crossrepo-impact)은 이 구간에서 막은 것이 없다는 뜻이지 쓸모가 없다는 뜻이 아니다 — 참고 지적과 WARNING 을 같이 읽고, 재측정은 창을 넓혀 한다.
+- **한계**: rule 이 없는 blocking 이 많은 lane(qa-reviewer·qa-runner·requirements-tracer)은 상위 rule 이 비어 종류를 못 가른다. 토큰 분모(전사)와 실적 분모(워크플로 기록)는 달라 게이트 수가 조금 다르다.
+- **기준선 (2026-12-03 실측, 창 A = 2026-11-17 ~ 2026-12-02 배타, 게이트 1058회 = commit 639 · pr 419)**:
+
+```bash
+$ python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-02 --tokens
+== A (2026-11-17 ~ 2026-12-02 배타, KST)  게이트 1058회 (commit 639 · pr 419) · 재라운드(round>1) 305/1058 (28.8%)
+  lane                 돈   FAIL  WARN  ERR/NA  비율   blocking 참고   총토큰 blocking당   blocking 상위 rule
+  test-runner           750    41    12      9   7.1%       44  1438   406.0M      9.2M   not-verified×12, regression-suite×9, new-test-failure×8, convention-check×5, (rule 없음)×9
+  code-reviewer         555    37     0      3   6.7%       38   504   735.4M     19.4M   other×19, contract×7, missing-validation×7, persistence-timing×4
+  secret-scanner        525     0     6      0   1.1%        0     6    92.5M         —   —
+  pr-quality            419    21     0      0   5.0%       23    31    69.0M      3.0M   gate-exposure×11, branch/name×7, missing-pr-body-sections×4, commit/format×1
+  vault-sync            164     1     0      0   0.6%        1   205    48.6M     48.6M   (rule 없음)×1
+  vault-linter          145     6    14      0  13.8%        9    26    75.6M      8.4M   frontmatter-enum×4, personal-data×3, language×1, (rule 없음)×1
+  qa-reviewer           141    48    66      0  80.9%      103   638    82.8M      803k   (rule 없음)×103
+  qa-runner             141    34    41      0  53.2%       36   194   303.5M      8.4M   (rule 없음)×36
+  requirements-tracer    97    61     8      0  71.1%      180    83    49.6M      275k   (rule 없음)×180
+  crossrepo-impact       85     0     3      0   3.5%        0    49    28.1M         —   —
+```
+
 ## 관측 중 — 데이터가 쌓이면 판단한다
 
 ### `hook-unavailable` 빈도
