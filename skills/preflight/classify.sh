@@ -1695,6 +1695,21 @@ _payload_obj = {
 }
 payload = _json_out(_payload_obj, indent=2)
 
+# 라운드 원장 — code-reviewer 를 고른 분류는 gitdir 의 claude-preflight.review-rounds.jsonl 에 한 줄 남긴다. PR 게이트 리뷰 재사용의 기록 단계가
+#  "커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 PR 라운드" 를 이 원장으로 센다(tests-evidence.py review_reuse_check ⑨, DECISIONS.md 2026-12-03
+#  「기록 단계의 직전 라운드 출처」). 쓰기 실패는 분류 실패다 — stdout·분류 파일·classify-sha256 을 내지 않고 끝난다. 원장 누락은 재사용 쪽으로
+#  열리는 유일한 길이라(그 라운드가 세어지지 않는다) 조용히 넘기지 않는다. 쓰는 함수는 tests-evidence.py 한 곳이다(잠금·줄이기).
+if 'code-reviewer' in selected:
+    try:
+        _tsp = importlib.util.spec_from_file_location('_pf_tev', os.path.join(os.environ['SELFDIR'], 'tests-evidence.py'))
+        _tev = importlib.util.module_from_spec(_tsp)
+        _tsp.loader.exec_module(_tev)
+        _tev.review_rounds_append(os.environ['GITDIR'], {'ts': int(time.time()), 'runNonce': _payload_obj['runNonce'],
+                                                         'classificationId': classification_id, 'mode': MODE, 'branch': branch})
+    except Exception as e:
+        print(f'라운드 원장 기록 실패 — 분류하지 않는다: {type(e).__name__}: {e}', file=sys.stderr)
+        sys.exit(1)
+
 print(payload)
 
 # provenance artifact — receipt 가 이 파일을 읽어 "왜 이 lane 을 골랐나" 를 함께 기록한다.

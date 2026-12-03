@@ -570,8 +570,13 @@ fi
 #  같은 함수를 다시 돌린다. prepare 는 여기에 prior-findings 하나만 더한다(아래). 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
 #  판정은 관측 로그 event review-reuse 로 남긴다(code-reviewer 를 고른 분류만 — lane-cache-measure.py 가 센다). 로그 실패는 넘어간다.
 #  직전 라운드(--prior)에 code-reviewer 지적이 있으면 재사용하지 않는다(prior-findings) — PR 라운드에서 리뷰어가 낸 지적을 커밋 게이트 PASS 로
-#  덮지 않는다. 기록 단계는 이 조건을 다시 계산하지 않는다 — 직전 라운드 지적은 호출자가 주는 값(--prior·args.priorFindings)뿐이라 신뢰할
-#  출처가 없다. 그래서 메인이 --prior 를 빠뜨리거나 재사용 표시를 직접 실으면 이 조건은 우회된다(DECISIONS.md 같은 절 「한계」). prior 를 못 읽으면 재사용하지 않는다.
+#  덮지 않는다. 지적 id 는 호출자가 주는 값(--prior·args.priorFindings)뿐이라 기록 단계는 이 조건을 다시 계산하지 않는다. 대신 기록 단계는 더 강한
+#  조건을 같은 함수(review_reuse_check ⑨)로 다시 본다 — 커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 PR 라운드가 gitdir 라운드 원장에 있으면
+#  재사용하지 않는다(later-review-round). 그래서 --prior 를 빠뜨리거나 재사용 표시를 직접 실어도 그 라운드는 덮이지 않는다(DECISIONS.md
+#  2026-12-03 「기록 단계의 직전 라운드 출처」). prior 를 못 읽으면 재사용하지 않는다.
+#  prepare 는 원장에 reused 표시를 쓰지 않는다 — used 는 의도일 뿐이고, 워크플로가 args.reviewReuse 를 버리면 리뷰어가 돈다. 표시는 기록 단계
+#  (receipt.sh record pr)가 재사용 증거를 검증해 영수증을 쓴 뒤에만 남긴다. 그래서 원장의 표시가 있는 라운드는 기록 단계가 재사용 조건을
+#  다시 계산해 받은 라운드다 — 리뷰어 실행이 없음(agent-ran)은 전사를 넘긴 기록에서만 확인된다(전사 없는 기록은 원래부터 lane 존재만 본다). 표시 없는 라운드(재사용했지만 다른 lane FAIL 로 기록되지 않은 라운드 포함)는 다음 라운드가 "리뷰어가 돌았을 수 있다" 로 센다.
 review_gate() {
     TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" "$4" <<'PY'
 import json, os, subprocess, sys, time

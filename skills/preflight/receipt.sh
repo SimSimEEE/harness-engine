@@ -875,6 +875,7 @@ if _suites and _trs in ('SKIPPED', 'NOT_APPLICABLE'):
 # code-reviewer 항목이 재사용 표시(via review-reuse — PR 게이트가 커밋 게이트의 리뷰 PASS 를 재사용)를 달면 전사 대신 재사용 조건을
 #  기록 단계가 다시 계산한다(tests-evidence.py review_reuse_check · CONTRACT: review-reuse-is-one-function). 표시만으로 검사가 줄지 않는다 —
 #  맞지 않으면 review-reuse-invalid(detail = 그 조건). 전사가 있으면 아래에서 리뷰어 실행이 없는지도 본다(agent-ran).
+#  받아진 기록만 영수증을 쓴 뒤 라운드 원장에 재사용 표시를 남긴다(아래 CONTRACT: review-mark-after-record).
 #  결정론 테스트 증거 검증보다 먼저 본다 — 전사를 읽지 않는 싼 검사이고, 두 표시가 함께 틀리면 리뷰 쪽 사유가 먼저 나온다.
 _cr_lane = lanes.get('code-reviewer')
 REVIEW_REUSE = isinstance(_cr_lane, dict) and _cr_lane.get('via') == 'review-reuse'
@@ -1373,6 +1374,21 @@ data['branches'].setdefault(os.environ['BRANCH'], {})[os.environ['KIND']] = {
 }
 with open(r, 'w') as f: f.write(_json_out(data, indent=2))
 
+# CONTRACT: review-mark-after-record
+# 리뷰 재사용 표시(라운드 원장의 {ts, runNonce, reused: true})는 여기서만 쓴다 — 조건은 셋이다: code-reviewer 항목이 via review-reuse ·
+#  verify_review_reuse 가 ok(agent-ran 없음 — 전사가 있으면 리뷰어 실행 없음) · 영수증 쓰기가 끝났다. reviewEvidence 는 앞의 두 검사를
+#  통과해야만 채워지고(거부는 sys.exit), 이 자리는 바로 위 쓰기가 예외 없이 끝난 뒤다. prepare 의 used 는 의도일 뿐이라 표시를 쓰지 않는다 —
+#  워크플로가 args.reviewReuse 를 버리고 리뷰어를 돌리면 그 라운드는 기록되지 않거나 리뷰어 결과로 기록되고, 표시가 없으니 다음 라운드의
+#  review_reuse_check ⑨ 가 "리뷰어가 돌았을 수 있다" 로 센다(DECISIONS.md 2026-12-03 「기록 단계의 직전 라운드 출처」).
+# 표시 쓰기 실패는 기록을 뒤집지 않는다(stderr 한 줄 · 관측 로그 reviewMark: failed) — 표시가 없는 쪽이 닫힌 쪽이다(다음 라운드에서 리뷰어가 돈다).
+review_mark = None
+if os.environ['KIND'] == 'pr' and procedure.get('reviewEvidence'):
+    _rm = _review_tool('review-mark', {'runNonce': classify.get('runNonce')})
+    review_mark = 'written' if _rm.get('ok') is True else 'failed'
+    if review_mark == 'failed':
+        print(f"⚠️ 리뷰 재사용 표시를 라운드 원장에 쓰지 못했다 — 기록은 됐고, 다음 PR 라운드에서 리뷰어가 다시 돈다: {_rm.get('error')}",
+              file=sys.stderr)
+
 # ── QA 기록: 커밋될 트리에 묶는다 (docs/cycle-trace.md § 5-3) ────────────────
 # 영수증은 lane 마다 status·짧은 reason 만 남아, PR 시점의 추적이 "무엇을 밟았나" 를 볼 수 없었다.
 # 시나리오는 **전사에서 관찰한 구조화 출력**에서만 가져온다 — lanes 인자는 호출자가 고칠 수 있다.
@@ -1543,6 +1559,8 @@ _log('record', 'recorded',
      **({'testsReusedFrom': procedure['testsEvidence']['nonce']} if (procedure.get('testsEvidence') or {}).get('via') == 'run-tests-reuse' else {}),
      # code-reviewer 재사용 — 커밋 게이트 리뷰를 다시 쓴 기록. lane-cache-measure.py 가 센다
      **({'reviewVia': 'review-reuse', 'reviewReusedFrom': procedure['reviewEvidence']['nonce']} if procedure.get('reviewEvidence') else {}),
+     # 라운드 원장 재사용 표시(CONTRACT: review-mark-after-record) — written · failed. 재사용 기록이 아니면 키가 없다
+     **({'reviewMark': review_mark} if review_mark else {}),
      **({'vaultQueue': vq} if vq else {}))
 _p = _plan()
 print(f"recorded: {os.environ['KIND']} gate — indexTree {os.environ['IT'][:8]}"
