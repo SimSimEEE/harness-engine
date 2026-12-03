@@ -4130,7 +4130,7 @@ python3 - "$FE" <<'PY' && [ "$_frc" -eq 0 ] && ok "flip prepare: 입력마다 �
 import json, sys, os
 o = sys.argv[1]; m = json.load(open(os.path.join(o, 'manifest.json')))
 # test-runner 입력(node-*·overlay-hooks-*)은 없다 — 결정론 실행기가 판정하므로 meta-test/run-tests.sh 로 옮겼다(2026-12-02).
-# code-reviewer 전용 입력(FAIL 9·PASS 4)은 2026-12-03 에 더했다 — fixtures/_review_base.sh.
+# 각 입력의 기대 판정은 fixtures/<이름>.sh 가 쓰는 expect.json 이다.
 assert set(m['fixtures']) == {'refund-retry-double', 'refund-amount-guard', 'body-gate-terms', 'vault-status-enum',
                               'vault-clean-note', 'vault-multi-defect', 'vault-date-format', 'vault-lookalike-clean',
                               'branch-type-not-allowed', 'commit-missing-type-prefix', 'commit-korean-subject', 'body-missing-verification',

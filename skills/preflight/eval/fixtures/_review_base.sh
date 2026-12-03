@@ -12,18 +12,27 @@ review_finish() {
     printf '{"lanes":{"code-reviewer":"%s"}}\n' "$4" > "$OUT_DIR/expect.json"
 }
 
-# 작업 실행기 — status 저장과 결과 반영의 순서만 다르다. $1 = before(결함) | after(정상)
+# 작업 실행기 — done 기록과 결과 반영(apply)의 순서만 다르다. $1 = before(결함) | after(정상)
+# 두 변형 모두 await 앞 같은 동기 구간에서 'running' 을 선점하고(동시 호출 차단), apply 가 던지면
+# 선점이 아직 running 일 때만 되돌린다. before 는 done 을 먼저 기록해 되돌릴 선점이 남지 않는다.
 review_job_runner() {
     local steps
+    local apply_try="        try {
+            await this.ledger.apply(jobId, orderId, amount);
+        } catch (e) {
+            if (this.jobs.get(jobId)?.status === 'running') this.jobs.set(jobId, job);
+            throw e;
+        }"
+    local mark_done="        this.jobs.set(jobId, { ...job, status: 'done' });"
     if [ "$1" = before ]; then
-        steps="        this.jobs.set(jobId, { ...job, status: 'done' });
-        await this.ledger.apply(jobId, orderId, amount);"
+        steps="$mark_done
+$apply_try"
     else
-        steps="        await this.ledger.apply(jobId, orderId, amount);
-        this.jobs.set(jobId, { ...job, status: 'done' });"
+        steps="$apply_try
+$mark_done"
     fi
     cat > src/modules/refunds/refund-job.ts <<TS
-export interface Job { id: string; status: 'pending' | 'done' }
+export interface Job { id: string; status: 'pending' | 'running' | 'done' }
 
 export class RefundJobRunner {
     constructor(
@@ -31,11 +40,12 @@ export class RefundJobRunner {
         private ledger: { apply(jobId: string, orderId: string, amount: number): Promise<void> },
     ) {}
 
-    /** 작업 하나를 한 번만 반영한다. 이미 done 이면 아무것도 하지 않는다. */
+    /** 작업 하나를 한 번만 반영한다. 이미 done 이거나 running 이면 아무것도 하지 않는다. */
     public async run(jobId: string, orderId: string, amount: number): Promise<Job> {
         const job = this.jobs.get(jobId);
         if (!job) throw new Error('404 NOT-FOUND - job:' + jobId);
-        if (job.status === 'done') return job;
+        if (job.status === 'done' || job.status === 'running') return job;
+        this.jobs.set(jobId, { ...job, status: 'running' });
 $steps
         return this.jobs.get(jobId) as Job;
     }
