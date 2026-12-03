@@ -1240,9 +1240,8 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
     "커밋 게이트 분류 뒤의 같은 브랜치 PR 분류 중 재사용 표시가 없는 것" 을 센다 — `review_reuse_check` ⑨ 라 기록 단계도 다시 계산한다. 그래서 `--prior` 를
     빠뜨리거나 prepare 를 거치지 않고(classify.sh 직접) 재사용 표시를 실어 기록해도 그 라운드를 커밋 게이트 PASS 로 덮지 못한다. 출처를 고른 근거는 아래
     「기록 단계의 직전 라운드 출처」.
-    **남는 한계**: 원장 파일을 손으로 고치는 것(줄 삭제·reused 표시 위조)은 막지 않는다. prepare 가 used 판정으로 reused 표시를 쓴 뒤 메인이 `args.reviewReuse` 를
-    버리고 리뷰어를 돌린 라운드는 reused 로 남아 세지 않는다 — 그 리뷰가 FAIL 이었어도 다음 라운드가 재사용할 수 있다. 다만 그 라운드를 재사용 표시로 기록하면
-    `agent-ran` 이 거부하므로, 이 길은 표시 버리기와 다음 라운드의 `--prior` 빠뜨리기 두 번의 의도적 이탈이 필요하다.
+    reused 표시는 기록 단계(receipt.sh record pr)가 검증된 재사용 기록 뒤에만 쓴다(CONTRACT `review-mark-after-record`) — prepare 의 used 는 표시가 아니다.
+    **남는 한계**: 원장 파일을 손으로 고치는 것(줄 삭제·reused 표시 위조)은 막지 않는다. 표시 쓰기 실패는 표시가 없는 쪽(다음 라운드에서 리뷰어가 돈다)이다.
   - 리뷰 키가 같다 — 세 부분이다.
     - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
       `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),
@@ -1274,8 +1273,8 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `recordsReviewReused` 를 센다. tests-reuse 셈은 그대로다(이벤트별로 따로 센다). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의
   `code-reviewer 재사용(pr)` 줄 — `has-notes` 가 많으면 참고를 영수증에 남기는 확장을, `inputs-differ` 가 많으면 여러 커밋 PR 이다.
 - **어디**: `tests-evidence.py`(review_reuse_check·verify_review_reuse·review_stamp·review_key·lane_inputs·`_reuse_gate`·`_commit_entry`·`engine_code(files)`),
-  `classify.sh`(laneInputs 사이드카·라운드 원장 줄), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse·원장 reused 표시), `preflight.js`(loadReviewReuse·합성·표시),
-  `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR8), SKILL.md § 1·§ 2·§ 4·관측 로그,
+  `classify.sh`(laneInputs 사이드카·라운드 원장 줄), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse), `preflight.js`(loadReviewReuse·합성·표시),
+  `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그·원장 reused 표시), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR8), SKILL.md § 1·§ 2·§ 4·관측 로그,
   `docs/backlog.md`, gitdir 라운드 원장 `claude-preflight.review-rounds.jsonl`(tests-evidence.py `review_rounds_append`·`review_rounds`·`later_review_rounds`).
 
 ### 기록 단계의 직전 라운드 출처 — gitdir 라운드 원장
@@ -1294,8 +1293,10 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **원장**: `<gitdir>/claude-preflight.review-rounds.jsonl`. 두 종류의 줄을 append 한다.
   - classify.sh — code-reviewer 를 고른 분류마다 `{ts, runNonce, classificationId, mode, branch}`. 쓰기 실패는 분류 실패다(stderr·종료코드 1, stdout·분류 파일·
     `classify-sha256` 없음) — 원장 누락은 그 라운드가 세어지지 않아 재사용 쪽으로 열리는 유일한 길이다. 분류 파일 쓰기 전에 써서 호출자가 이번 분류를 쓰지 못한다.
-  - preflight-run.sh `review_gate` — 최종 판정이 used(prior-findings 로 뒤집히지 않음)일 때만 `{ts, runNonce, reused: true}`. 못 쓰면 재사용하지 않는다
-    (`ledger-write-failed`) — 표시 없는 라운드는 다음 라운드가 "리뷰어가 돌았을 수 있다" 로 세므로 닫힌 쪽이다.
+  - receipt.sh `record pr` — `{ts, runNonce, reused: true}`(tests-evidence.py `review-mark`). 쓰는 조건은 셋이다: code-reviewer 항목이 `via: review-reuse` ·
+    `verify_review_reuse` 가 ok(전사가 있으면 리뷰어 실행 없음 — `agent-ran` 아님) · 영수증 쓰기가 끝났다(CONTRACT `review-mark-after-record`). 표시 쓰기 실패는
+    기록을 뒤집지 않는다(stderr 한 줄 · 관측 로그 `reviewMark: failed`) — 표시 없는 라운드는 다음 라운드가 "리뷰어가 돌았을 수 있다" 로 세므로 닫힌 쪽이다.
+    정상은 `reviewMark: written`.
   - 잠금은 옆 파일(`.lock`)에 `fcntl.flock(LOCK_EX)` 로 건다. 1000 줄을 넘으면 같은 잠금 안에서 마지막 500 줄만 남긴다(tmp + `os.replace`) — 원장 자체에 잠금을 걸면
     줄이기 뒤 잠금이 옛 inode 에 남는다. 쓰는 함수는 tests-evidence.py `review_rounds_append` 하나다.
 - **판정(⑨)**: 커밋 게이트 기록 분류의 runNonce 줄을 원장에서 찾고, 그 줄 **뒤**의 줄 중 branch 가 이번 분류와 같고 mode 가 pr 이고 runNonce 가 이번 분류가 아니며
@@ -1305,9 +1306,17 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **commit·all 라운드는 세지 않는다**: 스테이징 diff(HEAD→인덱스)를 본 라운드다. 그 라운드가 PASS 로 새 커밋 기록을 남기면 커밋 게이트 기록 자체가 바뀌어(새 runNonce)
   ⑨ 의 기준점이 그 뒤로 옮겨 간다. 기록을 남기지 않은 commit 라운드는 PR 범위 diff 와 다른 diff 를 봤다 — PR 범위 diff 가 커밋 게이트 diff 와 같다는 것은 d 가 이미 본다.
 - **현재 라운드**: 기록 단계는 `verify_review_reuse` → `review_reuse_check` 재실행이라 같은 조건을 본다. 현재 라운드의 원장 줄은 runNonce 로 빠진다.
-- **남는 한계**: 위 절 「조건과 이유」의 「남는 한계」 — 원장 손 편집, used 표시 뒤 `args.reviewReuse` 를 버리고 리뷰어를 돌린 라운드.
-- **어디**: `tests-evidence.py`(REVIEW_ROUNDS_FILE·`review_rounds_append`·`review_rounds`·`later_review_rounds`·⑨·REVIEW_REUSE_REASONS·REVIEW_GATE_REASONS),
-  `classify.sh`(원장 줄), `preflight-run.sh`(review_gate reused 표시·`ledger-write-failed`), `meta-test/review-reuse.sh`(RR8, rrsave·rrrestore 가 원장도 되돌린다), SKILL.md.
+- **표시를 prepare 에서 기록 단계로 옮긴 이유**: 처음 구현은 prepare(`review_gate`)가 used 판정에 reused 표시를 썼다. 표시는 prepare 의 의도일 뿐이었다 —
+  메인이 워크플로 args 에서 `args.reviewReuse` 를 빼면 preflight.js `loadReviewReuse` 가 null 을 돌려 리뷰어가 돌고, 그 리뷰어가 FAIL 을 내도 원장에는 reused 표시가
+  남았다. 다음 라운드가 `--prior` 를 빠뜨리면 ⑨ 가 그 라운드를 세지 않아 재사용이 받아졌다. 표시를 기록 단계로 옮겨 이 경로를 닫았다 — 리뷰어가 돈 라운드는
+  재사용 표시로 기록되지 않으므로(`agent-ran` · 기록 없음 · 리뷰어 결과로 기록) 표시가 생기지 않는다.
+- **대가 (받아들인 것)**: 재사용한 라운드가 다른 lane FAIL 로 기록되지 않으면 그 라운드에는 표시가 없다. 다음 라운드에서 ⑨ 가 그 라운드를 세어 리뷰어가 한 번 더
+  돈다(호출당 약 1.68M 토큰 — 위 절 「왜 (측정)」의 값). 이 비용을 받아들였다.
+- **남는 한계**: 원장 파일 손 편집(줄 삭제·reused 표시 위조)은 막지 않는다. 표시 쓰기 실패(잠금·쓰기 오류)는 표시가 없는 쪽이라 닫힌 쪽이다 — 다음 라운드에서
+  리뷰어가 한 번 더 돈다.
+- **어디**: `tests-evidence.py`(REVIEW_ROUNDS_FILE·`review_rounds_append`·`review-mark`·`review_rounds`·`later_review_rounds`·⑨·REVIEW_REUSE_REASONS·REVIEW_GATE_REASONS),
+  `classify.sh`(원장 줄), `receipt.sh`(재사용 표시 — CONTRACT `review-mark-after-record`·로그 `reviewMark`), `meta-test/review-reuse.sh`(RR4 거부 시 표시 없음,
+  RR8 — 기록 뒤 표시·우회 재현·표시 쓰기 실패, rrsave·rrrestore 가 원장도 되돌린다), SKILL.md.
 
 ### UTF-8 로캘에서 `$name→` 가 set -u 를 죽인다
 

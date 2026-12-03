@@ -60,6 +60,9 @@
 #   tests-evidence.py review-verify <repo>        (receipt.sh record 가 code-reviewer 표시 via review-reuse 에 부른다)
 #       stdin {"classify", "lane":<lanes 의 code-reviewer 항목>, "agentRan":<전사에 리뷰어 실행이 있나>} → {"ok":true,"evidence"} 또는
 #       {"ok":false,"reason":"review-reuse-invalid","detail":<review_reuse_check 의 reason · lane-status · agent-ran · nonce-differs>,…}
+#   tests-evidence.py review-mark <repo>          (receipt.sh record pr 가 리뷰 재사용 증거를 받은 기록의 영수증을 쓴 뒤 부른다)
+#       stdin {"runNonce":<이번 PR 분류 runNonce>} → 라운드 원장(gitdir = --absolute-git-dir)에 {ts, runNonce, reused: true} 한 줄.
+#       stdout {"ok":true} · exit 0. runNonce 가 없거나 원장을 못 쓰면 exit 1(stderr 한 줄) — 부르는 쪽은 기록을 실패로 만들지 않는다.
 #   tests-evidence.py review-stamp <repo>         (receipt.sh record commit 이 전사로 검증한 code-reviewer PASS 에 부른다)
 #       stdin {"classify", "output":<채택된 구조화 출력>} → {"nonce","findings","blocking","key"|"unavailable"} — 영수증 procedure.reviewReuse
 import calendar
@@ -71,6 +74,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 NONCE_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 DONE_RE = re.compile(r'^pf-tests-done nonce=(\S+) status=(\S+) exit=(\d+) sha256=([0-9a-f]{64})$')
@@ -645,12 +649,13 @@ LANE_INPUTS_FILE = 'claude-preflight.lane-inputs.json'   # classify.sh 가 그 �
 REVIEW_REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'plan-review', 'no-base', 'no-receipt', 'waived', 'receipt-not-pass',
                         'receipt-unverified', 'blocking', 'has-notes', 'no-lane-inputs', 'inputs-differ', 'engine-differs',
                         'review-inputs-differ', 'later-review-round', 'no-round-ledger')
-# review_reuse_check 밖에서 prepare(preflight-run.sh review_gate)가 더하는 사유 — 직전 라운드 code-reviewer 지적, 검사기 실패,
-#  재사용 표시(reused)를 원장에 쓰지 못함
-REVIEW_GATE_REASONS = ('prior-findings', 'checker-failed', 'ledger-write-failed')
+# review_reuse_check 밖에서 prepare(preflight-run.sh review_gate)가 더하는 사유 — 직전 라운드 code-reviewer 지적, 검사기 실패
+REVIEW_GATE_REASONS = ('prior-findings', 'checker-failed')
 
-# 라운드 원장(gitdir) — classify.sh 가 code-reviewer 를 고른 분류마다 {ts, runNonce, classificationId, mode, branch} 를, prepare(review_gate)가
-#  재사용을 확정한 라운드에 {ts, runNonce, reused: true} 를 append 한다. 읽는 곳은 review_reuse_check ⑨ 하나다. 순서는 줄 순서다(ts 는 초 단위).
+# 라운드 원장(gitdir) — classify.sh 가 code-reviewer 를 고른 분류마다 {ts, runNonce, classificationId, mode, branch} 를, 기록 단계(receipt.sh
+#  record pr)가 검증된 재사용 기록(via review-reuse · verify_review_reuse ok · 영수증 쓰기 성공) 뒤에 {ts, runNonce, reused: true} 를 append 한다
+#  (review-mark). prepare 는 표시를 쓰지 않는다 — prepare 의 used 는 의도일 뿐이고 워크플로가 args.reviewReuse 를 버리면 리뷰어가 돈다.
+#  읽는 곳은 review_reuse_check ⑨ 하나다. 순서는 줄 순서다(ts 는 초 단위).
 #  근거는 DECISIONS.md 2026-12-03 「기록 단계의 직전 라운드 출처」.
 REVIEW_ROUNDS_FILE = 'claude-preflight.review-rounds.jsonl'
 REVIEW_ROUNDS_MAX, REVIEW_ROUNDS_KEEP = 1000, 500   # 1000 줄을 넘으면 같은 잠금 안에서 마지막 500 줄만 남긴다
@@ -658,8 +663,8 @@ REVIEW_ROUNDS_MAX, REVIEW_ROUNDS_KEEP = 1000, 500   # 1000 줄을 넘으면 같�
 
 def review_rounds_append(gitdir, rec):
     """원장에 한 줄 append. 잠금은 옆 파일(.lock)에 건다 — 줄이기가 원장을 os.replace 로 바꾸므로 원장 자체에 걸면 잠금이 옛 inode 에 남는다.
-    append 실패는 예외로 올린다 — 쓰는 쪽(classify.sh · review_gate)이 각자 닫힌 쪽으로 처리한다. append 가 끝난 뒤(flush 뒤)의 fsync·줄이기 실패는 올리지 않는다
-    (stderr 한 줄) — 줄은 이미 남았는데 예외를 올리면 쓰는 쪽이 '못 썼다' 로 처리해 reused 표시와 실제 경로가 갈린다."""
+    append 실패는 예외로 올린다 — 쓰는 쪽(classify.sh 는 분류 실패 · review-mark 는 exit 1 → 기록 단계가 표시 없이 넘어간다)이 각자 닫힌 쪽으로 처리한다. append 가 끝난 뒤(flush 뒤)의 fsync·줄이기 실패는 올리지 않는다
+    (stderr 한 줄) — 줄은 이미 남았는데 예외를 올리면 쓰는 쪽이 '못 썼다' 로 기록·보고해 원장과 기록 로그가 갈린다."""
     import fcntl
     p = os.path.join(gitdir, REVIEW_ROUNDS_FILE)
     line = (json.dumps(rec, ensure_ascii=False) + '\n').encode('utf-8', 'surrogateescape')
@@ -1022,6 +1027,24 @@ def main():
             return 2
         print(json.dumps(reuse_check(sys.argv[2], payload if isinstance(payload, dict) else {}), ensure_ascii=False))
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] == 'review-mark':
+        try:
+            payload = json.load(sys.stdin)
+        except Exception as e:
+            print(f'tests-evidence: 입력 JSON 을 읽지 못했다: {e}', file=sys.stderr)
+            return 2
+        n = payload.get('runNonce') if isinstance(payload, dict) else None
+        gd = _git(sys.argv[2], 'rev-parse', '--absolute-git-dir')
+        if not (isinstance(n, str) and n and gd):
+            print(f'tests-evidence: 재사용 표시를 쓸 runNonce·gitdir 가 없다 (runNonce={n!r}, gitdir={gd!r})', file=sys.stderr)
+            return 1
+        try:
+            review_rounds_append(gd, {'ts': int(time.time()), 'runNonce': n, 'reused': True})
+        except Exception as e:
+            print(f'tests-evidence: 라운드 원장에 재사용 표시를 쓰지 못했다: {type(e).__name__}: {e}', file=sys.stderr)
+            return 1
+        print(json.dumps({'ok': True}))
+        return 0
     if len(sys.argv) == 2 and sys.argv[1] == 'engine-code':
         print(json.dumps(engine_code(), ensure_ascii=False))
         return 0
@@ -1043,7 +1066,8 @@ def main():
         return 0
     print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}'
           ' | reuse-check <repo> < classify.json | engine-code'
-          ' | review-reuse-check <repo> < classify.json | review-verify <repo> < {classify,lane,agentRan} | review-stamp <repo> < {classify,output}',
+          ' | review-reuse-check <repo> < classify.json | review-verify <repo> < {classify,lane,agentRan} | review-stamp <repo> < {classify,output}'
+          ' | review-mark <repo> < {runNonce}',
           file=sys.stderr)
     return 2
 

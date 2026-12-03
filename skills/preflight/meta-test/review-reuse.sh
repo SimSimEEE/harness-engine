@@ -203,24 +203,28 @@ rrrestore
 
 # ── RR4 기록 단계 재계산 — via review-reuse 표시는 기록이 review_reuse_check 를 다시 돌려 받는다. 표시를 지어 붙이거나 조건이 깨지면
 #  review-reuse-invalid(detail = 그 조건). 전사에 리뷰어 실행이 있으면 그 결과를 재사용으로 바꾼 것이다(agent-ran).
+# 라운드 원장 — 이번 분류(classify.json runNonce)의 reused 표시 줄 수. 표시는 기록 단계가 검증된 재사용 기록 뒤에만 쓴다(CONTRACT: review-mark-after-record)
+RRL="$(rrgd "$RR/r")/claude-preflight.review-rounds.jsonl"
+rrmark(){ python3 -c 'import json,os,sys; p,c=sys.argv[1:3]; n=json.load(open(c))["runNonce"]; L=[json.loads(l) for l in open(p) if l.strip()] if os.path.exists(p) else []
+print(sum(1 for e in L if e.get("runNonce")==n and e.get("reused") is True))' "$RRL" "$(rrgd "$RR/r")/claude-preflight.classify.json" 2>"$T/py.err"; }
 rrlanes(){ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["code-reviewer"]={"status":"PASS","via":"review-reuse","nonce":sys.argv[2]}; print(json.dumps(d))' "$_rr2l" "$1" 2>"$T/py.err"; }
 _rr4l=$(rrlanes "$CRN")
 _rr4=""
 rrrcase(){ local want="$1" expr="$2" lanes="$3" tx="${4:-}"; shift 4 2>/dev/null || shift $#; rrrestore; rrpr "$RR/r" >/dev/null; [ -n "$expr" ] && rrmut "$expr"
-  local got; got=$(rrrec "$RR/r" "$lanes" "$tx" "$@"); [ "$got" = "$want" ] || _rr4="$_rr4 [${want}≠$got]"; }
-rrrcase "('recorded', None, None)" "" "$_rr4l"
-rrrcase "('refused', 'review-reuse-invalid', 'has-notes')" "e['procedure']['reviewReuse']['findings'] = 2" "$_rr4l"
-rrrcase "('refused', 'review-reuse-invalid', 'no-receipt')" "e = None" "$_rr4l"
-rrrcase "('refused', 'review-reuse-invalid', 'nonce-differs')" "" "$(rrlanes ffffffffffff)"
-rrrcase "('refused', 'review-reuse-invalid', 'disabled')" "" "$_rr4l" "" PF_REVIEW_REUSE=0
-rrrcase "('refused', 'review-reuse-invalid', 'lane-status')" "" "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["code-reviewer"]["waived"]=True; d["code-reviewer"]["originalStatus"]="WARNING"; d["code-reviewer"]["reason"]="x"; print(json.dumps(d))' "$_rr4l")"
-# 전사에 리뷰어 실행이 있다 — 재사용 조건은 맞아도 거부한다
+  local got; got="$(rrrec "$RR/r" "$lanes" "$tx" "$@") $(rrmark)"; [ "$got" = "$want" ] || _rr4="$_rr4 [${want}≠$got]"; }
+rrrcase "('recorded', None, None) 1" "" "$_rr4l"
+rrrcase "('refused', 'review-reuse-invalid', 'has-notes') 0" "e['procedure']['reviewReuse']['findings'] = 2" "$_rr4l"
+rrrcase "('refused', 'review-reuse-invalid', 'no-receipt') 0" "e = None" "$_rr4l"
+rrrcase "('refused', 'review-reuse-invalid', 'nonce-differs') 0" "" "$(rrlanes ffffffffffff)"
+rrrcase "('refused', 'review-reuse-invalid', 'disabled') 0" "" "$_rr4l" "" PF_REVIEW_REUSE=0
+rrrcase "('refused', 'review-reuse-invalid', 'lane-status') 0" "" "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["code-reviewer"]["waived"]=True; d["code-reviewer"]["originalStatus"]="WARNING"; d["code-reviewer"]["reason"]="x"; print(json.dumps(d))' "$_rr4l")"
+# 전사에 리뷰어 실행이 있다 — 재사용 조건은 맞아도 거부한다(verify 는 ok 를 냈지만 전사 검사가 거부 — 표시도 없다)
 rrtx "$RR/tx/wf_1" '[]'
-rrrcase "('refused', 'review-reuse-invalid', 'agent-ran')" "" "$_rr4l" "$RR/tx/wf_1"
+rrrcase "('refused', 'review-reuse-invalid', 'agent-ran') 0" "" "$_rr4l" "$RR/tx/wf_1"
 rrrestore
 [ -z "$_rr4" ] \
-  && ok "RR4: 리뷰 재사용 표시는 기록 단계가 조건을 다시 계산해 받는다 — 정상은 기록 · 참고 지적 · 커밋 기록 없음 · nonce 위조 · PF_REVIEW_REUSE=0 · waived 표시 · 전사에 리뷰어 실행(agent-ran) 은 review-reuse-invalid" \
-  || ng "RR4: 리뷰 재사용 표시의 기록 판정이 다르다:$_rr4$(_diag "$RR/rec.out")$(_diag "$T/py.err")" "recorded · review-reuse-invalid ×6 (detail = 조건)"
+  && ok "RR4: 리뷰 재사용 표시는 기록 단계가 조건을 다시 계산해 받는다 — 정상은 기록(원장 reused 표시 1줄) · 참고 지적 · 커밋 기록 없음 · nonce 위조 · PF_REVIEW_REUSE=0 · waived 표시 · 전사에 리뷰어 실행(agent-ran) 은 review-reuse-invalid 이고 표시 0줄" \
+  || ng "RR4: 리뷰 재사용 표시의 기록 판정·원장 표시가 다르다:$_rr4$(_diag "$RR/rec.out")$(_diag "$T/py.err")" "recorded 1 · review-reuse-invalid ×6 (detail = 조건) 0"
 # 재사용이 안 되는 분류(커밋 하나 더 쌓은 rt — d 다름)에서 표시를 지어 붙여도 기록이 거부한다
 _rr4t=$(rrrec "$RR/rt" "$_rr4l" "")
 [ "$_rr4t" = "('refused', 'review-reuse-invalid', 'inputs-differ')" ] \
@@ -249,7 +253,7 @@ _rr5l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])
 # ── RR6 문서 — 흐름(SKILL.md)·결정(DECISIONS.md)에 새 계약이 있다
 _rr6=""
 for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings later-review-round no-round-ledger review-rounds.jsonl; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
-for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘' '기록 단계의 직전 라운드 출처' later-review-round; do
+for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘' '기록 단계의 직전 라운드 출처' later-review-round review-mark-after-record; do
   grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _rr6="$_rr6 DEC:$_w"; done
 [ -z "$_rr6" ] && ok "RR6: 리뷰 재사용 흐름·스위치·사유(라운드 원장 포함)·결정 근거(뒤집은 결정 표시·직전 라운드 출처)가 SKILL.md·DECISIONS.md 에 있다" \
   || ng "RR6: 문서에 빠진 것이 있다:$_rr6" "SKILL.md·DECISIONS.md"
@@ -284,8 +288,8 @@ rrrestore
 
 # ── RR8 라운드 원장 — 커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 PR 라운드(원장에 reused 표시 없는 pr 분류 줄)가 있으면 재사용하지 않는다
 #  (later-review-round). 기록 단계가 같은 함수를 다시 돌리므로 prepare 를 거치지 않고(classify.sh pr 직접) 표시를 실어 기록해도 거부한다.
+#  reused 표시는 prepare 가 아니라 기록 단계가 검증된 재사용 기록 뒤에만 쓴다(CONTRACT: review-mark-after-record).
 #  원장이나 커밋 게이트 분류 줄이 없으면 재사용하지 않는다(no-round-ledger). 근거는 DECISIONS.md 2026-12-03 「기록 단계의 직전 라운드 출처」.
-RRL="$(rrgd "$RR/r")/claude-preflight.review-rounds.jsonl"
 rrcls(){ PF_LOG="$RR/cls8.jsonl" "$CL" "$RR/r" pr > "$RR/c8.json" 2>"$RR/c8.err"; echo $?; }
 rrrestore
 # 대조 — 앞선 PR 라운드가 없으면 classify.sh pr 직접 + 표시 기록은 받는다(현재 라운드는 runNonce 로 빠진다)
@@ -306,14 +310,37 @@ _rr8f=$(rrprp "$RR/prior-cr.json" | tr '\n' '|'); rrpr "$RR/r" >/dev/null; _rr8f
 [ "$_rr8f" = "0|False prior-findings False|[('not-used', 'prior-findings')]|" ] && [ "$_rr8f2" = "False later-review-round False" ] \
   && ok "RR8: 직전 라운드가 prior-findings 로 리뷰어를 돌렸으면 다음 라운드가 --prior 를 빠뜨려도 later-review-round 로 재사용하지 않는다" \
   || ng "RR8: --prior 를 빠뜨린 라운드가 재사용했다 ($_rr8f · $_rr8f2)$(_diag "$RR/pr.err")" "prior-findings → later-review-round"
-# 대조 — 앞선 PR 라운드가 prepare 로 재사용했으면(reused 표시) 다시 돈 PR 라운드(예: pr-quality 고치고 재실행)는 그대로 재사용하고 기록된다
+# 대조 — 앞선 PR 라운드가 재사용 표시로 **기록까지** 받아졌으면(기록 단계가 reused 표시를 쓴다) 다시 돈 PR 라운드(예: pr-quality 고치고
+#  재실행)는 그대로 재사용하고 기록된다. 원장 마지막 줄은 둘째 기록의 표시 {ts, runNonce, reused} · 관측 로그 reviewMark written
 rrrestore
-rrpr "$RR/r" >/dev/null; _rr8u1=$(rrreason); rrpr "$RR/r" >/dev/null; _rr8u2=$(rrreason); _rr8ur=$(rrrec "$RR/r" "$_rr4l" "")
+rrpr "$RR/r" >/dev/null; _rr8u1=$(rrreason); _rr8ur1=$(rrrec "$RR/r" "$_rr4l" ""); _rr8m1=$(rrmark)
+_rr8w1=$(python3 -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]; print(e.get("reviewMark"))' "$RR/rec.jsonl" 2>"$T/py.err")
+rrpr "$RR/r" >/dev/null; _rr8u2=$(rrreason); _rr8ur=$(rrrec "$RR/r" "$_rr4l" ""); _rr8m2=$(rrmark)
 _rr8um=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sum(1 for e in L if e.get("reused") is True), sorted(L[-1]))' "$RRL" 2>"$T/py.err")
-[ "$_rr8u1" = "True None True" ] && [ "$_rr8u2" = "True None True" ] && [ "$_rr8ur" = "('recorded', None, None)" ] \
+[ "$_rr8u1" = "True None True" ] && [ "$_rr8ur1" = "('recorded', None, None)" ] && [ "$_rr8m1" = 1 ] && [ "$_rr8w1" = written ] \
+  && [ "$_rr8u2" = "True None True" ] && [ "$_rr8ur" = "('recorded', None, None)" ] && [ "$_rr8m2" = 1 ] \
   && [ "$_rr8um" = "2 ['reused', 'runNonce', 'ts']" ] \
-  && ok "RR8: 대조 — 앞선 PR 라운드가 재사용(reused 표시 {ts, runNonce, reused})이면 다음 PR 라운드도 재사용하고 표시 기록이 받아진다" \
-  || ng "RR8: 재사용 라운드 뒤 PR 라운드의 재사용이 다르다 ($_rr8u1 · $_rr8u2 · $_rr8ur · $_rr8um)$(_diag "$RR/pr.err")$(_diag "$T/py.err")" "True None True ×2 · recorded · 2 ['reused', 'runNonce', 'ts']"
+  && ok "RR8: 대조 — 앞선 PR 라운드가 재사용 표시로 기록되면 기록 단계가 그 runNonce 의 reused 표시 {ts, runNonce, reused} 를 쓰고(로그 reviewMark written) 다음 PR 라운드도 재사용·기록된다" \
+  || ng "RR8: 재사용 기록 뒤 PR 라운드의 재사용이 다르다 ($_rr8u1 · $_rr8ur1 · 표시 $_rr8m1 · $_rr8w1 · $_rr8u2 · $_rr8ur · 표시 $_rr8m2 · $_rr8um)$(_diag "$RR/pr.err")$(_diag "$RR/rec.out")$(_diag "$T/py.err")" \
+          "True None True · recorded · 1 · written · True None True · recorded · 1 · 2 ['reused', 'runNonce', 'ts']"
+# 우회 재현 — prepare 가 used 를 냈지만 워크플로가 args.reviewReuse 를 버리고 리뷰어를 돌려 FAIL 했다(기록 없음). prepare 는 표시를 쓰지 않으므로
+#  그 라운드는 표시가 없고, 다음 라운드가 --prior 를 빠뜨려도 prepare 는 later-review-round · 재사용 표시로 기록해도 later-review-round 로 거부한다.
+rrrestore
+rrpr "$RR/r" >/dev/null; _rr8b1=$(rrreason); _rr8bm=$(rrmark)
+rrpr "$RR/r" >/dev/null; _rr8b2=$(rrreason); _rr8br=$(rrrec "$RR/r" "$_rr4l" ""); _rr8bm2=$(rrmark)
+[ "$_rr8b1" = "True None True" ] && [ "$_rr8bm" = 0 ] && [ "$_rr8b2" = "False later-review-round False" ] \
+  && [ "$_rr8br" = "('refused', 'review-reuse-invalid', 'later-review-round')" ] && [ "$_rr8bm2" = 0 ] \
+  && ok "RR8: prepare 가 used 를 내도 원장에 표시를 쓰지 않는다 — 그 라운드를 기록하지 않으면(args.reviewReuse 를 버리고 리뷰어를 돌린 경우) 다음 라운드는 --prior 없이도 later-review-round · 재사용 표시 기록도 거부(표시 0줄)" \
+  || ng "RR8: prepare used 뒤 기록 없는 라운드를 덮었다 (prepare $_rr8b1 · 표시 $_rr8bm · 다음 prepare $_rr8b2 · 기록 $_rr8br · 표시 $_rr8bm2)$(_diag "$RR/pr.err")$(_diag "$RR/rec.out")$(_diag "$T/py.err")" \
+          "True None True · 0 · False later-review-round False · ('refused', 'review-reuse-invalid', 'later-review-round') · 0"
+# 표시 쓰기 실패 — 기록은 recorded 그대로이고 stderr 한 줄 · 관측 로그 reviewMark failed · 표시 없음(닫힌 쪽: 다음 라운드에서 리뷰어가 돈다)
+rrrestore
+rrpr "$RR/r" >/dev/null; rm -f "$RRL.lock"; mkdir "$RRL.lock"   # 잠금 자리를 디렉터리로 막는다 — review_rounds_append 의 open 이 실패한다
+_rr8x=$(rrrec "$RR/r" "$_rr4l" ""); rmdir "$RRL.lock"
+_rr8xl="$(python3 -c 'import json,sys; e=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]; print(e.get("outcome"), e.get("reviewMark"), e.get("reviewVia"))' "$RR/rec.jsonl" 2>"$T/py.err") $(grep -c '리뷰 재사용 표시를 라운드 원장에 쓰지 못했다' "$RR/rec.out") $(rrmark)"
+[ "$_rr8x" = "('recorded', None, None)" ] && [ "$_rr8xl" = "recorded failed review-reuse 1 0" ] \
+  && ok "RR8: 재사용 표시 쓰기가 실패해도 기록은 recorded — stderr 한 줄 · 관측 로그 reviewMark failed · 원장 표시 0줄" \
+  || ng "RR8: 표시 쓰기 실패 처리가 다르다 ($_rr8x · $_rr8xl)$(_diag "$RR/rec.out")$(_diag "$T/py.err")" "('recorded', None, None) · recorded failed review-reuse 1 0"
 # 닫힌 쪽 — 원장에서 커밋 게이트 분류 줄을 지우거나 원장이 없으면 no-round-ledger (prepare · 기록 둘 다)
 _rr8n=""
 rrrestore; python3 -c 'import json,sys; p,n=sys.argv[1:3]; L=[l for l in open(p) if l.strip() and not (json.loads(l).get("runNonce")==n and "mode" in json.loads(l))]; open(p,"w").write("".join(L))' "$RRL" "$CRN" 2>"$T/py.err"
@@ -352,8 +379,8 @@ PY
 [ "$_rr8t" = "500 n501 last 501" ] \
   && ok "RR8: 원장이 1000 줄을 넘으면 마지막 500 줄만 남긴다(새 줄 포함) — 그 아래에서는 append 만 한다" \
   || ng "RR8: 원장 줄이기가 다르다 ($_rr8t)$(_diag "$T/py.err")" "500 n501 last 501"
-# 줄이기 실패는 append 를 되돌리지 않고 예외도 올리지 않는다 — 올리면 review_gate 가 ledger-write-failed(리뷰어가 돈다)로 가는데 reused 표시는
-#  이미 남아, 리뷰어가 돈 라운드를 다음 라운드가 세지 않는다. os.replace 를 실패시켜 본다.
+# 줄이기 실패는 append 를 되돌리지 않고 예외도 올리지 않는다 — 올리면 쓰는 쪽(classify.sh 분류 실패 · review-mark 표시 실패)이 '못 썼다' 로
+#  처리하는데 줄은 이미 남아 원장과 쓰는 쪽 판단이 갈린다. os.replace 를 실패시켜 본다.
 _rr8tf=$(python3 - "$TEVW" "$RR/trimfail" <<'PY' 2>"$T/py.err"
 import importlib.util, json, os, sys
 sp = importlib.util.spec_from_file_location('tev', sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
@@ -378,6 +405,6 @@ print(raised, [json.loads(l)['runNonce'] for l in open(os.path.join(d2, m.REVIEW
 PY
 )
 [ "$_rr8tf" = "False 1001 last [] False ['r1']" ] \
-  && ok "RR8: append 뒤 줄이기·fsync 가 실패해도 그 줄은 남고 예외를 올리지 않는다(임시 파일도 지운다) — reused 표시와 실제 경로가 갈리지 않는다" \
+  && ok "RR8: append 뒤 줄이기·fsync 가 실패해도 그 줄은 남고 예외를 올리지 않는다(임시 파일도 지운다) — 원장과 쓰는 쪽 판단이 갈리지 않는다" \
   || ng "RR8: 원장 append 뒤 실패 처리가 다르다 ($_rr8tf)$(_diag "$T/py.err")" "False 1001 last [] False ['r1']"
 rrrestore
