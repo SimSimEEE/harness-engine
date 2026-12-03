@@ -1049,6 +1049,21 @@ $ python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-0
   crossrepo-impact       85     0     3      0   3.5%        0    49    28.1M         —   —
 ```
 
+- **판정 정확도 기준선 (2026-12-03 flip 실측)**: 위 표는 실사용 기록이라 lane 이 결함을 놓친 경우를 세지 못한다. 그래서 결함 유무를 아는 고정 입력으로 판정 일치율을 따로 잰다.
+  harness 5c8468e, 설치본 정의(code-reviewer `7464bbd`, pr-quality `cb57b2f` — 이 레포의 `agents/` 와 다른 오버레이 정의), 헤드리스 오케스트레이터 sonnet, 입력마다 k=5.
+  - code-reviewer 입력 15개(FAIL 기대 10 · PASS 기대 5): 73/73 일치. `unconditional-write-after-check` 는 5회 중 2회가 판정이 아니라 결과 저장 단계에서 실패해 3회만 있다.
+    지적 id 가 고정된 비율은 입력별 60~100% 다(같은 결함을 `failure-path`·`persistence-timing` 처럼 다른 rule 로 부른다).
+  - pr-quality 입력 10개(FAIL 기대 6 · PASS 기대 4): 49/50 일치. `body-gate-flow-narration` 을 1회 PASS 로 놓쳤다.
+  - lane 회당 토큰(헤드리스 세션 전사 합산): code-reviewer 약 150K, pr-quality 약 99K.
+  - 한계: `unconditional-write-after-check` 에는 의도한 경합 말고 결함 후보(PG 실패 시 'processing' 에 남음)가 하나 더 있어, 이 입력의 탐지율이 실제보다 높게 나올 수 있다.
+  - 재현: 절감 변경 뒤 같은 입력을 같은 k 로 돌려 비교한다(`--lane-model=<lane>=<model>` 로 모델만 바꿔 잴 수 있다). pr-quality 는 `body-*`·`branch-*`·`commit-*` 입력 10개로 같은 세 명령을 돌린다.
+
+```bash
+$ bash skills/preflight/eval/flip.sh prepare <out>/review comment-claims-retry comment-matches-code empty-checked-before-every empty-destroy-block empty-every-skips-alert finish-after-apply finish-before-apply guard-wrapper-drops-this guard-wrapper-keeps-this list-owner-query-param reconnect-rewrites-others refund-amount-guard refund-retry-double regex-matches-submodule unconditional-write-after-check
+$ bash skills/preflight/eval/flip.sh run <out>/review --k=5
+$ bash skills/preflight/eval/flip.sh score <out>/review @<out>/review/runs.txt --min-agree=0
+```
+
 ## 관측 중 — 데이터가 쌓이면 판단한다
 
 ### `hook-unavailable` 빈도
