@@ -1377,7 +1377,7 @@ function laneMetaBlock(lane) {
                   ? `⚠️ 이 계획은 **승인되지 않았다** (approval=${m.approval ?? 'NONE'}). 판정은 그대로 내되 reason 첫머리에 "미승인 계획" 을 밝혀라.\n`
                   : '') +
               `**QA 축(validate)은 아래 기록으로만 판정한다 — 계산됨, 다시 찾지 마라.** 브랜치 커밋의 QA 기록 ${m.qaRecords?.length ?? 0}건` +
-              (m.qaRecords?.length ? `: ${m.qaRecords.map(r => `${r.commit}${r.error ? ' (읽기 실패)' : r.ignored ? ` (다른 계획 ${r.planId ?? '?'} — 세지 않음)` : ` ${r.verdict ?? '?'}`}`).join(', ')}` : '') + '\n' +
+              (m.qaRecords?.length ? `: ${m.qaRecords.map(r => `${r.commit}${r.error ? ' (읽기 실패)' : r.ignored === 'superseded-unapproved' ? ` (대체 계보 미승인 ${r.planId ?? '?'} — 세지 않음)` : r.ignored === 'superseded-plan-unreadable' ? ` (대체된 계획 ${r.planId ?? '?'} 을 읽지 못함 — 세지 않음)` : r.ignored ? ` (다른 계획 ${r.planId ?? '?'} — 세지 않음)` : r.carried ? ` ${r.verdict ?? '?'} (이월 ${r.carried.fromPlanId}: ${Object.entries(r.carried.map ?? {}).map(([o, n]) => `${o}→${n}`).join(', ') || '대응 항목 없음'})` : ` ${r.verdict ?? '?'}`}`).join(', ')}` : '') + '\n' +
               (Object.keys(m.qaCoverage).length
                   ? `계획 QA 항목별 최신 상태 (가장 늦은 커밋의 기록이 정한다):\n` +
                     Object.entries(m.qaCoverage).map(([r, st]) => `  - ${r}: ${st}`).join('\n') + '\n' +

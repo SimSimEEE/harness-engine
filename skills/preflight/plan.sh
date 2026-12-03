@@ -8,6 +8,7 @@
 #                                          생략하면 이 브랜치에 결속된 계획. READY 면 exit 0
 #   plan.sh approve <repo> <plan.json>     사용자 승인을 계획 파일에 기록한다 (check 가 READY 일 때만)
 #   plan.sh qa      <repo>                 결속된 계획이 QA 로 닫으라고 한 항목을 참조(R2/qa#1)와 함께 낸다
+#   plan.sh qa-of   <repo> <planId>        저장소에 있는 **다른** 계획(planId)의 QA 항목을 같은 형식으로 낸다 (supersedes 이월용)
 #   plan.sh review  <repo>                 결속된 계획이 리뷰로 닫으라고 한 항목을 참조(R2/review#1)와 함께 낸다
 #   plan.sh test    <repo>                 결속된 계획이 테스트로 닫으라고 한 항목을 참조(R2/test#1)와 함께 낸다
 #   plan.sh mutations <repo>               계획 옆 변이 명세(<planId>.mutations.json)를 검사해 경로·명령·닫을 참조를 낸다
@@ -23,12 +24,12 @@ set -uo pipefail
 
 cmd="${1:-}"; dir="${2:-}"; arg="${3:-}"
 case "$cmd" in
-    resolve|attach|adopt|check|approve|qa|review|test|mutations|claims) ;;
-    *) echo "usage: plan.sh resolve|attach|adopt|check|approve|qa|review|test|mutations|claims <repo> [planId|plan.json]" >&2; exit 2 ;;
+    resolve|attach|adopt|check|approve|qa|qa-of|review|test|mutations|claims) ;;
+    *) echo "usage: plan.sh resolve|attach|adopt|check|approve|qa|qa-of|review|test|mutations|claims <repo> [planId|plan.json]" >&2; exit 2 ;;
 esac
 [ -n "$dir" ] || { echo "repo 를 줘라" >&2; exit 2; }
 git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $dir" >&2; exit 2; }
-if { [ "$cmd" = attach ] || [ "$cmd" = adopt ] || [ "$cmd" = approve ]; } && [ -z "$arg" ]; then echo "$cmd 에는 인자가 필요하다" >&2; exit 2; fi
+if { [ "$cmd" = attach ] || [ "$cmd" = adopt ] || [ "$cmd" = approve ] || [ "$cmd" = qa-of ]; } && [ -z "$arg" ]; then echo "$cmd 에는 인자가 필요하다" >&2; exit 2; fi
 
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -89,6 +90,10 @@ def claims_digest(d):
     """승인이 묶이는 대상 — claim 집합(requirements·invariants)만. 범위 밖·위험·메모를 고치는 것은
     약속을 바꾸지 않으므로 재승인을 요구하지 않는다. 키 순서와 공백에 흔들리지 않게 정규화한다."""
     body = {'requirements': d.get('requirements'), 'invariants': d.get('invariants')}
+    # 계획 계보(supersedes)도 승인 대상이다 — 이월할 증거의 출처를 승인 뒤에 바꿀 수 없다.
+    # 키가 있을 때만 넣는다: 없는 계획의 다이제스트는 이 필드가 생기기 전과 바이트 단위로 같다.
+    if 'supersedes' in d:
+        body['supersedes'] = d.get('supersedes')
     return hashlib.sha1(_json_out(body, sort_keys=True, separators=(',', ':'))
                         .encode('utf-8', 'surrogateescape')).hexdigest()
 
@@ -275,6 +280,17 @@ def check(d):
         return errors, warnings, {}
     if not _ID.match(str(d.get('planId') or '')):
         err('schema/planId', f"planId 가 유효하지 않다: {d.get('planId')!r}")
+    if 'supersedes' in d:
+        sup = d.get('supersedes')
+        if not isinstance(sup, list) or not sup:
+            err('supersedes/format', 'supersedes 는 비지 않은 planId 목록이어야 한다', 'supersedes')
+        elif not all(isinstance(x, str) and x.strip() for x in sup):
+            err('supersedes/format', 'supersedes 의 항목은 비지 않은 문자열이어야 한다', 'supersedes')
+        else:
+            if len(set(sup)) != len(sup):
+                err('supersedes/duplicate', 'supersedes 에 같은 planId 가 겹친다', 'supersedes')
+            if d.get('planId') in sup:
+                err('supersedes/self', '자기 자신의 planId 를 대체할 수 없다', 'supersedes')
     seen, hows, counts = set(), [], {k: 0 for k in _ITEM_ID}
     for key, idrx in _ITEM_ID.items():
         items = d.get(key)
@@ -411,6 +427,22 @@ def run_items(how):
               'reason': f'{type(e).__name__}: {e}'}); return
     emit({'status': 'FOUND', 'planId': r.get('planId'), 'approval': r.get('approval'), 'items': how_items(d, how)})
 
+# `qa-of` — 결속된 계획이 아니라 저장소의 **다른** 계획 본체를 planId 로 읽어 같은 항목 목록을 낸다.
+# 경로는 body_path 하나로만 만든다(CONTRACT: plan-resolve-is-one-function). 읽지 못하면 items 없이 사유를 낸다.
+def run_qa_of(pid):
+    if not _ID.match(pid or ''):
+        emit({'status': 'UNREADABLE', 'planId': pid, 'items': [], 'reason': 'planId 가 유효하지 않다'}); return
+    bp = body_path(pid)
+    if not os.path.isfile(bp):
+        emit({'status': 'MISSING', 'planId': pid, 'items': [], 'reason': '저장소에 계획이 없다'}); return
+    try:
+        d = _load(bp)
+    except Exception as e:
+        emit({'status': 'UNREADABLE', 'planId': pid, 'items': [], 'reason': f'{type(e).__name__}: {e}'}); return
+    if not isinstance(d, dict):
+        emit({'status': 'UNREADABLE', 'planId': pid, 'items': [], 'reason': 'JSON 객체가 아니다'}); return
+    emit({'status': 'FOUND', 'planId': pid, 'items': how_items(d, 'qa')})
+
 # ── mutations — 계획의 "변이 확인" 테스트 항목을 닫을 변이 명세 ─────────────────────────────
 # 변이는 코드를 바꿔야 하므로 계획 본문(승인 대상)에 넣지 않는다 — 코드가 바뀌면 patch 도 바뀌는데
 # 그때마다 재승인을 요구하게 된다. 그래서 계획 옆 파일로 두고 planId 로만 묶는다.
@@ -494,6 +526,8 @@ elif CMD == 'claims':
     run_claims()
 elif CMD in ('qa', 'review', 'test'):
     run_items(CMD)
+elif CMD == 'qa-of':
+    run_qa_of(ARG)
 elif CMD == 'mutations':
     run_mutations()
 elif CMD == 'approve':
