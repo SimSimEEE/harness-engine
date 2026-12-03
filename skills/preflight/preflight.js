@@ -10,6 +10,7 @@ export const meta = {
 //         snapshots?, snapshotError?, tests?, testsFallback? }
 //   snapshots 는 preflight-run.sh prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}, snapshotError 는 만들지 못한 첫 사유다.
 //   tests 는 결정론 테스트 실행(run-tests.sh)이 PASS 로 끝난 뒤 preflight-run.sh after-tests 가 넣는 {nonce, resultSha256, script, sha256} —
+//   PR 게이트가 커밋 게이트 결과를 재사용하면 prepare 가 바로 넣고 reusedFrom {nonce, mode, receipt} 가 더해진다(표시 via run-tests-reuse) —
 //   있으면 test-runner 에이전트·기준선 에이전트를 부르지 않고 그 결과로 lane 을 합성한다(아래 tests-synth). testsFallback 은 러너를 정하지
 //   못한 실행의 표시라 정보일 뿐이다(test-runner 에이전트가 돈다).
 //   classification 은 classify.sh 의 출력 그대로다. 이 워크플로는 lane 을 **고르지 않는다** —
@@ -236,8 +237,15 @@ async function loadTests(t, workflowFn, c) {
     if (got !== t.sha256) return { error: `테스트 결과 내용의 sha256(${got.slice(0, 12)})이 args.tests.sha256(${t.sha256.slice(0, 12)})과 다르다` };
     let r;
     try { r = JSON.parse(text); } catch (e) { return { error: `테스트 결과가 JSON 이 아니다: ${e.message}` }; }
+    // 재사용(args.tests.reusedFrom) — 결과는 커밋 게이트의 실행(R)이라 nonce 가 이 분류의 runNonce 가 아니다. 대신 데이터 스크립트의
+    //  forRunNonce 가 이 분류의 runNonce 여야 하고, 두 자리(args·데이터)의 reusedFrom.nonce 가 결과 nonce 와 같아야 한다.
+    //  여기는 결속만 본다 — 재사용 조건은 기록 단계(tests-evidence.py reuse_check)가 다시 계산한다(CONTRACT: tests-reuse-is-one-function).
+    const reuse = t.reusedFrom != null || r?.reusedFrom != null;
     const why = r?.nonce !== t.nonce ? `nonce 가 args.tests 와 다르다 (${r?.nonce} != ${t.nonce})`
-        : r.nonce !== c?.runNonce ? `다른 분류의 실행이다 (nonce ${r.nonce} != 분류 runNonce ${c?.runNonce}) — 이 라운드의 prepare·after-tests 출력을 넘겨라`
+        : reuse && (t.reusedFrom?.nonce !== r.nonce || r.reusedFrom?.nonce !== r.nonce)
+            ? `재사용 표시가 결과와 맞지 않는다 (args ${t.reusedFrom?.nonce} · 데이터 ${r.reusedFrom?.nonce} · 결과 ${r.nonce})`
+        : reuse && r.forRunNonce !== c?.runNonce ? `다른 분류의 재사용이다 (forRunNonce ${r.forRunNonce} != 분류 runNonce ${c?.runNonce}) — 이 라운드의 prepare 출력을 넘겨라`
+        : !reuse && r.nonce !== c?.runNonce ? `다른 분류의 실행이다 (nonce ${r.nonce} != 분류 runNonce ${c?.runNonce}) — 이 라운드의 prepare·after-tests 출력을 넘겨라`
         : r.resultSha256 !== t.resultSha256 ? 'resultSha256 이 args.tests 와 다르다'
         : r.tree !== c?.snapshot?.tree ? `다른 트리의 실행이다 (${String(r.tree).slice(0, 12)} != 분류 ${String(c?.snapshot?.tree).slice(0, 12)})`
         : r.status !== 'PASS' ? `결과 status 가 PASS 가 아니다 (${r.status}) — FAIL 은 tests-failed, FALLBACK 은 에이전트 경로다`
@@ -256,8 +264,10 @@ async function loadTests(t, workflowFn, c) {
         ? [...inv.filter(x => !x.passed), ...inv.filter(x => x.passed)].slice(0, TESTS_INVENTORY_CAP) : inv;
     return {
         nonce: r.nonce,
+        via: reuse ? 'run-tests-reuse' : 'run-tests',
         report: {
-            lane: 'test-runner', verdict: 'PASS', via: 'run-tests', nonce: r.nonce, resultsPath: r.resultsPath,
+            lane: 'test-runner', verdict: 'PASS', via: reuse ? 'run-tests-reuse' : 'run-tests', nonce: r.nonce, resultsPath: r.resultsPath,
+            ...(reuse ? { reusedFrom: r.reusedFrom } : {}),
             findings: (r.findings ?? []).map(f => ({ id: f.rule, rule: f.rule, file: f.file ?? '', symbol: f.symbol ?? '', blocking: false, summary: f.summary ?? '' })),
             metrics: r.metrics || undefined,
             // 변이 하네스의 참조별 결과 — tracer 가 테스트 축을 이것으로 닫는다(run-tests.py judge_mutation 이 MUTATION·REF 줄에서 옮긴다)
@@ -1421,7 +1431,9 @@ async function runGateLane(lane) {
             laneNotRun[lane] = `결정론 테스트 결과를 받지 못했다 — ${testsIn.error}`;
             return null;
         }
-        log(`test-runner: 결정론 실행 결과 (run-tests nonce ${testsIn.nonce})`);
+        log(testsIn.via === 'run-tests-reuse'
+            ? `test-runner: 커밋 게이트 결정론 실행 결과를 재사용한다 (nonce ${testsIn.nonce}, 같은 트리·실패 0)`
+            : `test-runner: 결정론 실행 결과 (run-tests nonce ${testsIn.nonce})`);
         testsSynthUsed = true;
         return testsIn.report;
     }
@@ -1598,7 +1610,7 @@ for (const [lane, r] of pairs) {
     }
     // 결정론 실행으로 합성한 lane 은 표시를 단다 — 기록이 이 표시로 메인 세션 전사의 실행 증거를 검증한다(receipt.sh tests-evidence-by-marker)
     //  표시 값은 결과 객체가 아니라 워크플로가 검증한 testsIn 에서 온다 — 에이전트가 구조화 출력에 via 를 적어도 표시가 되지 않는다.
-    if (lane === 'test-runner' && TESTS_DET && testsSynthUsed && !testsIn.error) Object.assign(lanes[lane], { via: 'run-tests', nonce: testsIn.nonce });
+    if (lane === 'test-runner' && TESTS_DET && testsSynthUsed && !testsIn.error) Object.assign(lanes[lane], { via: testsIn.via, nonce: testsIn.nonce });
 }
 for (const [lane, reason] of Object.entries(notSelected)) {
     lanes[lane] = { status: 'SKIPPED', reason };
@@ -1761,7 +1773,8 @@ const receiptLanes = Object.fromEntries(
         status: v.status,
         ...(v.reason ? { reason: v.reason } : {}),
         // 결정론 실행 표시 — 기록이 이것으로 run-tests 증거를 검증한다(receipt.sh CONTRACT: tests-evidence-by-marker)
-        ...(v.via === 'run-tests' ? { via: v.via, nonce: v.nonce } : {}),
+        //  재사용이면 via run-tests-reuse 이고 nonce 는 커밋 게이트 실행의 것이다 — 기록이 재사용 조건을 다시 계산한다
+        ...(v.via === 'run-tests' || v.via === 'run-tests-reuse' ? { via: v.via, nonce: v.nonce } : {}),
     }]),
 );
 

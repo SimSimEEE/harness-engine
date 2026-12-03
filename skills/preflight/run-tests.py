@@ -72,6 +72,19 @@ def write_once(path, data):
         os.unlink(tmp)
 
 
+# 결과를 만든 엔진 — PR 게이트가 커밋 게이트 결과를 재사용할 때 같은 엔진 코드인지 본다(tests-evidence.py reuse_check ⑤).
+#  계산은 tests-evidence.py engine_code 하나다(CONTRACT: tests-reuse-is-one-function) — 못 구하면 None 이고 그 결과는 재사용되지 않는다.
+def engine_stamp():
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pf_tests_evidence', os.path.join(os.path.dirname(os.path.realpath(__file__)), 'tests-evidence.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.engine_code()
+    except Exception:
+        return None
+
+
 def results_root(repo):
     common = git('rev-parse', '--git-common-dir', cwd=repo)
     if not common:
@@ -562,7 +575,7 @@ class Worker:
         mut, merr = self.check_snap('mutation') if need_mut else (None, None)
         res = {'runNonce': self.nonce, 'classificationSha256': hashlib.sha256(self.raw).hexdigest(),
                'tree': self.S.get('tree'), 'baselineTree': None, 'startedAt': started,
-               'suites': [], 'checks': {}, 'mutations': None, 'inventory': [], 'runner': None,
+               'suites': [], 'checks': {}, 'mutations': None, 'inventory': [], 'runner': None, 'engine': engine_stamp(),
                # 기준선·변이 체크아웃을 받지 못한 사유 — 기준선이 없으면 실패를 전부 새 것으로 보므로 왜 없었는지가 판정의 근거다
                # check_snap 은 성공이면 (경로, 트리)를 돌려준다 — 경로가 없을 때만 둘째 값이 사유다
                'snapshotErrors': {k: v for k, p, v in (('baseline', baseline, berr), ('mutation', mut, merr)) if v and not p}}

@@ -42,6 +42,16 @@
 #   tests-evidence-elsewhere  완료 줄이 후보 밖(다른 세션·워크플로 전사)에만 있다, 또는 대체 탐색에서 후보 파일이 여럿이다
 #   suite-not-run             분류의 회귀 명령(이름·marker)이 result.suites 에 없다
 #   concealed-promotion       result.status 가 PASS 가 아닌데 lanes 는 통과 상태이고 waived 가 없다
+#   tests-reuse-invalid       재사용 표시(via run-tests-reuse)를 달았는데 reuse_check 를 기록 단계에서 다시 돌린 결과가 재사용 불가다,
+#                             또는 그 결과의 nonce·resultSha256 이 표시와 다르다 — detail 은 reuse_check 의 reason(아래 REUSE_REASONS)
+#
+#   tests-evidence.py reuse-check <repo>    (preflight-run.sh prepare 가 부른다)
+#       stdin = 이번 분류 JSON(classify.sh 출력) → stdout JSON {"used":true, "nonce", "resultSha256", "resultDir", "receipt":{…}}
+#       또는 {"used":false, "reason":<REUSE_REASONS 의 하나>, "detail":<사람용>}. exit 0 · 입력 오류 2.
+#       PR 게이트가 커밋 게이트의 결정론 실행 결과를 다시 쓸 수 있는가(DECISIONS.md 2026-12-03 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」).
+#       기록 단계(verify, 표시 via run-tests-reuse)가 **같은 함수**를 다시 돌린다 — args·lanes 의 주장을 믿지 않는다.
+#   tests-evidence.py engine-code
+#       stdout JSON {"version","codeSha256"} — 결과를 만드는 엔진 코드의 내용 해시(ENGINE_CODE_FILES). run-tests.py 가 result.json engine 에 싣는다.
 import calendar
 import glob
 import hashlib
@@ -381,12 +391,209 @@ def plan_tests(cls, res):
             'closed': pick('closed'), 'notRun': pick('not-run'), 'failed': pick('failed'), 'undecided': pick('undecided')}
 
 
+# ── 커밋 게이트 결과 재사용 ─────────────────────────────────────────────────────────────────────────
+# CONTRACT: tests-reuse-is-one-function
+# prepare(재사용할지)와 기록(재사용 표시를 받을지)이 **이 함수 하나로** 판정한다. 기록은 args·lanes 의 reusedFrom 을 읽지 않고
+#  이 함수를 다시 돌려 같은 R 이 나오는지만 본다 — 표시를 지어 붙여도 조건이 안 맞으면 tests-reuse-invalid 다.
+#  근거는 DECISIONS.md 2026-12-03 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」.
+# 조건(하나라도 거짓이면 used=false — 판단이 서지 않는 입력도 거짓이다):
+#   ① 스위치 PF_TESTS_REUSE 가 '0' 이 아니다 · 이번 분류가 pr 모드이고 test-runner 를 골랐다
+#   ② 같은 체크아웃 gitdir 영수증(claude-preflight.json)의 branches[<분류 branch>].commit 이 결정론 실행으로 기록됐다
+#      (lanes.test-runner = PASS·via run-tests·waived 아님, procedure.testsEvidence = via run-tests·같은 nonce·status PASS)
+#      그 기록의 indexTree·분류 snapshot.tree = 이번 분류의 snapshot.tree(HEAD 트리)
+#   ③ 결과 디렉터리가 남아 있고(24시간 정리 전) result.json sha256 = 영수증의 resultSha256
+#   ④ result.json — status PASS · runNonce = 영수증 nonce · tree 같음 · findings 0개(blocking·참고·기준선 실패 전부) · mutations 없음 ·
+#      돈 검사·회귀 명령 전부 exit 0 · new/preexisting 0개 · inventory 전부 통과. 실패가 0이면 기준선(커밋 게이트 HEAD 쪽·PR 게이트 merge-base)과
+#      무관하게 같은 결론이다 — run-tests.py judge_diff 는 대상 실패가 없으면 기준선을 보지 않는다
+#   ⑤ result.json engine = 지금 engine_code()(ENGINE_VERSION + 결과를 만드는 코드의 내용 해시)
+#   ⑥ 결과 디렉터리의 분류 사본 = 영수증의 classification(sha 는 result.classificationSha256) — 기록된 그 분류의 실행이다
+#   ⑦ run-tests.py 가 읽는 입력이 덮인다 — laneMeta.test-runner 의 REUSE_TM_KEYS 같음 · repo·snapshot.token 같음 · 이번 분류에 변이 없음 ·
+#      이번 분류 suites(name·marker·cmd) ⊆ result.suites · eslint·관례 검사 대상 파일(REUSE 유효 파일) ⊆ R 의 것
+REUSE_TM_KEYS = ('testCommand', 'tscOnly', 'eslintConfig', 'conventionCheck', 'conventionScope')
+LINT_EXT = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')   # run-tests.py LINT_EXT 와 같은 값
+# 결과(result.json)를 만드는 코드와 그 결과를 증거로 받는 코드. 하나라도 바뀌면 같은 트리여도 다시 돈다.
+ENGINE_CODE_FILES = ('ENGINE_VERSION', 'run-tests.py', 'run-tests.sh', 'tests-evidence.py')
+REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'no-receipt', 'receipt-not-run-tests', 'tree-differs', 'reaped',
+                 'result-sha-differs', 'result-not-clean', 'engine-differs', 'classification-unbound', 'mutation',
+                 'inputs-differ', 'suites-missing')
+
+
+def engine_code():
+    d = engine_dir()
+    h = hashlib.sha256()
+    try:
+        for n in ENGINE_CODE_FILES:
+            b = open(os.path.join(d, n), 'rb').read()
+            h.update(n.encode() + b'\0' + hashlib.sha256(b).hexdigest().encode() + b'\n')
+        ver = open(os.path.join(d, 'ENGINE_VERSION'), encoding='utf-8').readline().strip()
+    except OSError:
+        return None
+    return {'version': ver, 'codeSha256': h.hexdigest()}
+
+
+def _tests_files(cls):
+    """run-tests.py 가 분류의 selected.test-runner 를 쓰는 자리(eslint 대상·관례 검사 대상)만 남긴다."""
+    tm = ((cls.get('laneMeta') or {}).get('test-runner') or {})
+    fs = [f for f in ((cls.get('selected') or {}).get('test-runner') or []) if isinstance(f, str)]
+    out = set()
+    if tm.get('eslintConfig'):
+        out |= {f for f in fs if f.endswith(LINT_EXT)}
+    if tm.get('conventionCheck') and not tm.get('conventionScope'):
+        out |= set(fs)
+    return out
+
+
+def _wants_mutation(cls):
+    tm = ((cls.get('laneMeta') or {}).get('test-runner') or {})
+    return bool((cls.get('snapshot') or {}).get('mutation') or tm.get('mutations')
+                or any(isinstance(s, dict) and s.get('name') == 'mutation' for s in tm.get('suites') or []))
+
+
+def _result_unclean(res):
+    """실패가 하나라도 있으면 그 첫 사유, 깨끗하면 None."""
+    if res.get('status') != 'PASS':
+        return f"status {res.get('status')}"
+    if res.get('findings'):
+        return f"findings {len(res['findings'])}개"
+    if res.get('mutations') is not None:
+        return 'mutations 있음'
+    for k, ck in sorted((res.get('checks') or {}).items()):
+        if not isinstance(ck, dict) or not ck.get('ran'):
+            continue
+        if ck.get('exit') != 0 or ck.get('new') or ck.get('preexisting') or ck.get('reason'):
+            return f"검사 {k}: exit {ck.get('exit')} · new {len(ck.get('new') or [])} · preexisting {len(ck.get('preexisting') or [])}"
+        if ck.get('baselineExit') not in (None, 0):
+            return f"검사 {k}: 기준선 exit {ck.get('baselineExit')}"
+    for s in res.get('suites') or []:
+        if not isinstance(s, dict) or s.get('exit') != 0 or s.get('reason') or ((s.get('counts') or {}).get('fail') or 0):
+            return f"회귀 명령 {s.get('name') if isinstance(s, dict) else s}: exit {s.get('exit') if isinstance(s, dict) else None}"
+        b = s.get('baseline') or {}
+        if b and (b.get('exit') not in (None, 0) or ((b.get('counts') or {}).get('fail') or 0)):
+            return f"회귀 명령 {s.get('name')}: 기준선 exit {b.get('exit')}"
+    bad = [x for x in res.get('inventory') or [] if not (isinstance(x, dict) and x.get('passed'))]
+    if bad:
+        return f"inventory 실패 {len(bad)}건"
+    return None
+
+
+def reuse_check(repo, cls, env=None):
+    env = os.environ if env is None else env
+    cls = cls if isinstance(cls, dict) else {}
+
+    def no(reason, detail):
+        return {'used': False, 'reason': reason, 'detail': detail}
+
+    if (env.get('PF_TESTS_REUSE') or '').strip() == '0':
+        return no('disabled', 'PF_TESTS_REUSE=0 — 재사용을 껐다')
+    if cls.get('mode') != 'pr':
+        return no('not-pr', f"분류 모드 {cls.get('mode')} — PR 게이트만 재사용한다")
+    if 'test-runner' not in (cls.get('selected') or {}):
+        return no('not-selected', 'test-runner 를 고르지 않은 분류다')
+    tree = (cls.get('snapshot') or {}).get('tree')
+    gd = _git(repo, 'rev-parse', '--absolute-git-dir')
+    try:
+        data = json.load(open(os.path.join(gd, 'claude-preflight.json'), encoding='utf-8')) if gd else None
+    except Exception:
+        data = None
+    e = (((data or {}).get('branches') or {}).get(cls.get('branch')) or {}).get('commit') if isinstance(data, dict) else None
+    if not isinstance(e, dict):
+        return no('no-receipt', f"이 체크아웃에 브랜치 {cls.get('branch')} 의 커밋 게이트 기록이 없다")
+    lane = (e.get('lanes') or {}).get('test-runner')
+    te = (e.get('procedure') or {}).get('testsEvidence') or {}
+    ecls = e.get('classification') if isinstance(e.get('classification'), dict) else {}
+    nonce = str((lane or {}).get('nonce') or '') if isinstance(lane, dict) else ''
+    rsha = te.get('resultSha256')
+    if not (isinstance(lane, dict) and lane.get('via') == 'run-tests' and lane.get('status') == 'PASS' and not lane.get('waived')
+            and NONCE_RE.match(nonce) and te.get('via') == 'run-tests' and te.get('nonce') == nonce and te.get('status') == 'PASS'
+            and isinstance(rsha, str) and re.fullmatch(r'[0-9a-f]{64}', rsha) and ecls.get('runNonce') == nonce):
+        return no('receipt-not-run-tests', '커밋 게이트 기록의 test-runner 가 결정론 실행 PASS(via run-tests·nonce·resultSha256)로 남지 않았다')
+    if not tree or e.get('indexTree') != tree or (ecls.get('snapshot') or {}).get('tree') != tree:
+        return no('tree-differs', f"커밋 게이트 기록의 트리 {str(e.get('indexTree'))[:12]} 가 이번 분류의 트리 {str(tree)[:12]} 와 다르다")
+    cm = cmds(repo, nonce)
+    if not cm or not os.path.isdir(cm['resultDir']):
+        return no('reaped', f"결과 디렉터리가 없다(24시간 정리 등): nonce {nonce}")
+    try:
+        raw = open(os.path.join(cm['resultDir'], 'result.json'), 'rb').read()
+        res = json.loads(raw)
+        if not isinstance(res, dict):
+            raise ValueError
+    except Exception:
+        return no('reaped', f"result.json 이 없거나 읽히지 않는다: nonce {nonce}")
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != rsha:
+        return no('result-sha-differs', f"result.json sha256 {sha[:12]} 이 커밋 게이트 기록의 {rsha[:12]} 와 다르다 — 기록 뒤 바뀌었다")
+    if res.get('runNonce') != nonce or res.get('tree') != tree:
+        return no('result-not-clean', f"result.json 의 runNonce·tree 가 기록과 다르다 ({res.get('runNonce')} · {str(res.get('tree'))[:12]})")
+    why = _result_unclean(res)
+    if why:
+        return no('result-not-clean', f"커밋 게이트 실행에 실패·변이가 있다 — {why}")
+    cur = engine_code()
+    if not cur or res.get('engine') != cur:
+        return no('engine-differs', f"결과를 만든 엔진 {res.get('engine')} 이 지금 엔진 {cur} 과 다르다")
+    try:
+        craw = open(os.path.join(cm['resultDir'], 'classification.json'), 'rb').read()
+        rcls = json.loads(craw)
+    except Exception:
+        craw, rcls = None, None
+    if craw is None or hashlib.sha256(craw).hexdigest() != res.get('classificationSha256') or rcls != ecls:
+        return no('classification-unbound', '결과 디렉터리의 분류 사본이 커밋 게이트 기록의 분류와 다르다')
+    if _wants_mutation(cls) or _wants_mutation(rcls):
+        return no('mutation', '변이 확인이 걸린 분류다 — 변이 결과는 재사용하지 않는다')
+    tm, rtm = ((cls.get('laneMeta') or {}).get('test-runner') or {}), ((rcls.get('laneMeta') or {}).get('test-runner') or {})
+    diff = [k for k in REUSE_TM_KEYS if tm.get(k) != rtm.get(k)]
+    if cls.get('repo') != rcls.get('repo'):
+        diff.append('repo')
+    if (cls.get('snapshot') or {}).get('token') != (rcls.get('snapshot') or {}).get('token'):
+        diff.append('snapshot.token')
+    extra = sorted(_tests_files(cls) - _tests_files(rcls))
+    if extra:
+        diff.append('files:' + ','.join(extra[:5]))
+    if diff:
+        return no('inputs-differ', f"run-tests 입력이 커밋 게이트 실행과 다르다: {', '.join(diff)}")
+    have = {(s.get('name'), s.get('marker'), s.get('cmd')) for s in res.get('suites') or [] if isinstance(s, dict)}
+    miss = [s.get('name') for s in tm.get('suites') or [] if isinstance(s, dict) and (s.get('name'), s.get('marker'), s.get('cmd')) not in have]
+    if miss:
+        return no('suites-missing', f"이번 분류의 회귀 명령이 커밋 게이트 실행에 없다: {', '.join(map(str, miss))}")
+    return {'used': True, 'nonce': nonce, 'resultSha256': sha, 'resultDir': cm['resultDir'],
+            'receipt': {'kind': 'commit', 'branch': cls.get('branch'), 'ts': e.get('ts'), 'indexTree': e.get('indexTree'),
+                        'classificationId': ecls.get('classificationId')},
+            'startedAt': res.get('startedAt'), 'finishedAt': res.get('finishedAt')}
+
+
+def verify_reuse(repo, cls, lane, rts):
+    """재사용 표시(via run-tests-reuse)의 기록 검증 — reuse_check 를 다시 돌린다. 표시는 R 의 nonce 만 지목한다."""
+    nonce = str(lane.get('nonce') or '')
+
+    def no(detail, lines, **log):
+        return {'ok': False, 'reason': 'tests-reuse-invalid', 'detail': detail, 'lines': lines,
+                'log': {'detail': detail, 'nonce': nonce or None, **log}}
+
+    if lane.get('status') != 'PASS' or lane.get('waived'):
+        return no('lane-status', [f"재사용 표시는 PASS 로만 받는다 (status {lane.get('status')}{' · waived' if lane.get('waived') else ''})"])
+    rc = reuse_check(repo, cls)
+    if not rc.get('used'):
+        return no(rc.get('reason'), [f"재사용 조건을 기록 단계에서 다시 계산했더니 맞지 않는다 ({rc.get('reason')}): {rc.get('detail')}",
+                                     "  PR 게이트를 prepare 부터 다시 돌려라(재사용이 안 되면 run-tests 를 낸다)"])
+    if rc['nonce'] != nonce:
+        return no('nonce-differs', [f"표시의 nonce {nonce} 가 재사용할 수 있는 커밋 게이트 실행 {rc['nonce']} 과 다르다"])
+    res = json.load(open(os.path.join(rc['resultDir'], 'result.json'), encoding='utf-8'))
+    ev = {'via': 'run-tests-reuse', 'nonce': nonce, 'resultSha256': rc['resultSha256'], 'status': 'PASS',
+          'reusedFrom': {'nonce': nonce, 'mode': 'commit', 'receipt': rc['receipt']},
+          'source': 'receipt', 'files': 0, 'startAt': None, 'doneAt': None, 'calls': 1}
+    pt = plan_tests(cls, res)
+    if pt.get('applies'):
+        ev['planTests'] = {k: pt.get(k) for k in ('planId', 'closed', 'notRun', 'failed', 'undecided')}
+    return {'ok': True, 'evidence': ev}
+
+
 def verify(repo, payload):
     cls = payload.get('classify') if isinstance(payload.get('classify'), dict) else {}
     lane = payload.get('lane') if isinstance(payload.get('lane'), dict) else {}
     tdir = payload.get('transcripts') or ''
     rts = float(payload.get('recordTs') or 0)
     expect = payload.get('expect')
+    if lane.get('via') == 'run-tests-reuse' and expect != 'FALLBACK':
+        return verify_reuse(repo, cls, lane, rts)
     # 표시 없는 기록(에이전트 경로)은 분류의 runNonce 로 그 실행을 찾는다
     nonce = str((cls.get('runNonce') if expect == 'FALLBACK' else lane.get('nonce')) or '')
 
@@ -528,7 +735,19 @@ def main():
         payload = payload if isinstance(payload, dict) else {}
         print(json.dumps(plan_tests(payload.get('classify'), payload.get('result')), ensure_ascii=False))
         return 0
-    print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}', file=sys.stderr)
+    if len(sys.argv) == 3 and sys.argv[1] == 'reuse-check':
+        try:
+            payload = json.load(sys.stdin)
+        except Exception as e:
+            print(f'tests-evidence: 입력 JSON 을 읽지 못했다: {e}', file=sys.stderr)
+            return 2
+        print(json.dumps(reuse_check(sys.argv[2], payload if isinstance(payload, dict) else {}), ensure_ascii=False))
+        return 0
+    if len(sys.argv) == 2 and sys.argv[1] == 'engine-code':
+        print(json.dumps(engine_code(), ensure_ascii=False))
+        return 0
+    print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}'
+          ' | reuse-check <repo> < classify.json | engine-code', file=sys.stderr)
     return 2
 
 
