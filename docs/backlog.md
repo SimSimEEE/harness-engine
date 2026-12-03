@@ -37,6 +37,15 @@ $ python3 skills/preflight/lane-cache-measure.py --since 2026-12-01
 - lane 별(t): test-runner 32/93 (34.4%) · code-reviewer 18/68 (26.5%) · secret-scanner 6/24 · vault-linter 3/14 · pr-quality·requirements-tracer 0.
 - 시간은 test-runner 가 가장 무겁지만 로그에 lane 소요 시간이 없어 시간 절감은 재지 못했다 — 라운드 수 비율이 시간 비율과 같다고 보지 않는다.
 
+**3단계 일부 착수 (2026-12-03) — test-runner 만, commit→pr 재사용만**: 210라운드 실측에서 test-runner 149라운드 중 49개가 커밋 게이트에서
+PASS 한 같은 t 를 PR 게이트가 다시 돈 경우였고(전부 commit→pr, 같은 kind 재라운드 0), 시간으로 2941/13939초다. 그래서 PR 게이트 prepare 가
+커밋 게이트의 결정론 실행 결과를 조건부로 재사용한다(DECISIONS.md 2026-12-03 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」, 끄는 스위치 `PF_TESTS_REUSE=0`).
+리뷰 등 에이전트 lane 은 캐시하지 않는다(같은 결정의 이유).
+- **다시 셀 것 (2026-12-10 이후)**: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-03` 의 `test-runner 재사용(pr)` 줄 — 실제 used 비율과
+  안 쓴 사유 분포. 추정(hitPass commitToPr)과 실제 used 가 크게 갈리면 사유별로 본다: `files:`·`inputs-differ` 가 많으면 여러 커밋 PR 의 eslint 대상
+  파일 범위 차이다, `no-receipt`·`tree-differs` 가 많으면 커밋 게이트를 다른 체크아웃에서 돌렸거나 게이트 없이 커밋을 쌓은 경우다.
+- 남은 판단: code-reviewer(t 26.5%)를 캐시할지는 이번 범위 밖이다 — 에이전트 판정은 같은 입력에서도 흔들리므로(flip) 재사용의 근거가 결정론 실행과 다르다.
+
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
 

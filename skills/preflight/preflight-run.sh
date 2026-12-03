@@ -152,8 +152,8 @@ PY
 # 결정론 실행의 앞뒤 — plan(prepare 가 run-tests 행동을 낼 때) · after(after-tests). 근거는 DECISIONS.md 2026-12-01
 #  「결정론 테스트 실행을 게이트에 잇는다」. 지적 id 는 preflight.js findingId 와 같은 계산이다 — meta-test 가 두 구현을 같은 지적으로 대조한다.
 tests_gate() {
-    TEV="$P/tests-evidence.py" PFRUN="$P/preflight-run.sh" SNT="$P/snapshot.sh" python3 - "$@" <<'PY'
-import hashlib, json, os, re, shlex, subprocess, sys, tempfile
+    TEV="$P/tests-evidence.py" PFRUN="$P/preflight-run.sh" SNT="$P/snapshot.sh" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
+import hashlib, json, os, re, shlex, subprocess, sys, tempfile, time
 
 def out(obj):
     try:
@@ -221,21 +221,199 @@ def tail(path, n=8, cap=800):
     xs = [x.rstrip() for x in t.splitlines() if x.strip()]
     return '\n'.join(xs[-n:])[-cap:]
 
+def plan_symbol(ref):
+    # findingId 는 symbol 의 마지막 구분자(:: . # :) 뒤만 쓴다 — R1/test#1 그대로면 '1' 만 남아 claim 끼리 겹친다
+    return re.sub(r'[^A-Za-z0-9_-]', '-', str(ref or ''))
+
+# 커밋 게이트 결과 재사용 판정 — tests-evidence.py reuse_check 하나다(CONTRACT: tests-reuse-is-one-function). 기록 단계가 같은 함수를 다시 돌린다.
+#  근거는 DECISIONS.md 2026-12-03 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(새로 돈다).
+def reuse_check(top, cls):
+    p = subprocess.run(['python3', '-B', os.environ['TEV'], 'reuse-check', top], input=json.dumps(cls), capture_output=True, text=True)
+    try:
+        rc = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        rc = None
+    return rc if isinstance(rc, dict) else {'used': False, 'reason': 'checker-failed', 'detail': (p.stderr or '').strip()[-200:]}
+
+# 재사용 판정을 관측 로그에 한 줄 남긴다(event tests-reuse) — 적중률을 실측으로 보려는 것이다(lane-cache-measure.py). 판정에 쓰지 않고, 못 써도 넘어간다.
+def reuse_log(cls, rc):
+    try:
+        rec = {'ts': int(time.time()), 'event': 'tests-reuse', 'outcome': 'used' if rc.get('used') else 'not-used',
+               'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
+               'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
+               'runNonce': cls.get('runNonce'), 'reason': rc.get('reason'), 'fromNonce': rc.get('nonce')}
+        path = os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
+        with open(path, 'a') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+def reuse_line(rc):
+    return {'used': True, 'fromNonce': rc['nonce']} if rc.get('used') else {'used': False, 'reason': rc.get('reason'), 'detail': rc.get('detail')}
+
+# 결정론 실행 결과(result.json) 다음 행동 — after-tests 와 재사용(prepare)이 같이 쓴다.
+#  nonce·c 는 결과를 낸 실행(재사용이면 커밋 게이트의 실행 R), cur 는 이번 분류다. reuse 가 있으면 데이터 스크립트·args.tests 에 재사용 표시를 싣는다.
+#  prior 파일·스냅숏 정리는 이번 분류(cur.runNonce) 자리다 — 결정론 경로에서는 nonce 와 같다.
+def next_action(nonce, c, raw, res, state, cur, reuse=None):
+    top = state['repo']
+    sha = hashlib.sha256(raw).hexdigest()
+    wfo = state['workflow']
+    st = res.get('status')
+    extra = {'testsReuse': reuse_line(reuse)} if reuse else {}
+
+    # 계획 테스트 사전 점검 — PASS 일 때만 본다(FAIL 은 이미 tests-failed 이고, 실패 항목을 다시 지적하지 않는다). 판정은
+    #  tests-evidence.py plan_tests 하나다(CONTRACT: plan-test-match-is-one-function). 적용 조건(PR·all 게이트 + 계획 FOUND)도 그 함수가 본다.
+    plan_tests = None
+    if st == 'PASS':
+        p = subprocess.run(['python3', '-B', os.environ['TEV'], 'plan-tests'], input=json.dumps({'classify': cur, 'result': res}),
+                           capture_output=True, text=True)
+        try:
+            plan_tests = json.loads(p.stdout) if p.returncode == 0 else None
+        except ValueError:
+            plan_tests = None
+        if not isinstance(plan_tests, dict):
+            die(f'계획 테스트 사전 점검을 돌리지 못했다: {p.stderr.strip()[-200:]}', 1)
+        if not plan_tests.get('applies'):
+            plan_tests = None
+
+    if plan_tests and plan_tests.get('notRun'):
+        res = dict(res)
+        res['findings'] = [{'rule': 'plan-test-not-run', 'blocking': True, 'logs': [],
+                            'file': (r.get('missingFiles') or [''])[0],
+                            'symbol': plan_symbol(r['ref']),
+                            'summary': f"{r['ref']}: 계획이 지목한 테스트가 실행되지 않았다 — {r['evidence']}",
+                            'tail': '\n'.join([r['evidence']] + ([f"그 파일에서 실행된 이름(일부): {'; '.join(r['candidates'])}"] if r.get('candidates') else [])
+                                              + ['테스트를 추가하거나 이름을 계획과 맞춰라. 계획의 test 를 고치면 재승인(plan.sh approve)이 필요하다.'])}
+                           for r in plan_tests['items'] if r['status'] == 'not-run'] + [f for f in res.get('findings') or [] if not f.get('blocking')]
+        st = 'PLAN-NOT-RUN'
+
+    if st == 'PASS':
+        fs = [f for f in res.get('findings') or [] if not f.get('blocking')]
+        ck = res.get('checks') or {}
+        parts = []
+        for k in ('tsc', 'jest', 'eslint'):
+            x = ck.get(k) or {}
+            if x.get('ran'):
+                parts.append(f"{k} exit {x.get('exit')} " + (f"errors {x.get('errors', 0)} warnings {x.get('warnings', 0)}" if k == 'eslint'
+                                                              else f"new {len(x.get('new') or [])} preexisting {len(x.get('preexisting') or [])}"))
+        for su in res.get('suites') or []:
+            parts.append(f"{su.get('name')}: exit {su.get('exit')} {su.get('summary') or ''}".strip())
+        if reuse:
+            parts.insert(0, f"재사용: 커밋 게이트 실행 nonce {nonce} (같은 트리 {str(res.get('tree'))[:12]}, 실패 0)")
+        # 데이터 스크립트는 workflow({scriptPath}) 의 크기 한도(UTF-8 524,288바이트, 2026-12-01 실측) 안에 들어야 한다. inventory 는
+        #  실패 → 이 분류의 test-runner 파일 → 나머지 순으로 앞 TESTS_INVENTORY_CAP 건만 싣고, 전체 건수를 inventoryTotal 로 단다
+        #  (전체는 resultsPath/result.json — 그 바이트는 resultSha256 으로 결속돼 있다). 그래도 예산을 넘으면 inventory·findings 를 반씩 줄인다.
+        inv = res.get('inventory') or []
+        tfs = set(state.get('testFiles') or [])
+        inv_sorted = ([x for x in inv if not x.get('passed')] + [x for x in inv if x.get('passed') and x.get('file') in tfs]
+                      + [x for x in inv if x.get('passed') and x.get('file') not in tfs])
+        keep_inv = min(len(inv), TESTS_INVENTORY_CAP)
+        fl = [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs]
+        keep_fs = len(fl)
+        rfrom = {'nonce': nonce, 'mode': 'commit', 'receipt': reuse['receipt']} if reuse else None
+        while True:
+            payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
+                       'findings': fl[:keep_fs], 'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'),
+                       'inventory': inv_sorted[:keep_inv], 'resultsPath': c['resultDir'],
+                       # 결정론으로 닫힌 계획 테스트 항목 — preflight.js 가 tracer 의 상류 보고(tested[]·planTests)에 싣는다
+                       **({'planTests': plan_tests} if plan_tests else {}),
+                       # 재사용 — preflight.js 가 이번 분류(forRunNonce)의 것인지 대조하고 표시를 via run-tests-reuse 로 단다
+                       **({'reusedFrom': rfrom, 'forRunNonce': cur.get('runNonce')} if rfrom else {})}
+            if keep_inv < len(inv):
+                payload['inventoryTotal'] = len(inv)
+            if keep_fs < len(fl):
+                payload['findingsTotal'] = len(fl)
+            text = json.dumps(payload, ensure_ascii=False)
+            # ensure_ascii=False — 한도는 바이트라 한글을 \uXXXX(6바이트)로 풀지 않고 UTF-8(3바이트)로 둔다
+            body = ('export const meta = { name: "preflight-tests-data", '
+                    'description: "run-tests result digest carried as one string literal (no agents)" };\n'
+                    f'return {json.dumps(text, ensure_ascii=False)};\n').encode('utf-8')
+            if len(body) <= TESTS_DATA_BUDGET:
+                break
+            if keep_inv > 0:
+                keep_inv //= 2
+            elif keep_fs > 0:
+                keep_fs //= 2
+            else:
+                die(f'테스트 결과 데이터 스크립트가 inventory·findings 없이도 {len(body)}바이트다(예산 {TESTS_DATA_BUDGET}) — mutations 를 확인해라')
+        dest = os.path.join(os.path.realpath(state['clsDir']), 'claude-preflight.tests.wf.js')
+        write_atomic(dest, body)
+        o = json.loads(json.dumps(wfo))
+        o['args']['tests'] = {'nonce': nonce, 'resultSha256': sha, 'script': dest,
+                              'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(), **({'reusedFrom': rfrom} if rfrom else {})}
+        o.update(extra)
+        out(o)
+        sys.exit(0)
+
+    if st == 'FALLBACK':
+        o = json.loads(json.dumps(wfo))
+        o['args']['testsFallback'] = {'nonce': nonce, 'resultSha256': sha, 'runner': res.get('runner')}
+        o['note'] = ('러너를 정하지 못했다(' + str((res.get('runner') or {}).get('basis')) + ') — test-runner 에이전트가 돈다. '
+                     '기록은 이 nonce 의 FALLBACK 결과를 증거로 에이전트 결과를 받는다.')
+        out(o)
+        sys.exit(0)
+
+    # FAIL·PLAN-NOT-RUN — 워크플로를 띄우지 않는다. 지적 id 는 워크플로와 같은 계산이고 다음 라운드 --prior 의 입력이다.
+    #  PLAN-NOT-RUN 은 테스트는 통과했지만 계획이 지목한 테스트가 실행 목록에 없는 경우다(blocking plan-test-not-run).
+    fs = res.get('findings') or []
+    ids = list(dict.fromkeys('test-runner:' + finding_id(f, top) for f in sorted(fs, key=lambda f: not f.get('blocking'))))
+    own = cmds(top, str(cur.get('runNonce') or nonce))
+    prior_file = own['resultDir'] + '.prior.json'
+    args = wfo['args']
+    # 다음 라운드의 --prior 는 test-runner id 먼저, 이어서 직전 라운드의 다른 lane id(이번에 워크플로가 안 돌아 다시 보지 못한 것)를
+    #  중복 없이 그대로 넘긴다 — 버리면 다음 라운드에서 그 lane 이 같은 지적을 내도 재발이 아니라 새 지적으로 센다.
+    carry = [k for k in (args.get('priorFindings') or [])
+             if isinstance(k, str) and k.find(':') > 0 and not k.startswith('test-runner:')]
+    os.makedirs(os.path.dirname(prior_file), exist_ok=True)
+    write_atomic(prior_file, json.dumps(list(dict.fromkeys(ids + carry)), ensure_ascii=False).encode('utf-8'))
+    rnd = int(args.get('round') or 1)
+    failed = []
+    for f in [f for f in fs if f.get('blocking')]:
+        logs = [os.path.join(c['resultDir'], x) for x in (f.get('logs') or [])]
+        failed.append({'rule': f.get('rule'), 'file': f.get('file'), 'symbol': f.get('symbol'), 'summary': f.get('summary'),
+                       'log': logs[0] if logs else None, 'tail': tail(logs[0]) if logs else (f.get('tail') or '')})
+    subprocess.run(['bash', os.environ['SNT'], 'reap', top, f"--key={cur.get('runNonce') or nonce}"], capture_output=True, text=True)
+    nxt = ['bash', os.environ['PFRUN'], 'prepare', top, args.get('mode') or 'commit', f'--round={rnd + 1}', f'--prior={prior_file}',
+           *(state.get('clsArgs') or [])]
+    out({'action': 'tests-failed', 'round': rnd, 'nonce': nonce, 'resultsPath': c['resultDir'], 'failed': failed,
+         'findingIds': ids, 'recurrence': recurrence(args.get('priorFindings') or [], ids, set(state.get('testFiles') or [])),
+         'priorFile': prior_file,
+         **({'planNotRun': plan_tests['notRun']} if st == 'PLAN-NOT-RUN' else {}), **extra,
+         'next': '워크플로를 띄우지 않는다. failed 의 log·tail 을 보고 고친 뒤 스테이징하고 다음 명령으로 다시 시작해라: '
+                 + ' '.join(shlex.quote(x) for x in nxt)})
+    sys.exit(0)
+
 sub = sys.argv[1]
 if sub == 'plan':
     top, clsf, wfout, clsdir, cls_args = sys.argv[2:7]
     cls = json.load(open(clsf))
     nonce = cls['runNonce']
-    c = cmds(top, nonce)
     wfo = json.load(open(wfout))
+    state = {'nonce': nonce, 'repo': top, 'workflow': wfo, 'clsDir': clsdir, 'clsArgs': json.loads(cls_args),
+             'testFiles': (cls.get('selected') or {}).get('test-runner') or []}
+    rc = reuse_check(top, cls)
+    if rc.get('used'):
+        # 커밋 게이트 결과 재사용 — run-tests 를 내지 않고 그 결과로 다음 행동을 바로 낸다. 판정 사이에 결과가 바뀌었으면 새로 돈다.
+        rc_c = cmds(top, rc['nonce'])
+        try:
+            raw = open(os.path.join(rc_c['resultDir'], 'result.json'), 'rb').read()
+            res = json.loads(raw)
+        except Exception:
+            raw, res = b'', None
+        if res is None or hashlib.sha256(raw).hexdigest() != rc['resultSha256']:
+            rc = {'used': False, 'reason': 'result-sha-differs', 'detail': '재사용 판정 뒤 result.json 이 바뀌었다'}
+        else:
+            reuse_log(cls, rc)
+            next_action(rc['nonce'], rc_c, raw, res, state, cls, reuse=rc)
+    reuse_log(cls, rc)
+    c = cmds(top, nonce)
     os.makedirs(os.path.dirname(c['snapshots']), exist_ok=True)
     snaps = {k: wfo['args'][k] for k in ('snapshots', 'snapshotError') if k in wfo['args']}
     write_atomic(c['snapshots'], json.dumps(snaps, ensure_ascii=False).encode('utf-8'))
-    state = {'nonce': nonce, 'repo': top, 'workflow': wfo, 'clsDir': clsdir, 'clsArgs': json.loads(cls_args),
-             'afterCmd': c['after'], 'testFiles': (cls.get('selected') or {}).get('test-runner') or []}
+    state['afterCmd'] = c['after']
     write_atomic(c['resultDir'] + '.prepare.json', json.dumps(state, ensure_ascii=False).encode('utf-8'))
     out({'action': 'run-tests', 'nonce': nonce, 'startCmd': c['start'], 'waitCmd': c['wait'], 'afterCmd': c['after'],
-         'selected': wfo['selected'], 'summary': wfo['summary'],
+         'selected': wfo['selected'], 'summary': wfo['summary'], 'testsReuse': reuse_line(rc),
          'next': 'startCmd 를 한 번 실행하고, waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 같은 글자로 반복해라 — 호출마다 별도 Bash 호출로, '
                  'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고 결과 디렉터리를 셸로 '
                  '만지지 마라(기록 단계가 전사에서 글자 그대로 대조한다).'})
@@ -265,126 +443,7 @@ except Exception:
     cur = {}
 if res.get('runNonce') != nonce or cur.get('runNonce') != nonce:
     die(f'분류가 바뀌었다(지금 분류의 runNonce {cur.get("runNonce")}, 결과 {res.get("runNonce")}, 요청 {nonce}) — prepare 부터 다시 돌려라')
-sha = hashlib.sha256(raw).hexdigest()
-wfo = state['workflow']
-st = res.get('status')
-
-# 계획 테스트 사전 점검 — PASS 일 때만 본다(FAIL 은 이미 tests-failed 이고, 실패 항목을 다시 지적하지 않는다). 판정은
-#  tests-evidence.py plan_tests 하나다(CONTRACT: plan-test-match-is-one-function). 적용 조건(PR·all 게이트 + 계획 FOUND)도 그 함수가 본다.
-plan_tests = None
-if st == 'PASS':
-    p = subprocess.run(['python3', '-B', os.environ['TEV'], 'plan-tests'], input=json.dumps({'classify': cur, 'result': res}),
-                       capture_output=True, text=True)
-    try:
-        plan_tests = json.loads(p.stdout) if p.returncode == 0 else None
-    except ValueError:
-        plan_tests = None
-    if not isinstance(plan_tests, dict):
-        die(f'계획 테스트 사전 점검을 돌리지 못했다: {p.stderr.strip()[-200:]}', 1)
-    if not plan_tests.get('applies'):
-        plan_tests = None
-
-def plan_symbol(ref):
-    # findingId 는 symbol 의 마지막 구분자(:: . # :) 뒤만 쓴다 — R1/test#1 그대로면 '1' 만 남아 claim 끼리 겹친다
-    return re.sub(r'[^A-Za-z0-9_-]', '-', str(ref or ''))
-
-if plan_tests and plan_tests.get('notRun'):
-    res = dict(res)
-    res['findings'] = [{'rule': 'plan-test-not-run', 'blocking': True, 'logs': [],
-                        'file': (r.get('missingFiles') or [''])[0],
-                        'symbol': plan_symbol(r['ref']),
-                        'summary': f"{r['ref']}: 계획이 지목한 테스트가 실행되지 않았다 — {r['evidence']}",
-                        'tail': '\n'.join([r['evidence']] + ([f"그 파일에서 실행된 이름(일부): {'; '.join(r['candidates'])}"] if r.get('candidates') else [])
-                                          + ['테스트를 추가하거나 이름을 계획과 맞춰라. 계획의 test 를 고치면 재승인(plan.sh approve)이 필요하다.'])}
-                       for r in plan_tests['items'] if r['status'] == 'not-run'] + [f for f in res.get('findings') or [] if not f.get('blocking')]
-    st = 'PLAN-NOT-RUN'
-
-if st == 'PASS':
-    fs = [f for f in res.get('findings') or [] if not f.get('blocking')]
-    ck = res.get('checks') or {}
-    parts = []
-    for k in ('tsc', 'jest', 'eslint'):
-        x = ck.get(k) or {}
-        if x.get('ran'):
-            parts.append(f"{k} exit {x.get('exit')} " + (f"errors {x.get('errors', 0)} warnings {x.get('warnings', 0)}" if k == 'eslint'
-                                                          else f"new {len(x.get('new') or [])} preexisting {len(x.get('preexisting') or [])}"))
-    for su in res.get('suites') or []:
-        parts.append(f"{su.get('name')}: exit {su.get('exit')} {su.get('summary') or ''}".strip())
-    # 데이터 스크립트는 workflow({scriptPath}) 의 크기 한도(UTF-8 524,288바이트, 2026-12-01 실측) 안에 들어야 한다. inventory 는
-    #  실패 → 이 분류의 test-runner 파일 → 나머지 순으로 앞 TESTS_INVENTORY_CAP 건만 싣고, 전체 건수를 inventoryTotal 로 단다
-    #  (전체는 resultsPath/result.json — 그 바이트는 resultSha256 으로 결속돼 있다). 그래도 예산을 넘으면 inventory·findings 를 반씩 줄인다.
-    inv = res.get('inventory') or []
-    tfs = set(state.get('testFiles') or [])
-    inv_sorted = ([x for x in inv if not x.get('passed')] + [x for x in inv if x.get('passed') and x.get('file') in tfs]
-                  + [x for x in inv if x.get('passed') and x.get('file') not in tfs])
-    keep_inv = min(len(inv), TESTS_INVENTORY_CAP)
-    fl = [{k: f.get(k) for k in ('rule', 'file', 'symbol', 'summary')} for f in fs]
-    keep_fs = len(fl)
-    while True:
-        payload = {'nonce': nonce, 'resultSha256': sha, 'status': st, 'tree': res.get('tree'), 'runner': res.get('runner'),
-                   'findings': fl[:keep_fs], 'metrics': ' · '.join(parts)[:1500], 'mutations': res.get('mutations'),
-                   'inventory': inv_sorted[:keep_inv], 'resultsPath': c['resultDir'],
-                   # 결정론으로 닫힌 계획 테스트 항목 — preflight.js 가 tracer 의 상류 보고(tested[]·planTests)에 싣는다
-                   **({'planTests': plan_tests} if plan_tests else {})}
-        if keep_inv < len(inv):
-            payload['inventoryTotal'] = len(inv)
-        if keep_fs < len(fl):
-            payload['findingsTotal'] = len(fl)
-        text = json.dumps(payload, ensure_ascii=False)
-        # ensure_ascii=False — 한도는 바이트라 한글을 \uXXXX(6바이트)로 풀지 않고 UTF-8(3바이트)로 둔다
-        body = ('export const meta = { name: "preflight-tests-data", '
-                'description: "run-tests result digest carried as one string literal (no agents)" };\n'
-                f'return {json.dumps(text, ensure_ascii=False)};\n').encode('utf-8')
-        if len(body) <= TESTS_DATA_BUDGET:
-            break
-        if keep_inv > 0:
-            keep_inv //= 2
-        elif keep_fs > 0:
-            keep_fs //= 2
-        else:
-            die(f'테스트 결과 데이터 스크립트가 inventory·findings 없이도 {len(body)}바이트다(예산 {TESTS_DATA_BUDGET}) — mutations 를 확인해라')
-    dest = os.path.join(os.path.realpath(state['clsDir']), 'claude-preflight.tests.wf.js')
-    write_atomic(dest, body)
-    o = json.loads(json.dumps(wfo))
-    o['args']['tests'] = {'nonce': nonce, 'resultSha256': sha, 'script': dest,
-                          'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
-    out(o)
-    sys.exit(0)
-
-if st == 'FALLBACK':
-    o = json.loads(json.dumps(wfo))
-    o['args']['testsFallback'] = {'nonce': nonce, 'resultSha256': sha, 'runner': res.get('runner')}
-    o['note'] = ('러너를 정하지 못했다(' + str((res.get('runner') or {}).get('basis')) + ') — test-runner 에이전트가 돈다. '
-                 '기록은 이 nonce 의 FALLBACK 결과를 증거로 에이전트 결과를 받는다.')
-    out(o)
-    sys.exit(0)
-
-# FAIL·PLAN-NOT-RUN — 워크플로를 띄우지 않는다. 지적 id 는 워크플로와 같은 계산이고 다음 라운드 --prior 의 입력이다.
-#  PLAN-NOT-RUN 은 테스트는 통과했지만 계획이 지목한 테스트가 실행 목록에 없는 경우다(blocking plan-test-not-run).
-fs = res.get('findings') or []
-ids = list(dict.fromkeys('test-runner:' + finding_id(f, top) for f in sorted(fs, key=lambda f: not f.get('blocking'))))
-prior_file = c['resultDir'] + '.prior.json'
-args = wfo['args']
-# 다음 라운드의 --prior 는 test-runner id 먼저, 이어서 직전 라운드의 다른 lane id(이번에 워크플로가 안 돌아 다시 보지 못한 것)를
-#  중복 없이 그대로 넘긴다 — 버리면 다음 라운드에서 그 lane 이 같은 지적을 내도 재발이 아니라 새 지적으로 센다.
-carry = [k for k in (args.get('priorFindings') or [])
-         if isinstance(k, str) and k.find(':') > 0 and not k.startswith('test-runner:')]
-write_atomic(prior_file, json.dumps(list(dict.fromkeys(ids + carry)), ensure_ascii=False).encode('utf-8'))
-rnd = int(args.get('round') or 1)
-failed = []
-for f in [f for f in fs if f.get('blocking')]:
-    logs = [os.path.join(c['resultDir'], x) for x in (f.get('logs') or [])]
-    failed.append({'rule': f.get('rule'), 'file': f.get('file'), 'symbol': f.get('symbol'), 'summary': f.get('summary'),
-                   'log': logs[0] if logs else None, 'tail': tail(logs[0]) if logs else (f.get('tail') or '')})
-subprocess.run(['bash', os.environ['SNT'], 'reap', top, f'--key={nonce}'], capture_output=True, text=True)
-nxt = ['bash', os.environ['PFRUN'], 'prepare', top, args.get('mode') or 'commit', f'--round={rnd + 1}', f'--prior={prior_file}',
-       *(state.get('clsArgs') or [])]
-out({'action': 'tests-failed', 'round': rnd, 'nonce': nonce, 'resultsPath': c['resultDir'], 'failed': failed,
-     'findingIds': ids, 'recurrence': recurrence(args.get('priorFindings') or [], ids, set(state.get('testFiles') or [])),
-     'priorFile': prior_file,
-     **({'planNotRun': plan_tests['notRun']} if st == 'PLAN-NOT-RUN' else {}),
-     'next': '워크플로를 띄우지 않는다. failed 의 log·tail 을 보고 고친 뒤 스테이징하고 다음 명령으로 다시 시작해라: '
-             + ' '.join(shlex.quote(x) for x in nxt)})
+next_action(nonce, c, raw, res, state, cur)
 PY
 }
 

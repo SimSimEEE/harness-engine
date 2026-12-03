@@ -29,6 +29,12 @@ usage: lane-cache-measure.py [--log <경로>] [--since YYYY-MM-DD] [--include-fi
              한 라운드에 기록이 여럿 결합되면 처음 것만 쓴다.
              durSec 가 있는 record 가 하나도 없으면(필드 전 로그) 0% 가 아니라 계산 불가라고 낸다.
 
+실제 재사용(DECISIONS.md 2026-12-03 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」): 위 hitPass 는 "같은 키면 다시 쓸 수 있었다" 는
+  추정이고, 아래는 엔진이 실제로 한 일이다.
+  testsReuse          prepare 가 남긴 `event=tests-reuse` 를 분류 runNonce 로 한 번씩 센다 — kind 별 used / notUsed(사유별).
+                      PR 게이트의 적중률 = pr.used / (pr.used + pr.notUsed 합)
+  recordsTestsReused  기록된 record 중 `testsVia == "run-tests-reuse"`(재사용 증거로 기록) 수. testsVia 별 수는 recordsTestsVia
+
 PASS 결합 규칙 (record 이벤트에는 라운드를 가리키는 키가 없다):
   record 이벤트(`event=record, outcome=recorded`)의 `laneDetail[lane].status == "PASS"` 를 그 record 와 같은
   repo+branch 에서, record 의 kind 를 받는 분류 모드(lib.sh `pf_ok_modes` 출력 — commit 은 `all commit`,
@@ -111,6 +117,9 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
     pairs = collections.defaultdict(dict)         # 라운드 키 -> {(lane, variant): hitPass 여부} — 시간 가중용
     timed = set()                                 # durSec 를 이미 더한 라운드 키
     n = collections.Counter()
+    reuse = collections.defaultdict(lambda: {'used': 0, 'notUsed': collections.Counter()})   # kind -> 재사용 판정
+    reuse_seen = set()                            # 분류 runNonce — 같은 분류의 판정은 한 번만 센다
+    tests_via = collections.Counter()             # record 의 testsVia
     for raw in lines:
         if not raw.strip():
             continue
@@ -129,6 +138,18 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                 n['fixtureSkipped'] += 1
             continue
         ev = e.get('event')
+        if ev == 'tests-reuse':
+            rn = e.get('runNonce') or ('event', n['testsReuseEvents'])
+            n['testsReuseEvents'] += 1
+            if rn in reuse_seen:
+                continue
+            reuse_seen.add(rn)
+            r_ = reuse[str(e.get('kind'))]
+            if e.get('outcome') == 'used':
+                r_['used'] += 1
+            else:
+                r_['notUsed'][str(e.get('reason'))] += 1
+            continue
         if ev == 'round':
             n['roundEvents'] += 1
             rk = (e.get('repo'), e.get('branch'), e.get('kind'), e.get('roundDigest') or ('event', n['roundEvents']))
@@ -174,6 +195,8 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
                     seen.add(key)
         elif ev == 'record' and e.get('outcome') == 'recorded':
             n['records'] += 1
+            if e.get('testsVia'):
+                tests_via[str(e['testsVia'])] += 1
             ev_ = e.get('evidence') if isinstance(e.get('evidence'), dict) else {}
             if any(_dur(x) is not None for x in ev_.values()):
                 n['recordsWithDurSec'] += 1
@@ -234,7 +257,10 @@ def measure(lines, since=None, include_fixtures=False, ok_modes=_ok_modes_from_l
     time_savings = {v: {'hitPassSec': tot[v]['hitPassSec'], 'denominatorSec': tot[v]['durSec'], 'pairs': tot[v]['durPairs'],
                         'ratio': (tot[v]['hitPassSec'] / tot[v]['durSec']) if tot[v]['durSec'] else None}
                     for v in VARIANTS} if timed_ok else None
-    return {'counts': dict(n), 'lanes': lanes,
+    tests_reuse = {k: {'used': v['used'], 'notUsed': dict(v['notUsed']), 'decisions': v['used'] + sum(v['notUsed'].values())}
+                   for k, v in sorted(reuse.items())}
+    return {'counts': dict(n), 'lanes': lanes, 'testsReuse': tests_reuse,
+            'recordsTestsReused': tests_via.get('run-tests-reuse', 0), 'recordsTestsVia': dict(tests_via),
             'total': {v: {**tot[v], 'hitPassBy': dict(tot[v]['hitPassBy'])} for v in VARIANTS},
             'estimatedSavings': savings, 'estimatedTimeSavings': time_savings, 'laneErrors': dict(errors)}
 
@@ -255,6 +281,12 @@ def report(res):
            f"record {c.get('records', 0)} (durSec 있음 {c.get('recordsWithDurSec', 0)}, 결합 {c.get('recordsJoined', 0)}, 직전 라운드 없음 {c.get('joinMissing', 0)}, "
            f"classificationId 불일치 {c.get('joinMismatch', 0)}) · 픽스처 제외 {c.get('fixtureSkipped', 0)} · "
            f"깨진 줄 {c.get('badLines', 0)}"]
+    for k, v in (res.get('testsReuse') or {}).items():
+        out.append(f"test-runner 재사용({k}) = used {_fmt_ratio(v['used'], v['decisions'])} · 안 쓴 사유 "
+                   + (', '.join(f'{r} {x}' for r, x in sorted(v['notUsed'].items())) or '없음'))
+    if res.get('recordsTestsVia'):
+        out.append(f"재사용 증거로 기록된 record {res['recordsTestsReused']} · testsVia 별 "
+                   + ', '.join(f'{k} {v}' for k, v in sorted(res['recordsTestsVia'].items())))
     if not c.get('roundsWithLaneInputs'):
         out.append('laneInputs 있는 라운드 0 — 셀 것이 없다')
         return '\n'.join(out)

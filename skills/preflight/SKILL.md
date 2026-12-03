@@ -16,7 +16,9 @@ description: 커밋·PR 전 품질 게이트. 결정론적 분류기가 lane 을
 **기본 경로 — 분류 한 번.** 스테이징 뒤 `$P/preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds 파일>] [classify.sh 플래그…]`
 한 번 — 분류하고 다음 행동을 JSON 한 줄로 낸다. `action=recorded` 면 선택 lane 이 0개인 커밋이라 단축 경로 기록(`via: fast-path`)까지
 끝났다 — 출력의 `next` 대로 커밋한다(별도 호출). `action=run-tests` 면 테스트를 결정론으로 먼저 돌린다(§ 2 「결정론 테스트 실행」) —
-그 끝의 `after-tests` 가 `action=workflow` 또는 `action=tests-failed` 를 낸다. `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
+그 끝의 `after-tests` 가 `action=workflow` 또는 `action=tests-failed` 를 낸다. PR 게이트는 같은 트리의 커밋 게이트 결정론 실행이
+재사용 조건을 만족하면 `run-tests` 없이 곧바로 `action=workflow`(또는 계획 테스트 사전 점검의 `tests-failed`)를 낸다(§ 2 「커밋 게이트 결과 재사용」) —
+test-runner 를 고른 분류의 prepare 출력에는 늘 `testsReuse: {used, reason?}` 한 줄이 있다. `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
 결과를 기록한다(§ 4). 분류가 실패하면 stdout 이 비고 classify.sh 의 종료코드로 끝난다. 단축 경로 조건은 `preflight-fast.sh` 와
 같다(commit 이고 `--msg-file` 말고 플래그가 없을 때). worktree 세션이면 `PF_CLS_DIR=<scratchpad>` 를 준다 — `preflight.js` 사본도 거기 생긴다.
 근거는 DECISIONS.md 「분류 한 번 — preflight-run.sh prepare」.
@@ -223,6 +225,29 @@ test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFa
 옛 스위치 `PF_TESTS` 가 환경에 남아 있으면 분류가 exit 2 로 멈춘다(값과 상관없이 — `unset PF_TESTS` 뒤 다시 돌린다).
 `pf_gate_args`(gate-args)는 test-runner 를 고른 분류에 exit 2 다.
 
+### 커밋 게이트 결과 재사용 (PR 게이트)
+
+PR 게이트 prepare 는 test-runner 를 고른 분류면 먼저 커밋 게이트의 결정론 실행 결과를 다시 쓸 수 있는지 본다(`tests-evidence.py reuse_check` 하나 —
+기록 단계도 같은 함수를 다시 돌린다). 쓸 수 있으면 `action=run-tests` 대신 `action=workflow` 를 바로 내고 `args.tests` 에
+`reusedFrom: {nonce, mode: "commit", receipt}` 가 붙는다 — 그대로 Workflow 에 넣으면 test-runner 는 그 결과로 합성되고(표시 `via: run-tests-reuse`,
+reason 에 재사용 사실), 기록은 메인 세션 전사가 아니라 커밋 게이트 영수증·result.json sha·조건 재계산으로 검증한다. 계획 테스트 사전 점검은
+그 결과의 inventory 로 지금처럼 돌고 `plan-test-not-run` 이면 `tests-failed` 다. 조건은 전부 참이어야 한다:
+
+- PR 모드이고 test-runner 를 골랐다. 커밋 모드는 재사용하지 않는다(`not-pr`).
+- 같은 체크아웃의 커밋 게이트 영수증(`<gitdir>/claude-preflight.json` 의 `branches.<branch>.commit`)이 test-runner 를 결정론 실행 PASS 로 남겼다
+  (`via: run-tests`·nonce·`procedure.testsEvidence.resultSha256`, waived 아님) — 기록되지 않은 실행은 쓰지 않는다.
+- 그 기록의 트리 = 이번 PR 분류의 대상 트리(HEAD 트리) · 결과 디렉터리가 남아 있다(24시간 정리 전) · 지금 result.json sha256 = 기록의 값.
+- 그 실행에 실패가 하나도 없다 — blocking·참고 지적·기준선 실패·변이·timeout 모두 0. 실패가 0이면 기준선(커밋 게이트와 PR 게이트가 다를 수 있다)과 무관하게 결론이 같다.
+- 결과를 만든 엔진(`result.engine` = ENGINE_VERSION + run-tests.py·run-tests.sh·tests-evidence.py 내용 해시)이 지금 엔진과 같다.
+- run-tests 가 읽는 입력이 덮인다 — `laneMeta.test-runner` 의 실행 키(testCommand·tscOnly·eslintConfig·conventionCheck·conventionScope)가 같고,
+  이번 분류의 회귀 명령(이름·marker·명령)이 그 실행의 `suites` 에 전부 있고, eslint·관례 검사 대상 파일이 그 실행의 것 안에 있다.
+
+하나라도 거짓이면 지금처럼 `action=run-tests` 이고 `testsReuse.reason` 이 그 조건이다(`disabled` · `not-pr` · `no-receipt` · `receipt-not-run-tests` ·
+`tree-differs` · `reaped` · `result-sha-differs` · `result-not-clean` · `engine-differs` · `classification-unbound` · `mutation` · `inputs-differ` · `suites-missing`).
+판정은 관측 로그 `event: tests-reuse` 에도 남는다(적중률은 `lane-cache-measure.py` 의 `testsReuse`).
+**끄는 스위치**: `PF_TESTS_REUSE=0` 이면 재사용하지 않는다(기본은 켬) — 문제가 생기면 즉시 끈다. 기록 단계도 이 값을 보고 재사용 표시를 받지 않는다.
+없앤 `PF_TESTS` 와 달리 이 스위치는 **실행을 더 하는 쪽으로만** 움직인다 — 끄면 언제나 새로 돌 뿐, 판정 경로나 증거 요구를 바꾸지 않는다.
+
 **`preflight-run.sh prepare` 의 출력(`action=workflow`)이 이 호출의 인자다** — `Workflow({ scriptPath: <출력의 scriptPath>, args: <출력의 args> })`.
 `round`·`priorFindings`·`prBodyFile` 은 prepare 의 `--round=N`·`--prior=<파일>`·`--body-file=<초안>` 에서 채워진다. 아래는 그 인자의 뜻이다.
 
@@ -233,7 +258,7 @@ Workflow({ scriptPath: "$P/preflight.js" 의 절대경로 (심링크면 원본 �
                    priorFindings: <직전 라운드 결과의 findingIds>,
                    prBodyFile: <PR 게이트: 본문 초안 파일의 절대경로>,
                    runId: <같은 분류·라운드를 겹쳐 돌릴 때만 — 실행마다 다른 문자열>,
-                   tests | testsFallback: <after-tests 가 넣는다 — 고치지 마라> } })
+                   tests | testsFallback: <after-tests(재사용이면 prepare)가 넣는다 — 고치지 마라> } })
 ```
 
 **`runId` 는 보통 넘기지 않는다.** 실행마다 갈라야 하는 값(재측정 스냅숏 폴더 이름의 꼬리)은 1번의 분류가
@@ -424,6 +449,8 @@ $P/receipt.sh record commit|pr <repo> @<lanes.json> "" <워크플로 전사 디�
 `lanes.json` 은 워크플로가 준 `receiptLanes` 를 **그대로** 쓴다. 손으로 줄이거나 채우지 마라.
 결정론 실행으로 합성된 test-runner 항목은 표시 `{"via":"run-tests","nonce":…}` 를 단다 — 기록은 그 표시로 메인 세션 전사의 start·wait 실행과
 result.json 을 검증한다. test-runner 를 고른 분류에서 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝났을 때만 받고, 아니면 `tests-marker-missing` 이다.
+PR 게이트가 커밋 게이트 결과를 재사용했으면 표시는 `{"via":"run-tests-reuse","nonce":<커밋 게이트 실행 nonce>}` 다 — 기록은 표시를 믿지 않고
+재사용 조건을 스스로 다시 계산해, 맞지 않으면 `tests-reuse-invalid`(detail 은 그 조건)로 거부한다.
 
 **전사 디렉터리는 Workflow 결과의 `Transcript dir` 을 그대로 넘긴다.** 이걸 넘기면 기록이
 lane 의 **보고**가 아니라 **실행 사실**을 본다 — 각 lane 이 실제로 도구를 실행했는지, 순차 lane 의
@@ -670,7 +697,11 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
    `tests-evidence-elsewhere` — 완료 줄이 다른 세션·워크플로 전사에만 있다, 또는 대체 탐색에서 후보 전사가 여럿이다.
    test-runner 를 고른 분류에서 표시가 없을 때: `tests-marker-missing` — 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 없다
    (`cause` 에 검증 사유, 결과가 FALLBACK 이 아니면 `tests-not-fallback`).
-   이 경로의 `suite-not-run` 은 result.suites 대조(`detail: result-suites`), `concealed-promotion` 은 result.status 대조(`detail: result-status`)다)
+   이 경로의 `suite-not-run` 은 result.suites 대조(`detail: result-suites`), `concealed-promotion` 은 result.status 대조(`detail: result-status`)다.
+   재사용 표시(`{"via":"run-tests-reuse",…}`)를 달 때: `tests-reuse-invalid` — 기록 단계가 재사용 조건을 다시 계산했더니 맞지 않는다
+   (`detail` 은 § 2 「커밋 게이트 결과 재사용」의 사유, 그리고 `lane-status`·`nonce-differs`). recorded 이벤트의 `testsVia`(`run-tests`·`run-tests-reuse`·
+   `run-tests-fallback`)와 `testsReusedFrom` 이 증거 경로다)
+- `event: tests-reuse` / `outcome: used|not-used` — PR·커밋 게이트 prepare 의 재사용 판정(test-runner 를 고른 분류만). `reason`·`fromNonce`·분류 `runNonce`
 - `event: verify` / `outcome: allowed|denied` — 훅이 실제로 무엇을 통과·차단했는가
 - `event: hook` / `outcome: bypassed` — **`PREFLIGHT_SKIP="<사유>"` 로 게이트를 우회한 사건**
   (사유가 함께 남는다. `=1` 같은 형식적 값은 우회가 아니라 `denied` 다)

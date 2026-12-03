@@ -19,6 +19,8 @@
 #     에이전트 전사 대신 메인 세션 전사의 run-tests.sh start·wait 실행과 result.json 으로 검증한다(tests-evidence.py — 표시는
 #     preflight.js 가 args.tests 로 합성한 lane 에 단다). 거부 사유 tests-no-evidence · tests-digest-mismatch · tests-stale · tests-tampered ·
 #     tests-evidence-elsewhere, 그리고 suite-not-run(result.suites 대조) · concealed-promotion(result.status 대조).
+#     표시가 {"status":"PASS","via":"run-tests-reuse","nonce":"<커밋 게이트 실행 nonce>"} 이면(PR 게이트가 커밋 게이트 결과를 재사용)
+#     전사 대신 재사용 조건을 기록 단계가 다시 계산한다(tests-evidence.py reuse_check) — 맞지 않으면 tests-reuse-invalid(detail 은 그 조건).
 #     분류가 test-runner 를 골랐는데 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 있을 때만 에이전트 경로로 받고,
 #     아니면 tests-marker-missing 이다(에이전트 경로를 고르는 스위치는 없다 — DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」).
 #     classify 를 생략하면 <gitdir>/claude-preflight.classify.json 을 자동으로 읽는다.
@@ -874,7 +876,9 @@ if _suites and _trs in ('SKIPPED', 'NOT_APPLICABLE'):
 #  start·wait 실행, 완료 줄의 sha256 = 지금 result.json, result 의 runNonce·tree·분류 사본 = 이 분류, 시각 순서,
 #  result.suites ⊇ 분류 suites, result.status 와 lanes 상태(승격)를 본다. 검증기를 못 돌리면 기록하지 않는다(tests-no-evidence).
 _tr_lane = lanes.get('test-runner')
-TESTS_DET = isinstance(_tr_lane, dict) and _tr_lane.get('via') == 'run-tests'
+# 재사용 표시(via run-tests-reuse)도 같은 검증기로 간다 — 그 경로는 전사 대신 커밋 게이트 영수증·result.json sha 를 보고, 재사용 조건을
+#  검증기가 스스로 다시 계산한다(tests-evidence.py reuse_check · CONTRACT: tests-reuse-is-one-function). 표시만으로 검사가 줄지 않는다.
+TESTS_DET = isinstance(_tr_lane, dict) and _tr_lane.get('via') in ('run-tests', 'run-tests-reuse')
 # CONTRACT: tests-marker-required
 # 분류가 test-runner 를 골랐으면 표시 없는 test-runner 항목은 그 nonce 의 실행이 FALLBACK 으로 끝났다는 증거가 있을 때만
 #  받는다(expect=FALLBACK) — 표시를 빼고 에이전트 결과(또는 지어낸 PASS)를 넣는 우회를 닫는다. artifact 에서는 selected 만 믿는다(카테고리 이름과 같은 신뢰 전제 —
@@ -936,9 +940,11 @@ if tdir:
     # 결정론 경로의 test-runner 는 에이전트 전사가 아니라 위에서 검증한 실행이 증거다 — 실행 흔적·승격·순서를 그것으로 잰다.
     #  순서의 앞 lane 끝 시각은 완료 줄이 든 wait tool_result 시각이다. 승격은 위 검증이 result.status 로 이미 봤다.
     if tests_evidence:
+        #  재사용(via run-tests-reuse)은 이번에 돈 실행이 없다 — 시각을 비워 순서 검사·소요 시간(durSec)에 잡히지 않게 한다.
         evidence['test-runner'] = {'calls': tests_evidence.get('calls') or 1, 'errors': 0, 'live': 0, 'originReads': 0,
                                    'first': tests_evidence.get('startAt'), 'last': tests_evidence.get('doneAt'),
-                                   'reported': None, 'reportedAt': tests_evidence.get('doneAt') or '', 'via': 'run-tests'}
+                                   'reported': None, 'reportedAt': tests_evidence.get('doneAt') or '',
+                                   'via': tests_evidence.get('via') or 'run-tests'}
         lane_outputs.pop('test-runner', None)
         lane_cmds.pop('test-runner', None)
     # PASS 인데 도구를 한 번도 안 쓴 lane 은 "검사했다" 는 주장만 있는 것이다
@@ -1476,6 +1482,9 @@ _log('record', 'recorded',
      files=len(((classify.get('files') or {}).get('all')) or []),
      worktreeDiff=(len(wt_diff) if wt_diff is not None else None),
      classificationId=classify.get('classificationId'),
+     # test-runner 증거의 경로 — run-tests · run-tests-reuse(커밋 게이트 결과 재사용) · run-tests-fallback. lane-cache-measure.py 가 재사용 기록을 센다
+     **({'testsVia': (procedure.get('testsEvidence') or {}).get('via')} if procedure.get('testsEvidence') else {}),
+     **({'testsReusedFrom': procedure['testsEvidence']['nonce']} if (procedure.get('testsEvidence') or {}).get('via') == 'run-tests-reuse' else {}),
      **({'vaultQueue': vq} if vq else {}))
 _p = _plan()
 print(f"recorded: {os.environ['KIND']} gate — indexTree {os.environ['IT'][:8]}"

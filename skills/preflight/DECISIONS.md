@@ -1123,3 +1123,61 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **어디**: `classify.sh`(CONTRACT no-tests-mode-switch, PROFILE_KEYS), `preflight-run.sh`(tests_det·gate-args), `receipt.sh`(CONTRACT tests-marker-required·안내),
   `tests-evidence.py`·`run-tests.sh`(주석·문구), `eval/flip.sh`, `meta-test/`(lib.sh·tests-wire.sh·plan-tests.sh·tests-evidence.sh·engine.sh·run-tests.sh·
   fixtures/run-tests/), `categories/shell-tool/meta-test.sh`, SKILL.md § 프로필·§ 2·관측 로그·참고, `docs/backlog.md`.
+
+## 2026-12-03
+
+### 커밋 게이트 테스트 결과를 PR 게이트가 재사용
+
+- **무엇**: PR 게이트 prepare 가 test-runner 를 고르면 `run-tests` 를 내기 전에 같은 체크아웃의 커밋 게이트 결정론 실행(R)을 다시 쓸 수 있는지 본다
+  (`tests-evidence.py reuse_check`, CONTRACT `tests-reuse-is-one-function`). 쓸 수 있으면 `action=workflow` 를 바로 내고 `args.tests` 에
+  `reusedFrom: {nonce, mode: "commit", receipt}` 를 단다. 워크플로는 지금처럼 test-runner 를 합성하되 표시는 `via: run-tests-reuse`·R 의 nonce,
+  reason 에 재사용 사실이다. 계획 테스트 사전 점검은 R 의 inventory 로 지금처럼 돌고 `plan-test-not-run` 이면 `tests-failed` 다.
+  prepare 출력에는 늘 `testsReuse: {used, reason?}` 가, 관측 로그에는 `event: tests-reuse` 가 남는다. 다른 lane 은 캐시하지 않는다.
+- **왜 (측정)**: lane 캐시 3단계를 test-runner 재사용 하나로 좁혔다. 12-01 이후 관측 로그 210라운드에서 test-runner 라운드 149개 중 49개가
+  커밋 게이트에서 결정론 실행이 PASS 한 것과 같은 입력(t 다이제스트 — 대상 트리 + ENGINE_VERSION + lane 정의)을 PR 게이트가 다시 돈 경우였다.
+  전부 commit→pr 이었고 같은 kind 재라운드는 0이다. 시간으로는 2941/13939초(durSec 있는 쌍). 재현:
+  `python3 skills/preflight/lane-cache-measure.py --since 2026-12-01` 의 `test-runner t` 줄(hitPass · sameKind/commitToPr/other · hitPass초/durSec초).
+  12-03 재실행은 51/151 · 2941/13980초였다(로그가 더 쌓였다). 이 레포에서 run-tests 한 번은 약 10분이다.
+- **조건과 이유** (하나라도 거짓이면 지금처럼 새로 돈다 — 판단이 서지 않는 입력도 거짓이다):
+  - PR 모드만(`not-pr`) — 측정상 commit→commit 이득이 0이고 범위를 좁힌다.
+  - R 이 **기록된** 커밋 게이트의 실행이다(`no-receipt`·`receipt-not-run-tests`) — 영수증(`<gitdir>/claude-preflight.json` 의
+    `branches.<branch>.commit`)의 test-runner 가 `via: run-tests`·PASS·waived 아님이고 `procedure.testsEvidence` 가 같은 nonce·`resultSha256` 을 갖는다.
+    영수증에 남았다는 것은 그 실행이 기록 단계의 전사 검증(정본 start·wait·완료 줄 sha)을 통과했다는 뜻이다 — FAIL 로 끝났거나 워크플로를 띄우지
+    않은 실행은 영수증이 없다. 영수증은 체크아웃별 gitdir 에 있으므로 다른 체크아웃에서 돈 커밋 게이트는 쓰지 않는다.
+  - 같은 트리(`tree-differs`) — 영수증 `indexTree`·그 분류의 `snapshot.tree` = 이번 PR 분류의 `snapshot.tree`(HEAD 트리).
+  - 결과가 남아 있고 바뀌지 않았다(`reaped`·`result-sha-differs`) — 24시간 정리(PF_TESTS_MAX_AGE)로 지워졌으면 새로 돈다. 지금 result.json sha256 = 영수증의 값.
+  - 실패 0(`result-not-clean`) — blocking·참고 지적·기준선 실패(preexisting·baselineExit)·변이·timeout·inventory 실패가 모두 없다. 커밋 게이트 기준선과
+    PR 게이트 기준선(merge-base)이 다를 수 있어, 실패가 있으면 차집합이 달라질 수 있다. 실패가 0이면 run-tests.py `judge_diff` 는 기준선을 보지 않으므로
+    기준선과 무관하게 같은 결론이다.
+  - 같은 엔진(`engine-differs`) — run-tests.py 가 result.json 에 `engine: {version, codeSha256}` 를 싣고(코드 해시 = ENGINE_VERSION·run-tests.py·
+    run-tests.sh·tests-evidence.py 내용), 지금 값과 같아야 한다. t 다이제스트는 lane 정의 파일(agents/test-runner.md)을 섞지만 결정론 경로의 결과는
+    그 파일이 아니라 이 코드가 만든다 — 그래서 키는 t 가 아니라 결과를 만든 코드와 아래 입력이다. 표시가 없는 옛 결과는 재사용하지 않는다.
+  - 기록된 분류의 실행이다(`classification-unbound`) — 결과 디렉터리의 분류 사본(sha = result.classificationSha256) = 영수증의 classification.
+  - run-tests 입력이 덮인다(`mutation`·`inputs-differ`·`suites-missing`) — run-tests.py 가 분류에서 읽는 것만 비교한다: `laneMeta.test-runner` 의
+    testCommand·tscOnly·eslintConfig·conventionCheck·conventionScope 같음, repo·snapshot.token 같음, 이번 분류의 회귀 명령(이름·marker·명령 — 오버레이
+    카테고리 명령 포함) ⊆ result.suites, eslint·관례 검사 대상 파일 ⊆ R 의 것(여러 커밋 PR 은 PR 범위가 넓어 여기서 빠진다). 변이가 걸린 분류는
+    재사용하지 않는다 — 변이 결과는 tracer 의 테스트 축 근거라 PR 게이트에서 새로 낸다.
+- **한계 (받아들인 것)**: 트리 밖 입력(node_modules·툴체인·환경 변수)은 키에 없다. 커밋 게이트와 PR 게이트 사이에 그것이 바뀌어도 재사용된다.
+  두 게이트는 보통 같은 체크아웃에서 몇 분 안에 돌고, 바꿨다면 `PF_TESTS_REUSE=0` 으로 새로 돌린다.
+- **기록 검증과 위조 방지**: 재사용 lane 은 이번 세션 전사에 start·wait 가 없다(다른 세션일 수도 있다). 그래서 표시 `via: run-tests-reuse` 를 단
+  test-runner 는 tests-evidence.py `verify_reuse` 로 간다 — 표시가 지목한 nonce 를 믿지 않고 `reuse_check` 를 **다시 돌려** 같은 R 이 나오는지,
+  지금 result.json sha 가 영수증 값과 같은지, lane 상태가 PASS 인지 본다. 맞지 않으면 `tests-reuse-invalid`(detail = 그 조건, `nonce-differs`·`lane-status`).
+  args·데이터 스크립트의 `reusedFrom` 은 워크플로가 결속(forRunNonce = 이 분류 runNonce)만 보는 값이고 판정 근거가 아니다.
+  신뢰 경계는 전과 같다 — 영수증 자체를 손으로 쓰면 훅이 믿는 기록을 직접 만드는 것이라 이 경로가 새로 여는 구멍이 아니다.
+  기록된 증거는 영수증 `procedure.testsEvidence`(via `run-tests-reuse`·reusedFrom)와 관측 로그 `testsVia`·`testsReusedFrom` 이다. 재사용 lane 의
+  실행 시각은 비운다 — 이번에 돈 실행이 없으므로 순서 검사·durSec 에 잡히지 않는다.
+- **끄는 스위치 `PF_TESTS_REUSE=0`**: 기본은 켬. prepare 는 재사용하지 않고(`disabled`), 기록도 재사용 표시를 받지 않는다. 12-02 에 없앤 `PF_TESTS` 는
+  판정 경로(결정론/에이전트)를 고르는 스위치라 결과와 증거 요구가 바뀌었다. 이 스위치는 **실행을 더 하는 쪽으로만** 움직인다 — 끄면 언제나 지금처럼
+  새로 돌 뿐 판정 방식·증거 요구는 그대로다. 그래서 남긴다(문제가 생기면 즉시 끄는 자리).
+- **리뷰 lane 을 캐시하지 않는 이유**: code-reviewer 도 t 기준 26.5%(12-01 중간 실측) 맞지만, 에이전트 판정은 같은 입력에서도 흔들린다(flip 측정의 대상이다).
+  test-runner 재사용의 근거는 "결정론 실행기가 같은 입력에 같은 결과를 낸다" 인데 에이전트 lane 에는 그 근거가 없고, 리뷰어는 diff(d)를 보므로 커밋
+  게이트와 PR 게이트의 입력 자체가 다르다(커밋 diff vs merge-base diff). 재사용하면 "PR 범위를 리뷰했다" 는 주장이 커밋 범위 리뷰로 대체된다.
+- **`ENGINE_VERSION` 은 그대로(2.9)**: 프로필·카테고리 계약과 무관한 추가다(SKILL.md 「엔진 버전」 — 버전은 프로필·카테고리가 기대는 계약의 표시다). 재사용 키는 버전이 아니라
+  결과를 만든 코드의 내용 해시(ENGINE_CODE_FILES)라, 버전을 올리지 않아도 엔진 코드가 바뀌면 재사용이 끊긴다. 이 변경 이전 엔진이 만든 결과는
+  `engine` 표시가 없어 재사용되지 않는다(`engine-differs`).
+- **측정**: `lane-cache-measure.py` 가 `event: tests-reuse` 를 분류 runNonce 로 한 번씩 센다(kind 별 used·사유별 notUsed → 실제 적중률)와
+  record 의 `testsVia == run-tests-reuse` 수(recordsTestsReused). 판정이 round 이벤트가 아니라 별도 이벤트인 이유: round 이벤트는 classify.sh 가 분류 시점에
+  쓰고 재사용 판정은 그 뒤 prepare 가 한다 — 분류기에 영수증·결과 디렉터리 읽기를 넣지 않았다. 둘은 runNonce·classificationId 로 이어진다.
+- **어디**: `tests-evidence.py`(reuse_check·verify_reuse·engine_code·`reuse-check`·`engine-code`), `run-tests.py`(result.engine), `preflight-run.sh`
+  (tests_gate plan 의 재사용 분기·next_action 공용화·tests-reuse 로그), `preflight.js`(loadTests 재사용 결속·표시), `receipt.sh`(표시 인식·testsVia 로그),
+  `lane-cache-measure.py`, `meta-test/tests-reuse.sh`(RU1~RU6), SKILL.md § 1·§ 2·§ 4·관측 로그, `docs/backlog.md`.
