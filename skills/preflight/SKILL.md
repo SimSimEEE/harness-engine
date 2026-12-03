@@ -720,6 +720,9 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
   `t` 는 대상(커밋: 인덱스, PR: HEAD)만, `d` 는 기준(커밋: HEAD, PR: merge-base)까지 섞은 입력 해시, basis 는
   `files`·`tree`(test-runner)·`round`(pr-quality·requirements-tracer)·`uncacheable`(t·d null). 집계:
   `python3 $P/lane-cache-measure.py --since <YYYY-MM-DD> [--json]`
+  게이트 1회당 하위 에이전트 **토큰**은 이 로그가 아니라 워크플로 전사(`~/.claude/projects/*/*/subagents/workflows/wf_*/`)에서 센다 —
+  `python3 $P/gate-token-measure.py --window NAME:START:END [--window …] [--json]`(또는 `--since`). 판정에 개입하지 않는 관측 도구이고,
+  게이트 에이전트 집합은 classify.sh·preflight.js 에서 파생한다. 분모 정의는 출력 첫 줄에 나온다.
 
 위 두 이벤트는 `receipt.sh` 도 훅도 아닌 **`classify.sh`** 가 직접 남긴다 — 게이트 통과를
 기다리지 않아야 하는 것들이다. `event: hook` 셋은 훅이 남긴다.

@@ -45,6 +45,25 @@ PASS 한 같은 t 를 PR 게이트가 다시 돈 경우였고(전부 commit→pr
   안 쓴 사유 분포. 추정(hitPass commitToPr)과 실제 used 가 크게 갈리면 사유별로 본다: `files:`·`inputs-differ` 가 많으면 여러 커밋 PR 의 eslint 대상
   파일 범위 차이다, `no-receipt`·`tree-differs` 가 많으면 커밋 게이트를 다른 체크아웃에서 돌렸거나 게이트 없이 커밋을 쌓은 경우다.
 - 남은 판단: code-reviewer(t 26.5%)를 캐시할지는 이번 범위 밖이다 — 에이전트 판정은 같은 입력에서도 흔들리므로(flip) 재사용의 근거가 결정론 실행과 다르다.
+- **토큰으로도 다시 잰다 (2026-12-10 이후)**: `python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-01 --window B:2026-12-02:<재측정일>` —
+  게이트 1회당 하위 에이전트 토큰(총·비캐시)을 구간별로 낸다. 분모는 출력 첫 줄(워크플로 run 하나 = 게이트 1회, 재라운드는 각자 1회).
+
+**토큰 중간 실측 (2026-12-03, B 는 이틀치)**: 분모 — label 이 모두 게이트 에이전트(lane ∪ 워크플로 보조 에이전트)인 워크플로 run,
+A 969회 · B 82회. 집합 밖 label 이 섞인 워크플로는 뺀다(전체 기간 58개).
+
+```bash
+$ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-01 --window B:2026-12-02:2026-12-04
+== A (2026-11-17 ~ 2026-12-01 배타, KST)  게이트 969회 (69.2/일) · mode 출처 heuristic 3 · prompt 943 · record 23
+  *      n= 969  에이전트/회 5.19  총토큰/회 중앙 1201k 평균 2182k  비캐시/회 평균 370k  출력/회 평균 15.3k  총합 2114.5M
+== B (2026-12-02 ~ 2026-12-04 배타, KST)  게이트 82회 (41.0/일) · mode 출처 prompt 76 · record 6
+  *      n=  82  에이전트/회 3.22  총토큰/회 중앙 939k 평균 1526k  비캐시/회 평균 258k  출력/회 평균 9.6k  총합 125.1M
+    code-reviewer          33 (0.40)   1681k   127k   55.5M
+변화 A → B: 총토큰/회 평균 -30.1% · 총토큰/회 중앙 -21.8% · 비캐시/회 평균 -30.4% · 에이전트/회 -38.0%
+```
+
+- B 에는 test-runner·baseline·snapshot·snapshot-cleanup 에이전트가 0건이다. A 에서 이 넷의 합은 765.3M(A 총합의 36%)였다 —
+  스냅숏 생성·정리는 prepare 로(#45, 12-01), test-runner·baseline 은 결정론 실행으로(#51, 12-01) 옮겨 에이전트가 돌지 않는다.
+- 남은 최대 비용은 code-reviewer 다 — B 총합 125.1M 중 55.5M(44%), 회당 평균 1681k. 이 측정은 관찰이고, 리뷰를 줄일지는 위 flip 판단과 같이 본다.
 
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
