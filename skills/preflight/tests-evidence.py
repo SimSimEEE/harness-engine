@@ -52,6 +52,16 @@
 #       기록 단계(verify, 표시 via run-tests-reuse)가 **같은 함수**를 다시 돌린다 — args·lanes 의 주장을 믿지 않는다.
 #   tests-evidence.py engine-code
 #       stdout JSON {"version","codeSha256"} — 결과를 만드는 엔진 코드의 내용 해시(ENGINE_CODE_FILES). run-tests.py 가 result.json engine 에 싣는다.
+#
+#   tests-evidence.py review-reuse-check <repo>   (preflight-run.sh prepare 가 부른다)
+#       stdin = 이번 분류 JSON → stdout JSON {"used":true, "nonce":<커밋 게이트 분류 runNonce>, "receipt":{…}} 또는
+#       {"used":false, "reason":<REVIEW_REUSE_REASONS 의 하나>, "detail"}. PR 게이트가 커밋 게이트의 code-reviewer PASS 를 다시 쓸 수 있는가
+#       (DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」). 기록 단계(review-verify)가 **같은 함수**를 다시 돌린다.
+#   tests-evidence.py review-verify <repo>        (receipt.sh record 가 code-reviewer 표시 via review-reuse 에 부른다)
+#       stdin {"classify", "lane":<lanes 의 code-reviewer 항목>, "agentRan":<전사에 리뷰어 실행이 있나>} → {"ok":true,"evidence"} 또는
+#       {"ok":false,"reason":"review-reuse-invalid","detail":<review_reuse_check 의 reason · lane-status · agent-ran · nonce-differs>,…}
+#   tests-evidence.py review-stamp <repo>         (receipt.sh record commit 이 전사로 검증한 code-reviewer PASS 에 부른다)
+#       stdin {"classify", "output":<채택된 구조화 출력>} → {"nonce","findings","blocking","key"|"unavailable"} — 영수증 procedure.reviewReuse
 import calendar
 import glob
 import hashlib
@@ -418,11 +428,12 @@ REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'no-receipt', 'receipt-no
                  'inputs-differ', 'suites-missing')
 
 
-def engine_code():
+def engine_code(files=ENGINE_CODE_FILES):
+    """files 의 내용 해시 — test-runner 재사용은 ENGINE_CODE_FILES, 리뷰 재사용은 REVIEW_ENGINE_FILES 를 넘긴다(계산은 하나)."""
     d = engine_dir()
     h = hashlib.sha256()
     try:
-        for n in ENGINE_CODE_FILES:
+        for n in files:
             b = open(os.path.join(d, n), 'rb').read()
             h.update(n.encode() + b'\0' + hashlib.sha256(b).hexdigest().encode() + b'\n')
         ver = open(os.path.join(d, 'ENGINE_VERSION'), encoding='utf-8').readline().strip()
@@ -476,6 +487,30 @@ def _result_unclean(res):
     return None
 
 
+# 재사용 판정의 공통부 — test-runner(reuse_check)와 code-reviewer(review_reuse_check)가 같이 쓴다. 판정 함수는 lane 마다 하나고,
+#  앞머리(스위치·모드·lane 선택)와 커밋 게이트 기록 찾기는 여기 하나다.
+def _reuse_gate(cls, env, lane, switch):
+    """스위치·모드·lane 선택 — 재사용할 수 없으면 (reason, detail), 아니면 None."""
+    if (env.get(switch) or '').strip() == '0':
+        return 'disabled', f'{switch}=0 — 재사용을 껐다'
+    if cls.get('mode') != 'pr':
+        return 'not-pr', f"분류 모드 {cls.get('mode')} — PR 게이트만 재사용한다"
+    if lane not in (cls.get('selected') or {}):
+        return 'not-selected', f'{lane} 를 고르지 않은 분류다'
+    return None
+
+
+def _commit_entry(repo, cls):
+    """같은 체크아웃 gitdir 영수증(claude-preflight.json)의 branches[<분류 branch>].commit. 없거나 못 읽으면 None."""
+    gd = _git(repo, 'rev-parse', '--absolute-git-dir')
+    try:
+        data = json.load(open(os.path.join(gd, 'claude-preflight.json'), encoding='utf-8')) if gd else None
+    except Exception:
+        data = None
+    e = (((data or {}).get('branches') or {}).get(cls.get('branch')) or {}).get('commit') if isinstance(data, dict) else None
+    return e if isinstance(e, dict) else None
+
+
 def reuse_check(repo, cls, env=None):
     env = os.environ if env is None else env
     cls = cls if isinstance(cls, dict) else {}
@@ -483,20 +518,12 @@ def reuse_check(repo, cls, env=None):
     def no(reason, detail):
         return {'used': False, 'reason': reason, 'detail': detail}
 
-    if (env.get('PF_TESTS_REUSE') or '').strip() == '0':
-        return no('disabled', 'PF_TESTS_REUSE=0 — 재사용을 껐다')
-    if cls.get('mode') != 'pr':
-        return no('not-pr', f"분류 모드 {cls.get('mode')} — PR 게이트만 재사용한다")
-    if 'test-runner' not in (cls.get('selected') or {}):
-        return no('not-selected', 'test-runner 를 고르지 않은 분류다')
+    g = _reuse_gate(cls, env, 'test-runner', 'PF_TESTS_REUSE')
+    if g:
+        return no(*g)
     tree = (cls.get('snapshot') or {}).get('tree')
-    gd = _git(repo, 'rev-parse', '--absolute-git-dir')
-    try:
-        data = json.load(open(os.path.join(gd, 'claude-preflight.json'), encoding='utf-8')) if gd else None
-    except Exception:
-        data = None
-    e = (((data or {}).get('branches') or {}).get(cls.get('branch')) or {}).get('commit') if isinstance(data, dict) else None
-    if not isinstance(e, dict):
+    e = _commit_entry(repo, cls)
+    if e is None:
         return no('no-receipt', f"이 체크아웃에 브랜치 {cls.get('branch')} 의 커밋 게이트 기록이 없다")
     lane = (e.get('lanes') or {}).get('test-runner')
     te = (e.get('procedure') or {}).get('testsEvidence') or {}
@@ -584,6 +611,176 @@ def verify_reuse(repo, cls, lane, rts):
     if pt.get('applies'):
         ev['planTests'] = {k: pt.get(k) for k in ('planId', 'closed', 'notRun', 'failed', 'undecided')}
     return {'ok': True, 'evidence': ev}
+
+
+# ── 커밋 게이트 리뷰 결과 재사용 ──────────────────────────────────────────────────────────────────────
+# CONTRACT: review-reuse-is-one-function
+# prepare(재사용할지)와 기록(재사용 표시 via review-reuse 를 받을지)이 **이 함수 하나로** 판정한다. 기록은 args·lanes 의 표시를 믿지 않고
+#  이 함수를 다시 돌려 같은 커밋 게이트 기록이 나오는지만 본다. 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」.
+# 조건(하나라도 거짓이면 used=false — 리뷰어를 지금처럼 부른다):
+#   ① PF_REVIEW_REUSE 가 '0' 이 아니다 · pr 모드 · code-reviewer 선택                          (disabled · not-pr · not-selected)
+#   ② 결속된 계획에 how: review 항목이 없다 — tracer 가 리뷰 보고(reviewed[])를 받는다              (plan-review)
+#   ③ PR 범위의 기준(laneMeta.code-reviewer.diffRange = merge-base)이 해석됐다                    (no-base)
+#   ④ 같은 체크아웃 gitdir 영수증 branches[<branch>].commit 이 있다                              (no-receipt)
+#   ⑤ 그 기록의 code-reviewer 가 waived 아닌 PASS 다                                             (waived · receipt-not-pass)
+#   ⑥ 그 PASS 가 전사 검증을 거쳤다 — fast-path 아님 · evidenceSource 있음 · evidence.code-reviewer 의 calls>0·reported PASS ·
+#      기록 단계가 남긴 리뷰 키(procedure.reviewReuse, review_stamp)가 그 분류의 runNonce 로 있다    (receipt-unverified)
+#   ⑦ 그 리뷰에 blocking 지적이 0, 참고 지적도 0 — 영수증은 참고 내용을 남기지 않으므로 참고가 있던 PASS 는 쓰지 않는다(blocking · has-notes)
+#   ⑧ 리뷰 키가 같다 — d(classify.sh _lane_inputs 의 code-reviewer d: 기준+대상 blob · ENGINE_VERSION · lane 정의 파일)  (no-lane-inputs · inputs-differ)
+#      · 리뷰 엔진 코드(REVIEW_ENGINE_FILES 내용 해시)                                            (engine-differs)
+#      · 리뷰 지시 입력(review_inputs: repo · laneMeta.code-reviewer(REVIEW_META_SKIP 밖 전부) · 관례 문서 내용 해시) (review-inputs-differ)
+REVIEW_LANE = 'code-reviewer'
+# 리뷰 프롬프트를 만드는 코드(preflight.js)와 리뷰 결과를 증거로 받는 코드(receipt.sh·이 파일). 하나라도 바뀌면 같은 d 여도 다시 리뷰한다.
+REVIEW_ENGINE_FILES = ('ENGINE_VERSION', 'preflight.js', 'receipt.sh', 'tests-evidence.py')
+# 리뷰 지시 입력에서 빼는 laneMeta 키 — 모드가 정하는 범위 표시(diffRange·reason: 커밋 게이트는 키가 없고 PR 은 merge-base 다. 범위 자체는 d 가
+#  기준 blob 으로 덮는다)와 선택 경위(forcedBy: 프롬프트에 "강제 실행됐다" 한 줄만 싣고 무엇을 보라는 지시가 아니다).
+REVIEW_META_SKIP = ('diffRange', 'reason', 'forcedBy')
+# 경로만 실리고 리뷰어가 내용을 읽는 laneMeta 키 — 경로가 같아도 내용이 바뀌면 다른 지시다
+REVIEW_DOC_KEYS = ('conventionDoc', 'repoNote')
+LANE_INPUTS_FILE = 'claude-preflight.lane-inputs.json'   # classify.sh 가 그 분류의 laneInputs 를 runNonce 와 함께 쓰는 자리(gitdir)
+REVIEW_REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'plan-review', 'no-base', 'no-receipt', 'waived', 'receipt-not-pass',
+                        'receipt-unverified', 'blocking', 'has-notes', 'no-lane-inputs', 'inputs-differ', 'engine-differs',
+                        'review-inputs-differ')
+# review_reuse_check 밖에서 prepare(preflight-run.sh review_gate)가 더하는 사유 — 직전 라운드 code-reviewer 지적, 검사기 실패
+REVIEW_GATE_REASONS = ('prior-findings', 'checker-failed')
+
+
+def lane_inputs(repo, cls, lane):
+    """classify.sh _lane_inputs 가 이 분류에 낸 lane 의 {basis,t,d}. 사이드카가 이 분류(runNonce·classificationId)의 것이 아니면 None.
+    다시 계산하지 않는다 — 키의 정의는 classify.sh 한 곳이다(CONTRACT: lane-inputs-log-only)."""
+    gd = _git(repo, 'rev-parse', '--absolute-git-dir')
+    try:
+        d = json.load(open(os.path.join(gd, LANE_INPUTS_FILE), encoding='utf-8')) if gd else None
+    except Exception:
+        d = None
+    if not (isinstance(d, dict) and cls.get('runNonce') and d.get('runNonce') == cls.get('runNonce')
+            and d.get('classificationId') == cls.get('classificationId')):
+        return None
+    li = (d.get('laneInputs') or {}).get(lane) if isinstance(d.get('laneInputs'), dict) else None
+    return li if isinstance(li, dict) and not li.get('error') and isinstance(li.get('d'), str) else None
+
+
+def _file_sha(p):
+    try:
+        return hashlib.sha256(open(p, 'rb').read()).hexdigest()
+    except OSError:
+        return None
+
+
+def review_inputs(cls):
+    """리뷰 프롬프트에 들어가는 분류 입력 중 d 밖의 것. preflight.js 의 code-reviewer 프롬프트는 분류에서 selected(→ d)·laneMeta(→ 여기)·
+    snapshot·head/base(범위 — d)·repo 를 읽는다. PR 본문은 code-reviewer 프롬프트에 planReview 항목이 있을 때만 들어간다(→ ② 가 막는다)."""
+    m = ((cls.get('laneMeta') or {}).get(REVIEW_LANE) or {})
+    m = m if isinstance(m, dict) else {}
+    return {'repo': cls.get('repo'),
+            'laneMeta': {k: v for k, v in m.items() if k not in REVIEW_META_SKIP},
+            'docs': {k: _file_sha(m[k]) for k in REVIEW_DOC_KEYS if isinstance(m.get(k), str) and m.get(k)}}
+
+
+def review_key(repo, cls):
+    """(키, None) 또는 (None, 사유). 키 = {d, engine, inputs}. 커밋 게이트 기록(review_stamp)과 PR 게이트 판정이 같은 함수로 만든다."""
+    li = lane_inputs(repo, cls, REVIEW_LANE)
+    if li is None:
+        return None, f'이 분류(runNonce {cls.get("runNonce")})의 laneInputs.{REVIEW_LANE} 가 없다 ({LANE_INPUTS_FILE})'
+    eng = engine_code(REVIEW_ENGINE_FILES)
+    if not eng:
+        return None, '리뷰 엔진 코드를 읽지 못했다'
+    return {'d': li['d'], 'engine': eng, 'inputs': review_inputs(cls)}, None
+
+
+def review_stamp(repo, cls, output):
+    """커밋 게이트 기록(receipt.sh record commit)이 code-reviewer PASS 에 남기는 리뷰 키와 지적 수. output 은 전사에서 채택된 구조화 출력이다.
+    키를 만들지 못하면 unavailable 에 사유를 남긴다 — PR 게이트는 그 기록을 재사용하지 않는다(receipt-unverified)."""
+    fs = [f for f in ((output or {}).get('findings') or []) if isinstance(f, dict)] if isinstance(output, dict) else []
+    st = {'nonce': cls.get('runNonce'), 'findings': len(fs), 'blocking': sum(1 for f in fs if f.get('blocking'))}
+    k, why = review_key(repo, cls)
+    if k is None:
+        st['unavailable'] = why
+    else:
+        st['key'] = k
+    return st
+
+
+def review_reuse_check(repo, cls, env=None):
+    env = os.environ if env is None else env
+    cls = cls if isinstance(cls, dict) else {}
+
+    def no(reason, detail):
+        return {'used': False, 'reason': reason, 'detail': detail}
+
+    g = _reuse_gate(cls, env, REVIEW_LANE, 'PF_REVIEW_REUSE')
+    if g:
+        return no(*g)
+    lm = cls.get('laneMeta') or {}
+    m = lm.get(REVIEW_LANE) or {}
+    if ((m.get('planReview') or {}).get('items') or ((lm.get('requirements-tracer') or {}).get('planReview') or {}).get('items')):
+        return no('plan-review', '결속된 계획에 how: review 항목이 있다 — requirements-tracer 가 리뷰 보고(reviewed[])로 닫으므로 리뷰어를 부른다')
+    if not m.get('diffRange'):
+        return no('no-base', f"PR 범위의 기준을 해석하지 못했다 ({m.get('reason') or 'diffRange 없음'})")
+    e = _commit_entry(repo, cls)
+    if e is None:
+        return no('no-receipt', f"이 체크아웃에 브랜치 {cls.get('branch')} 의 커밋 게이트 기록이 없다")
+    lane = (e.get('lanes') or {}).get(REVIEW_LANE)
+    st = lane.get('status') if isinstance(lane, dict) else lane
+    if isinstance(lane, dict) and lane.get('waived'):
+        return no('waived', f"커밋 게이트 기록의 {REVIEW_LANE} 가 사람 승인(waived)으로 통과했다")
+    if st != 'PASS':
+        return no('receipt-not-pass', f"커밋 게이트 기록의 {REVIEW_LANE} 가 PASS 가 아니다 ({st})")
+    pr = e.get('procedure') if isinstance(e.get('procedure'), dict) else {}
+    ecls = e.get('classification') if isinstance(e.get('classification'), dict) else {}
+    ev = ((pr.get('evidence') or {}).get(REVIEW_LANE) or {}) if isinstance(pr.get('evidence'), dict) else {}
+    stamp = pr.get('reviewReuse') if isinstance(pr.get('reviewReuse'), dict) else {}
+    nonce = str(ecls.get('runNonce') or '')
+    if not (e.get('via') != 'fast-path' and pr.get('evidenceSource') and isinstance(ev, dict) and (ev.get('calls') or 0) > 0
+            and ev.get('reported') == 'PASS' and not ev.get('via') and NONCE_RE.match(nonce) and stamp.get('nonce') == nonce
+            and REVIEW_LANE in (ecls.get('selected') or {})):
+        return no('receipt-unverified', f"커밋 게이트 기록의 {REVIEW_LANE} PASS 가 전사 검증(evidence·리뷰 키)으로 남지 않았다")
+    if stamp.get('blocking'):
+        return no('blocking', f"커밋 게이트 리뷰에 blocking 지적이 {stamp.get('blocking')}건 있었다")
+    if stamp.get('findings'):
+        return no('has-notes', f"커밋 게이트 리뷰에 참고 지적이 {stamp.get('findings')}건 있었다 — 영수증은 참고 내용을 남기지 않아 다시 실을 수 없다")
+    k = stamp.get('key')
+    if not isinstance(k, dict):
+        return no('receipt-unverified', f"커밋 게이트 기록에 리뷰 키가 없다 ({stamp.get('unavailable') or '필드 없음'})")
+    cur, why = review_key(repo, cls)
+    if cur is None:
+        return no('no-lane-inputs', why)
+    if k.get('d') != cur['d']:
+        return no('inputs-differ', f"리뷰 입력 d 가 다르다 (커밋 게이트 {str(k.get('d'))[:12]} · 이번 {cur['d'][:12]}) — PR 범위 diff 가 커밋 게이트가 본 diff 와 다르다")
+    if k.get('engine') != cur['engine']:
+        return no('engine-differs', f"리뷰 엔진 코드가 다르다 ({k.get('engine')} · 지금 {cur['engine']})")
+    if k.get('inputs') != cur['inputs']:
+        ki, ci = k.get('inputs') if isinstance(k.get('inputs'), dict) else {}, cur['inputs']
+        diff = (['repo'] if ki.get('repo') != ci['repo'] else []) + [
+            f'{sec}.{x}' for sec in ('laneMeta', 'docs')
+            for x in sorted(set((ki.get(sec) or {})) | set(ci[sec])) if (ki.get(sec) or {}).get(x) != ci[sec].get(x)]
+        return no('review-inputs-differ', f"리뷰 지시 입력이 다르다: {', '.join(diff) or '형식'}")
+    return {'used': True, 'nonce': nonce,
+            'receipt': {'kind': 'commit', 'branch': cls.get('branch'), 'ts': e.get('ts'), 'indexTree': e.get('indexTree'),
+                        'classificationId': ecls.get('classificationId')}}
+
+
+def verify_review_reuse(repo, cls, lane, agent_ran=False):
+    """재사용 표시(via review-reuse)의 기록 검증 — review_reuse_check 를 다시 돌린다. 표시는 커밋 게이트 분류의 runNonce 만 지목한다."""
+    nonce = str(lane.get('nonce') or '')
+
+    def no(detail, lines):
+        return {'ok': False, 'reason': 'review-reuse-invalid', 'detail': detail, 'lines': lines,
+                'log': {'detail': detail, 'nonce': nonce or None}}
+
+    if lane.get('status') != 'PASS' or lane.get('waived'):
+        return no('lane-status', [f"리뷰 재사용 표시는 PASS 로만 받는다 (status {lane.get('status')}{' · waived' if lane.get('waived') else ''})"])
+    if agent_ran:
+        return no('agent-ran', [f"이 워크플로 전사에 {REVIEW_LANE} 에이전트 실행이 있다 — 재사용했다면 리뷰어를 부르지 않는다",
+                                "  리뷰어 결과를 재사용 표시로 바꿔 기록하지 마라. 그 결과(receiptLanes 그대로)로 기록해라"])
+    rc = review_reuse_check(repo, cls)
+    if not rc.get('used'):
+        return no(rc.get('reason'), [f"리뷰 재사용 조건을 기록 단계에서 다시 계산했더니 맞지 않는다 ({rc.get('reason')}): {rc.get('detail')}",
+                                     "  PR 게이트를 prepare 부터 다시 돌려라(재사용이 안 되면 리뷰어가 돈다)"])
+    if rc['nonce'] != nonce:
+        return no('nonce-differs', [f"표시의 nonce {nonce} 가 재사용할 수 있는 커밋 게이트 기록 {rc['nonce']} 과 다르다"])
+    return {'ok': True, 'evidence': {'via': 'review-reuse', 'nonce': nonce,
+                                     'reusedFrom': {'nonce': nonce, 'mode': 'commit', 'receipt': rc['receipt']}}}
 
 
 def verify(repo, payload):
@@ -746,8 +943,26 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == 'engine-code':
         print(json.dumps(engine_code(), ensure_ascii=False))
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] in ('review-reuse-check', 'review-verify', 'review-stamp'):
+        try:
+            payload = json.load(sys.stdin)
+        except Exception as e:
+            print(f'tests-evidence: 입력 JSON 을 읽지 못했다: {e}', file=sys.stderr)
+            return 2
+        payload = payload if isinstance(payload, dict) else {}
+        if sys.argv[1] == 'review-reuse-check':
+            out = review_reuse_check(sys.argv[2], payload)
+        else:
+            cls = payload.get('classify') if isinstance(payload.get('classify'), dict) else {}
+            out = (verify_review_reuse(sys.argv[2], cls, payload.get('lane') if isinstance(payload.get('lane'), dict) else {},
+                                       bool(payload.get('agentRan')))
+                   if sys.argv[1] == 'review-verify' else review_stamp(sys.argv[2], cls, payload.get('output')))
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
     print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}'
-          ' | reuse-check <repo> < classify.json | engine-code', file=sys.stderr)
+          ' | reuse-check <repo> < classify.json | engine-code'
+          ' | review-reuse-check <repo> < classify.json | review-verify <repo> < {classify,lane,agentRan} | review-stamp <repo> < {classify,output}',
+          file=sys.stderr)
     return 2
 
 

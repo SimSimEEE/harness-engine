@@ -64,6 +64,8 @@ $ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-0
 - B 에는 test-runner·baseline·snapshot·snapshot-cleanup 에이전트가 0건이다. A 에서 이 넷의 합은 765.3M(A 총합의 36%)였다 —
   스냅숏 생성·정리는 prepare 로(#45, 12-01), test-runner·baseline 은 결정론 실행으로(#51, 12-01) 옮겨 에이전트가 돌지 않는다.
 - 남은 최대 비용은 code-reviewer 다 — B 총합 125.1M 중 55.5M(44%), 회당 평균 1681k. 이 측정은 관찰이고, 리뷰를 줄일지는 위 flip 판단과 같이 본다.
+- **code-reviewer 재사용 착수 (2026-12-03)** — 위 판단을 뒤집었다: 같은 d·리뷰 엔진·리뷰 지시·지적 0 인 커밋 게이트 PASS 를 PR 게이트가 재사용한다(DECISIONS.md
+  2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」, 스위치 `PF_REVIEW_REUSE=0`). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의 `code-reviewer 재사용(pr)` 줄.
 
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.

@@ -21,6 +21,9 @@
 #     tests-evidence-elsewhere, 그리고 suite-not-run(result.suites 대조) · concealed-promotion(result.status 대조).
 #     표시가 {"status":"PASS","via":"run-tests-reuse","nonce":"<커밋 게이트 실행 nonce>"} 이면(PR 게이트가 커밋 게이트 결과를 재사용)
 #     전사 대신 재사용 조건을 기록 단계가 다시 계산한다(tests-evidence.py reuse_check) — 맞지 않으면 tests-reuse-invalid(detail 은 그 조건).
+#     code-reviewer 항목이 {"status":"PASS","via":"review-reuse","nonce":"<커밋 게이트 분류 runNonce>"} 이면(PR 게이트가 커밋 게이트 리뷰를 재사용)
+#     전사 대신 재사용 조건을 다시 계산한다(tests-evidence.py review_reuse_check) — 맞지 않거나 전사에 리뷰어 실행이 있으면 review-reuse-invalid.
+#     커밋 기록은 전사로 검증한 code-reviewer PASS 에 리뷰 키(procedure.reviewReuse)를 남긴다 — PR 게이트 재사용의 근거다.
 #     분류가 test-runner 를 골랐는데 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 있을 때만 에이전트 경로로 받고,
 #     아니면 tests-marker-missing 이다(에이전트 경로를 고르는 스위치는 없다 — DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」).
 #     classify 를 생략하면 <gitdir>/claude-preflight.classify.json 을 자동으로 읽는다.
@@ -868,6 +871,36 @@ if _suites and _trs in ('SKIPPED', 'NOT_APPLICABLE'):
     _log('record', 'refused', reason='suite-not-run', suites=[x.get('name') for x in _suites if isinstance(x, dict)], status=_trs)
     sys.exit(1)
 
+# CONTRACT: review-reuse-by-marker
+# code-reviewer 항목이 재사용 표시(via review-reuse — PR 게이트가 커밋 게이트의 리뷰 PASS 를 재사용)를 달면 전사 대신 재사용 조건을
+#  기록 단계가 다시 계산한다(tests-evidence.py review_reuse_check · CONTRACT: review-reuse-is-one-function). 표시만으로 검사가 줄지 않는다 —
+#  맞지 않으면 review-reuse-invalid(detail = 그 조건). 전사가 있으면 아래에서 리뷰어 실행이 없는지도 본다(agent-ran).
+#  결정론 테스트 증거 검증보다 먼저 본다 — 전사를 읽지 않는 싼 검사이고, 두 표시가 함께 틀리면 리뷰 쪽 사유가 먼저 나온다.
+_cr_lane = lanes.get('code-reviewer')
+REVIEW_REUSE = isinstance(_cr_lane, dict) and _cr_lane.get('via') == 'review-reuse'
+review_evidence = None
+def _review_tool(sub, payload):
+    try:
+        _p = subprocess.run(['python3', '-B', os.environ['TESTS_EVIDENCE_TOOL'], sub, os.environ['DIR']],
+                            input=_json_out(payload), capture_output=True, text=True, timeout=120)
+        _o = json.loads(_p.stdout) if _p.returncode == 0 else None
+        return _o if isinstance(_o, dict) else {'error': (_p.stderr or '').strip()[-200:] or f'rc={_p.returncode}'}
+    except Exception as _e:
+        return {'error': str(_e)[:200]}
+def _review_refuse(_rv):
+    print(f"게이트 기록 거부 — 리뷰 재사용 표시가 맞지 않는다 (review-reuse-invalid: {_rv.get('detail')})")
+    for _l in _rv.get('lines') or []: print("  " + str(_l))
+    _log('record', 'refused', reason='review-reuse-invalid', **{k: v for k, v in (_rv.get('log') or {}).items() if k != 'reason'})
+    sys.exit(1)
+if REVIEW_REUSE:
+    _rv = _review_tool('review-verify', {'classify': classify, 'lane': _cr_lane, 'agentRan': False})
+    if 'ok' not in _rv:
+        _rv = {'ok': False, 'detail': 'verifier-failed', 'lines': ['리뷰 재사용 검증기를 돌리지 못했다: ' + str(_rv.get('error'))],
+               'log': {'detail': 'verifier-failed'}}
+    if not _rv.get('ok'):
+        _review_refuse(_rv)
+    review_evidence = _rv.get('evidence')
+
 # CONTRACT: tests-evidence-by-marker
 # 결정론 테스트 실행(run-tests.sh start|wait)의 증거 검증. lanes 의 test-runner 항목이 `via: run-tests` 표시를 달 때 켠다 —
 #  표시가 없으면 아래 전사 기반 검사가 test-runner 에이전트 전사를 본다. test-runner 를 고른 분류에서 표시가 없으면 아래
@@ -947,6 +980,16 @@ if tdir:
                                    'via': tests_evidence.get('via') or 'run-tests'}
         lane_outputs.pop('test-runner', None)
         lane_cmds.pop('test-runner', None)
+    # 리뷰 재사용 lane 은 이번에 리뷰어가 돌지 않았다 — 전사에 리뷰어 실행이 있으면 그 결과를 재사용 표시로 바꾼 기록이다(agent-ran).
+    #  없으면 위에서 검증한 재사용이 증거다. 시각은 비운다(순서 검사·durSec 에 잡히지 않는다 — test-runner 재사용과 같다).
+    if REVIEW_REUSE:
+        if 'code-reviewer' in evidence:
+            _review_refuse({'detail': 'agent-ran',
+                            'lines': ['이 워크플로 전사에 code-reviewer 에이전트 실행이 있다 — 재사용했다면 리뷰어를 부르지 않는다',
+                                      '  리뷰어 결과를 재사용 표시로 바꿔 기록하지 마라. receiptLanes 그대로 기록해라'],
+                            'log': {'detail': 'agent-ran', 'nonce': _cr_lane.get('nonce'), 'transcripts': tdir}})
+        evidence['code-reviewer'] = {'calls': 1, 'errors': 0, 'live': 0, 'originReads': 0, 'first': None, 'last': None,
+                                     'reported': None, 'reportedAt': '', 'via': 'review-reuse'}
     # PASS 인데 도구를 한 번도 안 쓴 lane 은 "검사했다" 는 주장만 있는 것이다
     def _st(v): return (v.get('status') if isinstance(v, dict) else v) or ''
     ran = [l for l in required if _st(lanes.get(l)) not in ('SKIPPED', 'NOT_APPLICABLE')]
@@ -1213,6 +1256,19 @@ if tests_evidence:
     procedure['testsEvidence'] = tests_evidence
 if tests_fallback_evidence:
     procedure['testsEvidence'] = tests_fallback_evidence
+if review_evidence:
+    procedure['reviewEvidence'] = review_evidence
+# 리뷰 키 — 커밋 게이트가 전사로 검증한 code-reviewer PASS 에만 남긴다. PR 게이트가 이 기록을 재사용할지 판정하는 근거다
+#  (tests-evidence.py review_stamp · review_reuse_check, DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」).
+#  지적 수는 전사의 채택된 구조화 출력에서 센다 — lanes 인자는 호출자가 고칠 수 있다. 실패는 기록을 막지 않는다(재사용만 안 된다).
+_crv = lanes.get('code-reviewer')
+_crs = (_crv.get('status') if isinstance(_crv, dict) else _crv) or ''
+if (os.environ.get('KIND') == 'commit' and tdir and 'code-reviewer' in selected and _crs == 'PASS'
+        and not (isinstance(_crv, dict) and (_crv.get('waived') or _crv.get('via')))
+        and (evidence.get('code-reviewer') or {}).get('calls', 0) > 0 and (evidence.get('code-reviewer') or {}).get('reported') == 'PASS'
+        and isinstance(lane_outputs.get('code-reviewer'), dict)):
+    _st = _review_tool('review-stamp', {'classify': classify, 'output': lane_outputs['code-reviewer']})
+    procedure['reviewReuse'] = _st if 'error' not in _st else {'nonce': classify.get('runNonce'), 'unavailable': _st['error']}
 
 def _plan():
     # 실패를 NONE 으로 바꾸지 않는다 — 결속된 계획이 "없음" 으로 기록되면 역추적이 끊긴다.
@@ -1485,6 +1541,8 @@ _log('record', 'recorded',
      # test-runner 증거의 경로 — run-tests · run-tests-reuse(커밋 게이트 결과 재사용) · run-tests-fallback. lane-cache-measure.py 가 재사용 기록을 센다
      **({'testsVia': (procedure.get('testsEvidence') or {}).get('via')} if procedure.get('testsEvidence') else {}),
      **({'testsReusedFrom': procedure['testsEvidence']['nonce']} if (procedure.get('testsEvidence') or {}).get('via') == 'run-tests-reuse' else {}),
+     # code-reviewer 재사용 — 커밋 게이트 리뷰를 다시 쓴 기록. lane-cache-measure.py 가 센다
+     **({'reviewVia': 'review-reuse', 'reviewReusedFrom': procedure['reviewEvidence']['nonce']} if procedure.get('reviewEvidence') else {}),
      **({'vaultQueue': vq} if vq else {}))
 _p = _plan()
 print(f"recorded: {os.environ['KIND']} gate — indexTree {os.environ['IT'][:8]}"

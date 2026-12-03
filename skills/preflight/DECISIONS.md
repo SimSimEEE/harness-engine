@@ -1169,7 +1169,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **끄는 스위치 `PF_TESTS_REUSE=0`**: 기본은 켬. prepare 는 재사용하지 않고(`disabled`), 기록도 재사용 표시를 받지 않는다. 12-02 에 없앤 `PF_TESTS` 는
   판정 경로(결정론/에이전트)를 고르는 스위치라 결과와 증거 요구가 바뀌었다. 이 스위치는 **실행을 더 하는 쪽으로만** 움직인다 — 끄면 언제나 지금처럼
   새로 돌 뿐 판정 방식·증거 요구는 그대로다. 그래서 남긴다(문제가 생기면 즉시 끄는 자리).
-- **리뷰 lane 을 캐시하지 않는 이유**: code-reviewer 도 t 기준 26.5%(12-01 중간 실측) 맞지만, 에이전트 판정은 같은 입력에서도 흔들린다(flip 측정의 대상이다).
+- **리뷰 lane 을 캐시하지 않는 이유** → 뒤집힘: 아래 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. code-reviewer 도 t 기준 26.5%(12-01 중간 실측) 맞지만, 에이전트 판정은 같은 입력에서도 흔들린다(flip 측정의 대상이다).
   test-runner 재사용의 근거는 "결정론 실행기가 같은 입력에 같은 결과를 낸다" 인데 에이전트 lane 에는 그 근거가 없고, 리뷰어는 diff(d)를 보므로 커밋
   게이트와 PR 게이트의 입력 자체가 다르다(커밋 diff vs merge-base diff). 재사용하면 "PR 범위를 리뷰했다" 는 주장이 커밋 범위 리뷰로 대체된다.
 - **`ENGINE_VERSION` 은 그대로(2.9)**: 프로필·카테고리 계약과 무관한 추가다(SKILL.md 「엔진 버전」 — 버전은 프로필·카테고리가 기대는 계약의 표시다). 재사용 키는 버전이 아니라
@@ -1199,6 +1199,78 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   결과가 나쁘면 되돌린다(`model: opus` 한 줄).
 - **어디**: `hooks/main-edit-guard.sh`(resolve_limit·Write 판정·사유 문구), `skills/preflight/config.example.json`, `README.md`, `agents/implementer.md`,
   `skills/preflight/meta-test/edit-guard.sh`(EG16~EG20, EG14 의 키에 maxLines).
+
+### 커밋 게이트 리뷰 결과를 PR 게이트가 재사용
+
+- **무엇**: PR 게이트 prepare 가 code-reviewer 를 고르면 같은 체크아웃의 커밋 게이트가 **같은 리뷰 입력**으로 이미 PASS 한 리뷰를 다시 쓸 수
+  있는지 본다(`tests-evidence.py review_reuse_check`, CONTRACT `review-reuse-is-one-function`). 쓸 수 있으면 `args.reviewReuse {nonce, forRunNonce, receipt}`
+  를 싣고, 워크플로는 리뷰어를 부르지 않고 code-reviewer 를 합성한다(표시 `via: review-reuse`·커밋 게이트 분류 runNonce, reason 에 재사용 사실).
+  기록 단계는 표시를 믿지 않고 같은 함수를 다시 돌린다 — 맞지 않으면 `review-reuse-invalid`(detail = 조건). 끄는 스위치는 `PF_REVIEW_REUSE=0`.
+- **뒤집은 결정**: 「커밋 게이트 테스트 결과를 PR 게이트가 재사용」 절의 「리뷰 lane 을 캐시하지 않는 이유」 두 근거를 이렇게 다시 봤다(사용자 승인 2026-12-03).
+  - 「에이전트 판정은 같은 입력에서도 흔들린다」 — 그래서 같은 입력으로 리뷰어를 다시 부르는 것은 **더 정확한 검사가 아니라 같은 분포에서 표본을
+    하나 더 뽑는 것**이다. 커밋 게이트의 PASS 를 재사용해도 검증 수준은 리뷰 한 번 그대로다. 반대로 다시 부르면 흔들림 때문에 같은 diff 가 PASS 뒤
+    FAIL 이 되는 일이 생기는데, 그 FAIL 은 새 정보가 아니라 표본 차이다(flip 측정의 대상이다).
+  - 「커밋 diff 와 merge-base diff 가 다르다」 — 키를 d(기준 blob + 대상 blob, 파일 목록 포함)로 잡으면 PR 범위 diff 가 커밋 게이트가 리뷰한 diff 와
+    **같을 때만** 재사용한다. 커밋 게이트 d 는 HEAD→인덱스, PR 게이트 d 는 merge-base→HEAD 라 브랜치에 그 커밋 하나만 있을 때(또는 리뷰 대상 파일이 그
+    커밋에서만 바뀌었을 때) 같아진다. 다르면 지금처럼 리뷰어가 돈다 — 범위 반론이 해당되는 경우는 키가 이미 거른다.
+- **왜 (측정)**: 12-01 이후 code-reviewer 라운드 111개 중 24개(21.6%)가 커밋 게이트에서 PASS 한 것과 d 까지 같은 입력을 PR 게이트가 다시 돈 경우였다.
+  전부 commit→pr 이고 같은 kind 재라운드는 0이다. 게이트 토큰 집계(12-02~03 게이트 79회 — 별도 변경의 토큰 집계 스크립트로 잰 값이라 이 트리에서는 재현
+  명령이 없다)에서 code-reviewer 가 하위 에이전트 토큰 122.9M 중 55.5M(호출당 평균 약 1.68M)이었다. 그 21.6% 를 덜 부르면 55.5M × 24/111 ≈ 12.0M,
+  게이트 토큰의 약 10%(12.0/122.9) 다 — 추정이고 실제는 아래 「측정」으로 다시 잰다. 적중 수 재현:
+
+  ```bash
+  $ python3 skills/preflight/lane-cache-measure.py --since 2026-12-01
+  code-reviewer         d       111  32/111 (28.8%) 24/111 (21.6%) (0/24/0)  0          249/1670 (14.9%)
+  ```
+- **조건과 이유** (하나라도 거짓이면 리뷰어가 돈다 — 판단이 서지 않는 입력도 거짓이다):
+  - PR 모드·code-reviewer 선택·PR 범위 기준 해석(`not-pr`·`not-selected`·`no-base`). 기준을 못 구하면 리뷰어는 브랜치 전체를 보라는 지시를 받는다 — 커밋
+    게이트와 다른 지시다.
+  - 계획의 `how: review` 항목이 없다(`plan-review`). requirements-tracer 가 리뷰어 보고의 `reviewed[]` 로 그 항목을 닫는데, 커밋 게이트 영수증은 그 보고를
+    남기지 않는다. 재사용 보고로 tracer 입력을 대신할지는 **이번 범위 밖**이다 — 계획 리뷰 항목이 있는 PR 은 지금처럼 리뷰어가 돈다.
+  - 커밋 게이트 기록이 전사 검증을 거친 PASS 다(`no-receipt`·`waived`·`receipt-not-pass`·`receipt-unverified`). 근거는 영수증의 `procedure.evidence.code-reviewer`
+    (calls>0·reported PASS)·`evidenceSource`·`via` 가 fast-path 아님, 그리고 기록 단계가 그 검증을 통과한 PASS 에만 남기는 **리뷰 키**(`procedure.reviewReuse`,
+    `review_stamp`)다. 키가 없는 옛 기록·전사 없는 수동 기록·waived 는 재사용하지 않는다.
+  - 지적 0 — blocking(`blocking`)도 참고(`has-notes`)도 없다. 영수증은 lane 마다 status·reason 만 남기고 참고 내용(구조화 출력 원문)은 남기지 않는다.
+    재사용 보고에 그 참고를 다시 실을 수 없으므로 참고가 있던 PASS 는 재사용하지 않도록 **좁혔다** — 기록 단계가 전사의 채택된 출력에서 지적 수만 센다.
+    참고를 영수증에 남겨 다시 싣는 확장은 적중률을 본 뒤 정한다.
+  - 직전 라운드(`--prior`)에 code-reviewer 지적이 없다(`prior-findings`). PR 라운드에서 리뷰어가 FAIL 을 낸 뒤 다음 라운드가 커밋 게이트 PASS 를 재사용하면
+    그 지적이 다시 보지 않은 채 사라진다. prepare(`review_gate`)만 보는 조건이다 — 재사용하지 않으면 리뷰어가 돌고 기록 단계는 재사용 표시만 다시 계산한다.
+    **한계**: 기록 단계는 이 조건을 다시 계산하지 않는다 — 직전 라운드 지적은 호출자가 주는 값(`--prior`·`args.priorFindings`)뿐이라 기록 단계가 믿을 출처가
+    없다. 메인이 `--prior` 를 빠뜨리거나 재사용 표시를 직접 실으면 우회된다. prior 파일을 못 읽으면 재사용하지 않는다(fail-closed).
+  - 리뷰 키가 같다 — 세 부분이다.
+    - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
+      `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),
+      커밋 기록과 PR 판정이 그것을 읽는다. 분류가 덮이면 runNonce 가 달라 버린다. d 에는 ENGINE_VERSION 과 리뷰어 정의 파일(`agents/code-reviewer.md`) 내용이 섞여 있다.
+    - 리뷰 엔진 코드(`engine-differs`): ENGINE_VERSION·preflight.js·receipt.sh·tests-evidence.py 내용 해시(`REVIEW_ENGINE_FILES`, 계산은 `engine_code` 하나).
+      리뷰 프롬프트는 preflight.js 가 만들고(MAPPING·RULES·laneMetaBlock), 증거 수락은 receipt.sh·이 검사기가 한다. d 의 salt 에 섞는 방식(t 와 같은 방식) 대신
+      #58 의 코드 해시 방식을 골랐다 — salt 를 바꾸면 모든 lane 의 laneInputs 가 바뀌어 적중률 측정의 키가 엔진 수정마다 갈리고, lane-inputs 계약을 측정 밖 용도로 넓힌다.
+      코드 해시는 커밋 기록 시점에 남기므로 워크플로 실행과 기록 사이에 엔진을 고치면 기록 시점 엔진의 값이 남는다(받아들인 한계 — 둘은 보통 한 워크플로 안이다).
+    - 리뷰 지시 입력(`review-inputs-differ`): preflight.js 의 code-reviewer 프롬프트가 분류에서 읽는 것은 selected(→ d)·laneMeta.code-reviewer·snapshot·head/base(범위 → d)·
+      repo 다. 그래서 repo 와 `laneMeta.code-reviewer` 전부를 비교하되 모드가 정하는 범위 표시(diffRange·reason)와 선택 경위(forcedBy — "강제 실행됐다" 한 줄)는 뺀다.
+      관례 문서(conventionDoc)·레포 설명(repoNote)은 경로만 실리고 리뷰어가 내용을 읽으므로 내용 해시를 더한다. PR 본문은 planReview 항목이 있을 때만 리뷰어
+      프롬프트에 들어가는데 그 경우는 위 `plan-review` 가 막는다 — 그래서 키에서 뺐다.
+- **한계 (받아들인 것)**: 리뷰어는 대상 파일 밖의 스냅숏(맥락)도 읽을 수 있지만 키는 리뷰 대상 파일의 blob 만 본다 — 대상 밖 파일만 바뀐 커밋이 사이에 있으면
+  재사용된다. 커밋 게이트와 PR 게이트의 모드 표시(프롬프트의 "게이트 모드")·라운드 번호·직전 지적 id 는 지시 차이로 보지 않는다(범위는 d 가 덮고, 직전 id 는
+  같은 결함의 id 를 맞추는 안내다).
+- **기록 검증과 위조 방지**: 표시 `via: review-reuse` 를 단 code-reviewer 는 `tests-evidence.py verify_review_reuse` 로 간다 — 표시의 nonce 를 믿지 않고
+  `review_reuse_check` 를 **다시 돌려** 같은 커밋 기록이 나오는지, lane 상태가 waived 아닌 PASS 인지 본다. 전사가 있으면 그 안에 code-reviewer 에이전트 실행이
+  없어야 한다(`agent-ran`) — 재사용했다면 리뷰어를 부르지 않으므로, 리뷰어가 FAIL 을 낸 뒤 결과를 재사용 표시로 바꿔 기록하는 길을 닫는다. 재사용 lane 은
+  이번 전사에 도구 실행이 없으므로 #58 처럼 기록 단계가 검증한 재사용을 증거로 넣고(calls 1) 시각을 비운다 — no-lane-evidence 를 지나고 순서 검사·durSec 에
+  잡히지 않는다. 기록된 증거는 영수증 `procedure.reviewEvidence`(via·reusedFrom)와 관측 로그 `reviewVia`·`reviewReusedFrom` 이다. 리뷰 표시 검사는 결정론 테스트
+  증거 검사보다 먼저 돈다(전사를 읽지 않는 싼 검사다).
+- **공통부**: 판정 함수는 lane 마다 하나(`reuse_check`·`review_reuse_check`)이고, 앞머리(스위치·모드·lane 선택, `_reuse_gate`)와 커밋 게이트 기록 찾기
+  (`_commit_entry`)·엔진 코드 해시(`engine_code(files)`)를 같이 쓴다. 자리는 tests-evidence.py 다 — 공통부가 거기 있고, prepare·receipt.sh 가 이미 이 검사기를
+  부르며, 하이픈 이름 파일을 다른 모듈에서 import 하는 길을 만들지 않으려고 했다. 이 파일은 두 엔진 해시 목록에 다 들어 있어 어느 쪽을 고쳐도 두 재사용이 함께 끊긴다
+  (보수적인 쪽이다).
+- **`ENGINE_VERSION` 은 그대로(2.9)**: 프로필·카테고리 계약과 무관한 추가다. 재사용은 버전이 아니라 리뷰 엔진 코드 해시로 끊긴다. 리뷰 키가 없는 옛 커밋 기록은
+  재사용되지 않는다(`receipt-unverified`).
+- **측정**: prepare 가 `event: review-reuse`(code-reviewer 를 고른 분류만)를 남기고 `lane-cache-measure.py` 가 `reviewReuse`(kind 별 used·사유별 notUsed)와
+  `recordsReviewReused` 를 센다. tests-reuse 셈은 그대로다(이벤트별로 따로 센다). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의
+  `code-reviewer 재사용(pr)` 줄 — `has-notes` 가 많으면 참고를 영수증에 남기는 확장을, `inputs-differ` 가 많으면 여러 커밋 PR 이다.
+- **어디**: `tests-evidence.py`(review_reuse_check·verify_review_reuse·review_stamp·review_key·lane_inputs·`_reuse_gate`·`_commit_entry`·`engine_code(files)`),
+  `classify.sh`(laneInputs 사이드카), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse), `preflight.js`(loadReviewReuse·합성·표시),
+  `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR6), SKILL.md § 1·§ 2·§ 4·관측 로그,
+  `docs/backlog.md`.
 
 ### UTF-8 로캘에서 `$name→` 가 set -u 를 죽인다
 
