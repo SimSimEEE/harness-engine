@@ -1008,6 +1008,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   합성 lane(sha·nonce·트리·status 어긋남 ERROR) · 기록 끝-대-끝 · 표시 우회 tests-marker-missing · non-canonical-cmd · tests-failed · prior 왕복과
   findingId 두 구현 대조 · FALLBACK 기록 · FAIL 우선·원인 잇기·기준선 거부 사유 · 등록 실패 · gate-args 거부 · 결과 자리 정리 · 문서 · TW16 호출자 환경 누수 · TW17 scripts.test 환경 접두 · TW18 --prior 를 정리보다 먼저 · TW5 복사 런타임의 표시·지어 적은 via.
   스위트의 나머지는 `PF_TESTS=agent`(meta-test/lib.sh)로 에이전트 경로를 본다 — 한 릴리스 병행 동안 그 경로도 회귀로 지킨다.
+  (이 스위치와 병행은 2026-12-02 에 지웠다 — 아래 「에이전트 모드 스위치 제거」.)
 - **어디**: `preflight-run.sh`(prepare·after-tests·tests_gate), `run-tests.py`, `tests-evidence.py`, `receipt.sh`(CONTRACT tests-marker-required-in-deterministic-mode),
   `classify.sh`(CONTRACT tests-mode-in-classification, 프로필 키 `testsMode`), `preflight.js`(tests-synth), `snapshot.sh`(등록 실패 주입 자리), SKILL.md § 2·§ 4·관측 로그.
   `ENGINE_VERSION` 2.8 → 2.9 — 프로필에 선택 키 `testsMode` 가 생겼다(옛 엔진은 이 키를 가진 프로필을 거부한다).
@@ -1076,3 +1077,49 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `| tail` 은 non-canonical-cmd) · TW10(priorFile 에 다른 lane id) · engine.sh 형태 가드.
 - **어디**: `run-tests.py`(parse_tap·inventoryGaps), `preflight-run.sh`(after-tests FAIL 분기), `tests-evidence.py`(scan·`_touches_outside_rt`·머리말),
   `hooks/preflight-gate.sh`·`claim-remeasure.sh`·meta-test. `ENGINE_VERSION` 은 그대로 — 결과·프로필 스키마에 새 키가 없다(`inventoryGaps` 값만 늘었다).
+
+### 에이전트 모드 스위치 제거 — test-runner 는 언제나 결정론 실행기로 돈다
+
+- **무엇을 지웠나**: test-runner 를 에이전트로 돌리게 고르던 스위치 셋 — 환경변수 `PF_TESTS`, 프로필 키 `testsMode`, 분류 artifact 의
+  `laneMeta.test-runner.testsMode`·`testsModeBasis`(classify.sh `TESTS_MODES`·CONTRACT tests-mode-in-classification). 그 값에 기대던
+  분기도 지웠다: `preflight-run.sh` `tests_det` 는 test-runner 선택만 보고(prepare 는 언제나 `action=run-tests`, gate-args 는 언제나 exit 2),
+  `receipt.sh` 의 표시 요구(CONTRACT tests-marker-required, 옛 이름 tests-marker-required-in-deterministic-mode)는 artifact 의 어떤 값도
+  읽지 않고 test-runner 선택만 본다. 거부 안내 "에이전트 경로는 PF_TESTS=agent 로 분류할 때만이다" 는 FALLBACK 안내로 바꿨다.
+  `preflight.js` 에는 모드 전용 분기가 없었다 — `args.tests` 가 없을 때 test-runner 에이전트가 도는 분기는 FALLBACK 이 쓴다.
+- **병행 기간을 채우지 않았다**: 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」 는 스위치를 "한 릴리스 병행" 으로 남겼다. 그 릴리스를
+  기다리지 않고 지웠다. 근거: 이 키를 쓰는 프로필은 엔진 `profiles/` 0개, 오버레이 `profiles/` 7개 중 0개
+  (`grep -rln 'testsMode\|PF_TESTS' <오버레이>` 결과 없음). 상시 사용처는 meta-test `lib.sh` 의 `export PF_TESTS=agent` 하나였고, 그것이
+  스위트 대부분을 옛 경로의 기록 단계에 묶어 두고 있었다. 사람이 `PF_TESTS=agent` 로 분류한 횟수는 재지 못했다 — 관측 로그가 모드를 남기지 않는다.
+- **FALLBACK 은 남는다**: 결정론 실행기가 러너를 정하지 못한 레포(예: `scripts.test` 가 `make check`)는 판정을 낼 수 없다 — 그때 after-tests 가
+  `args.testsFallback` 을 실은 워크플로를 내고 test-runner 에이전트가 돈다. 기록은 그 nonce 의 실행이 FALLBACK 으로 끝났다는 증거(메인 세션 전사의
+  정본 start·wait, result.json status=FALLBACK)가 있을 때만 표시 없는 test-runner 항목을 받는다(`tests-evidence.py` expect=FALLBACK). 스위치와 달리
+  사람이 고르는 값이 아니라 실행 결과가 정하는 길이라, 표시를 빼고 에이전트 결과를 넣는 우회가 되지 않는다. test-runner 에이전트 정의도 그대로다.
+- **`PF_TESTS` 가 환경에 남아 있으면 분류하지 않는다**(exit 2, stdout 없음, `unset PF_TESTS` 안내). 무시하는 안은 택하지 않았다 — 설정한 사람은
+  에이전트 경로로 돈다고 믿는데 실제로는 결정론 경로가 돌아, 결과가 다르면 원인을 찾지 못한다. 값(`agent`·`deterministic`·그 밖)과 test-runner 선택에
+  상관없이 멈춘다 — 값이 뜻을 잃었으므로 한 번 지우면 끝이고, 선택될 때만 멈추면 문서 커밋에서는 통과하다 코드 커밋에서 갑자기 멈춘다.
+- **프로필의 `testsMode`** 는 없어진 키로 적재 실패(exit 3)다. 모르는 키 일반 문구 대신 `testsMode 는 없어진 키다 — … 키를 지워라` 를 낸다.
+- **artifact 에서 필드를 지운 이유**: 남기면 늘 `deterministic` 인 상수라 정보가 없고, 기록이 그 값을 다시 읽게 되면 artifact 를 고쳐 표시 요구를 끄는
+  자리가 되살아난다. 기록은 이제 그 값을 읽지 않는다 — 옛 2.9 엔진이 남긴 artifact 의 `testsMode: "agent"` 도 표시 요구를 끄지 못한다(meta-test TW7).
+  분류와 기록은 같은 설치본이 같은 게이트 안에서 쓰고 읽으므로 하위 호환으로 남길 독자가 없다. 남은 옛 artifact 는 더 엄격하게(표시 또는 FALLBACK 증거) 다뤄질 뿐이다.
+- **meta-test 이행**: `lib.sh` 는 `PF_TESTS=agent` 대신 `unset PF_TESTS`(호출 셸에 남은 값이 스위트 전체의 분류를 멈추지 않게)를 건다. 옛 경로의 기록 단계를
+  보던 단언은 같은 성질을 FALLBACK 경로 위에서 본다 — `lib.sh fb_ev` 가 test-runner 를 고른 분류에 실제 FALLBACK 실행과 같은 꼴의 결과 자리
+  (classification.json·result.json)와 메인 세션 전사(정본 start·wait·완료 줄)를 만들고, 기록은 그 증거를 검증한 뒤 지금처럼 에이전트 전사(순서·suite-not-run·
+  QA·승격·변이 하네스·Python 명령)를 잰다. 실제 FALLBACK 실행의 끝-대-끝은 tests-wire.sh TW11 이 그대로 본다. `fb_ev` 를 부르는 자리는 engine.sh 16곳·
+  categories/shell-tool 1곳이다. 전사를 못 받은 기록의 증거 탐색이 실 `~/.claude/projects` 를 읽지 않게 스위트 전체에 `CLAUDE_CONFIG_DIR=$T/claude-config`
+  (agents 는 설치본 심링크)를 건다(CONTRACT suite-transcripts-isolated). prepare 단언(RUN-b·RUN-e·SNP-p·SNP-a)은 test-runner 분류가 내는 `action=run-tests` 와
+  그 상태 파일(`<nonce>.prepare.json`)의 미뤄 둔 워크플로 인자를 본다. RUN-g(gate-args 블록)는 test-runner 없는 분류로 옮겼다.
+  지운 단언: TW1 의 "PF_TESTS=agent·프로필 testsMode: agent 면 agent" 와 TE-k 의 "표시 없는 기록은 검증 없이 기록" — 지킬 성질이 없어졌다(스위치·무검증
+  경로가 사라짐). 대신 TW1 은 스위치 거부(PF_TESTS 두 값 exit 2·프로필 exit 3·키 없는 프로필 적재·artifact 에 필드 없음)를, TE-k 는 증거 없는 표시 없는 기록의
+  `tests-marker-missing`(no-transcript)을, TW7 은 옛 artifact 의 `testsMode: agent` 무시를 본다.
+- **flip 측정에서 test-runner 를 뺐다**: test-runner 판정은 결정론 실행기가 내므로 같은 입력의 흔들림을 잴 대상이 아니다. `flip.sh prepare` 는 test-runner 를
+  기대하는 입력을 거부한다(engine.sh). 그 입력 7개(`node-*` 5·`overlay-hooks-*` 2)와 측정 전용 카테고리 `eval-node`·`eval-overlay` 를
+  `meta-test/fixtures/run-tests/` 로 옮겼다 — `node-baseline-broken-*` 둘은 이미 `meta-test/run-tests.sh` RT1·RT2 가 실행기로 보고 있었고,
+  나머지 다섯은 RT14 가 실제 분류·스냅숏·start·wait 로 돌려 status 가 입력의 expect.json 과 같은지 본다. `overlay-hooks-*` 스위트의 대기는 15초×10 에서
+  1초×10 으로 줄였다 — 에이전트 도구 상한(2분)을 넘기려던 길이였고, 실행기는 완료 줄로 끝을 알므로 wait 한 번(PF_WAIT=2)보다 길기만 하면 된다(RT14 가
+  pending 을 한 번 이상 거쳤는지 센다). flip 의 남은 입력은 8개(refund·body·vault)다.
+- **`ENGINE_VERSION` 은 그대로(2.9)**: 프로필 키를 없앤 것은 그 키를 쓰는 프로필에는 계약 변경이지만, 쓰는 프로필이 0개다(위 측정). MINOR 는 호환되는
+  추가라 해당하지 않고, MAJOR 로 올리면 오버레이 프로필 7개가 전부 "MAJOR 가 낮다" 로 적재 실패해 모든 레포의 분류가 멈춘다 — 얻는 것 없이 깨는 쪽이다.
+  대가: 2.9 를 적고 `testsMode` 를 쓴 프로필이 생겼다면 같은 2.9 에서 적재가 실패한다(전용 문구로 알린다).
+- **어디**: `classify.sh`(CONTRACT no-tests-mode-switch, PROFILE_KEYS), `preflight-run.sh`(tests_det·gate-args), `receipt.sh`(CONTRACT tests-marker-required·안내),
+  `tests-evidence.py`·`run-tests.sh`(주석·문구), `eval/flip.sh`, `meta-test/`(lib.sh·tests-wire.sh·plan-tests.sh·tests-evidence.sh·engine.sh·run-tests.sh·
+  fixtures/run-tests/), `categories/shell-tool/meta-test.sh`, SKILL.md § 프로필·§ 2·관측 로그·참고, `docs/backlog.md`.

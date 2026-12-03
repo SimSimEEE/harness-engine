@@ -28,6 +28,8 @@ then ok "PASS → 기록 허용"; else ng "PASS 를 거부함" "허용되어야 
 _fcj="$T/fc-js"; mkdir -p "$_fcj"; git -C "$_fcj" init -q -b main; git -C "$_fcj" config user.email t@t; git -C "$_fcj" config user.name t
 echo one > "$_fcj/a.txt"; git -C "$_fcj" add -A; git -C "$_fcj" "$G" -qm init
 echo 'module.exports = 1;' > "$_fcj/x.js"; git -C "$_fcj" add -A; "$CL" "$_fcj" "$G" >/dev/null 2>&1
+# test-runner 를 고른 분류라 표시 없는 기록은 FALLBACK 증거가 있어야 받는다(lib.sh fb_ev) — 에이전트 경로의 허용 상태를 본다.
+fb_ev "$_fcj"
 for st in SKIPPED NOT_APPLICABLE; do
   if "$R" record commit "$_fcj" "{\"$LANE\":\"PASS\",\"test-runner\":\"$st\"}" >/dev/null 2>&1
   then ok "$st → 기록 허용 (선택된 test-runner)"; else ng "$st 를 거부함" "허용되어야 한다"; fi
@@ -821,17 +823,17 @@ elif grep -q '다른 모드의 것이다' <<<"$out"; then ok "all 분류 → rec
 else ng "all 거부 사유가 mode-mismatch 가 아니다: $(printf '%s' "$out" | head -1)" "mode-mismatch"; fi
 
 # 커밋 모드에서는 all 을 관용한다 — 거기서는 실제로 상위집합이다.
-VAULT_DIR="$T/vault" "$CL" "$repo" all >/dev/null 2>&1
+VAULT_DIR="$T/vault" "$CL" "$repo" all >/dev/null 2>&1; fb_ev "$repo"   # all 은 test-runner 를 고른다 — 에이전트 경로 기록의 FALLBACK 증거
 if "$R" record "$G" "$repo" "$(lanes_all_pass)" >/dev/null 2>&1
 then ok "all 분류 → record commit 은 허용"; else ng "커밋 모드에서 all 이 거부됨" "허용"; fi
 
-VAULT_DIR="$T/vault" "$CL" "$repo" pr >/dev/null 2>&1
+VAULT_DIR="$T/vault" "$CL" "$repo" pr >/dev/null 2>&1; fb_ev "$repo"
 if "$R" record pr "$repo" "$(lanes_all_pass)" >/dev/null 2>&1
 then ok "pr 분류로 다시 하면 허용 (정상 경로를 막지 않는다)"; else ng "pr 재분류 후에도 거부" "허용"; fi
 reclassify
 
 echo "== verify pr 은 두 원인을 구분한다 =="
-git -C "$repo" add -A 2>/dev/null; "$CL" "$repo" pr >/dev/null 2>&1
+git -C "$repo" add -A 2>/dev/null; "$CL" "$repo" pr >/dev/null 2>&1; fb_ev "$repo"
 "$R" record pr "$repo" "$(lanes_all_pass)" >/dev/null 2>&1
 git -C "$repo" checkout -q -b third-branch
 out=$("$R" verify pr "$repo" 2>&1)
@@ -850,7 +852,7 @@ esac
 echo "== verify 는 저장된 분류의 결속을 다시 본다 (#2) =="
 # record 를 거치지 않고 영수증을 고쳐 쓰는 경로. verify 가 저장된 분류의 mode·head·branch 를 안 보면
 #  kind=pr 칸에 commit 분류를 넣는 것만으로 PR 전용 lane 이 필수 집합에서 빠진 채 통과한다.
-git -C "$repo" add -A 2>/dev/null; VAULT_DIR="$T/vault" "$CL" "$repo" pr >/dev/null 2>&1
+git -C "$repo" add -A 2>/dev/null; VAULT_DIR="$T/vault" "$CL" "$repo" pr >/dev/null 2>&1; fb_ev "$repo"
 out=$("$R" record pr "$repo" "$(lanes_all_pass)" 2>&1) \
   || ng "대조군 기록이 거부됐다 — 아래 단언이 남의 기록을 본다: $(printf '%s' "$out" | head -1)" "record pr 성공"
 _VR="$(git -C "$repo" rev-parse --absolute-git-dir)/claude-preflight.json"; cp "$_VR" "$T/vr.bak"
@@ -1274,7 +1276,7 @@ SQ="$T/seqrepo"; mkdir -p "$SQ/src"
 git init -q -b main "$SQ"; git -C "$SQ" config user.email t@t; git -C "$SQ" config user.name t
 echo "export const a = 1;" > "$SQ/src/a.ts"; git -C "$SQ" add -A; git -C "$SQ" "$G" -qm init
 echo "export const b = 2;" >> "$SQ/src/a.ts"; git -C "$SQ" add -A
-VAULT_DIR="$T/vault" "$CL" "$SQ" commit --qa >/dev/null 2>&1
+VAULT_DIR="$T/vault" "$CL" "$SQ" commit --qa >/dev/null 2>&1; fb_ev "$SQ"   # test-runner 를 에이전트로 돈 기록(FALLBACK 증거)
 SQLANES='{"secret-scanner":{"status":"PASS"},"code-reviewer":{"status":"PASS"},"test-runner":{"status":"PASS"},"qa-runner":{"status":"PASS"},"qa-reviewer":{"status":"PASS"}}'
 BAD="$T/tr-bad"; mkdir -p "$BAD"
 mktr "$BAD" agent-a0.jsonl secret-scanner 2026-09-09T09:00:00Z 2026-09-09T09:01:00Z
@@ -1559,7 +1561,7 @@ WJ="$T/waive-js"; mkdir -p "$WJ"
 git init -q -b main "$WJ"; git -C "$WJ" config user.email t@t; git -C "$WJ" config user.name t
 echo x > "$WJ/a.txt"; git -C "$WJ" add -A; git -C "$WJ" "$G" -qm init
 echo 'module.exports = 1;' > "$WJ/x.js"; git -C "$WJ" add -A
-VAULT_DIR="$T/vault" "$CL" "$WJ" commit >/dev/null 2>&1
+VAULT_DIR="$T/vault" "$CL" "$WJ" commit >/dev/null 2>&1; fb_ev "$WJ"   # 에이전트 경로(FALLBACK)의 test-runner 전사 판정을 본다
 WJD="$T/waive-js-tr"; mkdir -p "$WJD"
 python3 - "$WJD" <<'ZP'
 import json,sys,os
@@ -2010,7 +2012,7 @@ git init -q -b main "$QX/r"; git -C "$QX/r" config user.email t@t; git -C "$QX/r
 printf 'export const x=1;\n' > "$QX/r/src/modules/a/api.ts"
 git -C "$QX/r" add -A; git -C "$QX/r" "$G" -qm init
 printf 'export const x=2;\n' > "$QX/r/src/modules/a/api.ts"; git -C "$QX/r" add -A
-"$CL" "$QX/r" commit --qa > "$QX/c.json" 2>/dev/null
+"$CL" "$QX/r" commit --qa > "$QX/c.json" 2>/dev/null; fb_ev "$QX/r" "@$QX/c.json"   # test-runner 는 에이전트 경로(FALLBACK)로 돈 기록
 QXLANES=$(python3 -c '
 import json, sys
 c = json.load(open(sys.argv[1])); L = list(c["selected"])
@@ -2383,7 +2385,7 @@ _refs=$("$PL" qa "$QC/r" 2>"$T/py.err" | python3 -c 'import json,sys; print(" ".
 [ "$_refs" = "R1/qa#1 R1/qa#2 I1/qa#1" ] \
   && ok "plan.sh qa 가 how=qa 항목만 claim 별로 번호를 매긴다 (다른 how 가 번호를 밀지 않는다)" || ng "QA 참조 번호가 어긋난다" "R1/qa#1 R1/qa#2 I1/qa#1 (받은 값: $_refs)"
 printf 'export const x=2;\n' > "$QC/r/src/modules/a/api.ts"; git -C "$QC/r" add -A
-"$CL" "$QC/r" commit --qa > "$QC/c.json" 2>/dev/null
+"$CL" "$QC/r" commit --qa > "$QC/c.json" 2>/dev/null; fb_ev "$QC/r" "@$QC/c.json"   # test-runner 는 에이전트 경로(FALLBACK)
 python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["laneMeta"]; r=[i["ref"] for i in (m.get("qa-runner",{}).get("planQa") or {}).get("items",[])]; v=[i["ref"] for i in (m.get("qa-reviewer",{}).get("planQa") or {}).get("items",[])]; sys.exit(0 if r==v==["R1/qa#1","R1/qa#2","I1/qa#1"] else 1)' "$QC/c.json" \
   && ok "분류기가 결속된 계획의 QA 항목을 실행자·심사자 둘 다에게 넘긴다" || ng "QA lane 이 계획 항목을 받지 못한다" "laneMeta.qa-runner/qa-reviewer.planQa"
 QCL=$(python3 -c '
@@ -2732,6 +2734,7 @@ for l in lanes:
                       "input": {"lane": l, "verdict": "PASS", "findings": []}})]
     open(os.path.join(d, f"agent-{l}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 ZT
+  fb_ev "$RV/r" "@$RV/c.json"   # test-runner 는 에이전트 경로(FALLBACK) — 순서 검사는 그 전사를 본다
   rm -f "$T/rvrec.jsonl"; PF_LOG="$T/rvrec.jsonl" "$R" record pr "$RV/r" "$RVL" "@$RV/c.json" "$1" >/dev/null 2>&1
   python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"]; print((r[-1].get("outcome") or "")+":"+(r[-1].get("reason") or "") if r else "")' "$T/rvrec.jsonl" 2>"$T/py.err"; _pytb $LINENO; }
 case "$(_rvtr "$T/rv-good" 2026-11-03T10:01:30Z 2026-11-03T10:02:00Z)" in recorded:*) ok "reviewer 보고 뒤에 시작한 tracer 는 기록된다";;
@@ -2889,6 +2892,7 @@ for l in lanes:
     open(os.path.join(d, f"agent-{l}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 ZT
   _ml=$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); L=list(c["selected"]); [L.extend(ch) for ch in c.get("sequential") or []]; print(json.dumps({l:{"status":"PASS"} for l in dict.fromkeys(L)}))' "$RV/c3.json")
+  fb_ev "$RV/r" "@$RV/c3.json"   # 변이 하네스 호출은 에이전트 경로(FALLBACK)의 test-runner 전사에서 센다
   rm -f "$T/murec.jsonl"; PF_LOG="$T/murec.jsonl" "$R" record pr "$RV/r" "$_ml" "@$RV/c3.json" "$1" >/dev/null 2>&1
   python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"]; print((r[-1].get("outcome") or "")+":"+(r[-1].get("reason") or "") if r else "")' "$T/murec.jsonl" 2>"$T/py.err"; _pytb $LINENO; }
 case "$(_mutr "$T/mu-skip" "npx jest")" in refused:suite-not-run) ok "test-runner 가 변이 하네스를 부르지 않으면 기록을 거부한다";;
@@ -4125,17 +4129,15 @@ bash "$FL" prepare "$FE" > "$T/flip.prep" 2>&1; _frc=$?
 python3 - "$FE" <<'PY' && [ "$_frc" -eq 0 ] && ok "flip prepare: 입력마다 기대 lane 만 남기고 vault 를 면제해 인자를 남긴다" || ng "flip prepare 결과가 어긋난다 [rc=$_frc]" "rc=0, selected==expect, EXEMPT, manifest"
 import json, sys, os
 o = sys.argv[1]; m = json.load(open(os.path.join(o, 'manifest.json')))
+# test-runner 입력(node-*·overlay-hooks-*)은 없다 — 결정론 실행기가 판정하므로 meta-test/run-tests.sh 로 옮겼다(2026-12-02).
 assert set(m['fixtures']) == {'refund-retry-double', 'refund-amount-guard', 'body-gate-terms', 'vault-status-enum',
-                              'vault-clean-note', 'node-slug-regression', 'node-slug-control',
-                              'vault-multi-defect', 'vault-date-format', 'vault-lookalike-clean', 'node-multi-regression',
-                              'node-baseline-broken-clean', 'node-baseline-broken-regress',
-                              'overlay-hooks-change', 'overlay-hooks-regress'}, m['fixtures'].keys()
+                              'vault-clean-note', 'vault-multi-defect', 'vault-date-format', 'vault-lookalike-clean'}, m['fixtures'].keys()
 for n, f in m['fixtures'].items():
     a = json.load(open(f['args'])); c = a['classification']
     assert set(c['selected']) == set(f['expect']), (n, c['selected'])
     # E2: 카테고리 없는 입력은 등록 조회를 하지 않는다(NOT_APPLICABLE) — 면제와 마찬가지로 vault 에 닿지 않는다.
     assert c['vaultLink']['status'] in ('EXEMPT', 'NOT_APPLICABLE') and a['mode'] == 'pr' and os.path.isfile(a['prBodyFile'])
-assert set(m['agents']) == {'code-reviewer', 'pr-quality', 'vault-linter', 'test-runner'} and all(m['agents'].values())
+assert set(m['agents']) == {'code-reviewer', 'pr-quality', 'vault-linter'} and all(m['agents'].values())
 # 다이제스트는 설치본 정의에서 뜬다. 대조할 레포는 flip.sh 의 실경로가 놓인 체크아웃이다 — 설치 루트($HOME/.claude)가
 # 아니어야 대조가 빈 대조(설치본 대 설치본)가 되지 않는다. 설치본이 체크아웃의 그 파일이면 일치다(--overlay 로 덮인 lane 은 불일치가 맞다).
 _home = os.path.realpath(os.path.expanduser('~/.claude'))
@@ -4215,20 +4217,19 @@ _fo=$(bash "$FL" score "$FE" "refund-retry-double=$FE/other.json" 2>&1); _frc=$?
 # 측정 전용 lane override — 모델 비교가 다른 모델의 결과와 섞이지 않고, 게이트 기록으로 새지 않는다.
 # CONTRACT: lane-override-measurement-only
 FO="$T/flip-ovr"
-bash "$FL" prepare "$FO" --lane-model=vault-linter=haiku --lane-effort=vault-linter=low vault-status-enum node-slug-control \
+bash "$FL" prepare "$FO" --lane-model=vault-linter=haiku --lane-effort=vault-linter=low vault-status-enum refund-amount-guard \
   > "$T/flip-ovr.prep" 2>&1; _frc=$?
 python3 - "$FO" <<'PY' 2>"$T/py.err" && [ "$_frc" -eq 0 ] && ok "flip prepare --lane-model/--lane-effort 는 그 lane 을 재는 입력의 args 와 manifest 에만 싣는다" || ng "flip prepare override 배관이 어긋난다 [rc=$_frc]$(_diag "$T/py.err")" "vault 입력만 laneModel·laneEffort"
 import json, sys, os
 o = sys.argv[1]; m = json.load(open(os.path.join(o, 'manifest.json')))
 want = {'laneModel': {'vault-linter': 'haiku'}, 'laneEffort': {'vault-linter': 'low'}}
 assert m['overrides'] == want, m['overrides']
-v = json.load(open(m['fixtures']['vault-status-enum']['args'])); n = json.load(open(m['fixtures']['node-slug-control']['args']))
+v = json.load(open(m['fixtures']['vault-status-enum']['args'])); n = json.load(open(m['fixtures']['refund-amount-guard']['args']))
 assert v['laneModel'] == want['laneModel'] and v['laneEffort'] == want['laneEffort'], v
-assert 'laneModel' not in n and 'laneEffort' not in n and m['fixtures']['node-slug-control']['overrides'] is None
+assert 'laneModel' not in n and 'laneEffort' not in n and m['fixtures']['refund-amount-guard']['overrides'] is None
 # 입력이 들고 온 측정 전용 카테고리로 분류됐다 — 이 머신의 오버레이가 섞이지 않는다
-assert v['classification']['category'] == 'eval-vault' and n['classification']['category'] == 'eval-node'
+assert v['classification']['category'] == 'eval-vault'
 assert v['classification']['vaultLink']['status'] == 'NOT_APPLICABLE'
-assert [s['cmd'] for s in n['classification']['laneMeta']['test-runner']['suites']] == ['cd <스냅숏> && node --test']
 PY
 _fb=0
 bash "$FL" prepare "$T/flip-bad1" --lane-model=vault-linter=gpt vault-clean-note >/dev/null 2>&1 && _fb=1
@@ -4268,6 +4269,15 @@ v = m['agentSources']['vault-linter']
 assert v['source'] == os.path.realpath(os.path.join(fa, 'vault-linter.md')) and v['sameAsRepo'] is False, v
 assert m['agents']['vault-linter'] == hashlib.sha1(open(os.path.join(fa, 'vault-linter.md'), 'rb').read()).hexdigest()
 PY
+
+# test-runner 는 측정 대상이 아니다 — 판정은 결정론 실행기(run-tests.sh)가 낸다. test-runner 를 기대하는 입력은 prepare 가 거부한다
+#  (DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」 — 옛 node-*·overlay-hooks-* 입력은 meta-test/run-tests.sh RT14 로 옮겼다).
+FTR="$T/flip-tr"; mkdir -p "$FTR/skills"; cp -RL "$HOME/.claude/skills/preflight" "$FTR/skills/preflight"
+sed 's/{"lanes":{"vault-linter":"PASS"}}/{"lanes":{"test-runner":"PASS"}}/' "$FTR/skills/preflight/eval/fixtures/vault-clean-note.sh" > "$FTR/skills/preflight/eval/fixtures/tr-probe.sh"
+bash "$FTR/skills/preflight/eval/flip.sh" prepare "$T/flip-tr-out" tr-probe > "$T/flip-tr.out" 2>&1; _frc=$?
+[ "$_frc" -ne 0 ] && grep -q 'test-runner 는 측정 대상이 아니다' "$T/flip-tr.out" && [ ! -e "$T/flip-tr-out/manifest.json" ] \
+  && ok "flip prepare 는 test-runner 를 기대하는 입력을 거부한다 (결정론 실행기가 판정한다 — manifest 없음)" \
+  || ng "flip prepare 가 test-runner 측정 입력을 받는다 [rc=$_frc]$(_diag "$T/flip-tr.out")" "exit≠0 · 거부 사유 · manifest 없음"
 
 # 복사 설치 — flip.sh 의 실경로가 설치 루트 안이면 독립 체크아웃이 없다. 대조했다고 쓰지 않고(None) 경고한다.
 CI="$T/flip-copy"; mkdir -p "$CI/skills"; cp -RL "$HOME/.claude/skills/preflight" "$CI/skills/preflight"; cp -RL "$HOME/.claude/agents" "$CI/agents"
@@ -4409,6 +4419,7 @@ ixwd(){ ( cd "$1" && find . -path ./.git -prune -o -type f -print0 | LC_ALL=C so
 # 기록 결과와 사유 — PF_LOG 마지막 record 이벤트에서 읽는다(출력 문구가 아니라 사유 코드로 판정).
 ixrec(){ local d="$1" k="${2:-commit}"; rm -f "$T/ix-rec.jsonl"
   _lanes=$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); L=list(c["selected"]); [L.extend(x) for x in c.get("sequential") or []]; print(json.dumps({l:"PASS" for l in dict.fromkeys(L)}))' "$(git -C "$d" rev-parse --absolute-git-dir)/claude-preflight.classify.json" 2>"$T/py.err")
+  fb_ev "$d"   # test-runner 를 고른 분류면 에이전트 경로(FALLBACK) 기록의 전제를 둔다
   PF_LOG="$T/ix-rec.jsonl" "$R" record "$k" "$d" "$_lanes" >"$T/ix-rec.out" 2>&1
   python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"]; print((r[-1].get("outcome") or "")+":"+(r[-1].get("reason") or "") if r else "none:")' "$T/ix-rec.jsonl" 2>"$T/py.err"; }
 
@@ -4909,6 +4920,7 @@ for l in c["selected"]:
     open(os.path.join(d, f"agent-{l}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 ZT
   _pl=$(python3 -c 'import json,sys; print(json.dumps({l:{"status":"PASS"} for l in json.load(open(sys.argv[1]))["selected"]}))' "$T/py-f.json")
+  fb_ev "$PY" "@$T/py-f.json"   # Python 명령 실행은 에이전트 경로(FALLBACK)의 test-runner 전사에서 센다
   rm -f "$T/pyrec.jsonl"; PF_LOG="$T/pyrec.jsonl" "$R" record "$G" "$PY" "$_pl" "@$T/py-f.json" "$1" >/dev/null 2>&1
   python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"]; print((r[-1].get("outcome") or "")+":"+(r[-1].get("reason") or "") if r else "none:")' "$T/pyrec.jsonl" 2>"$T/py.err"; }
 case "$(_pyrec "$T/py-f-skip" "npx tsc --noEmit")" in refused:suite-not-run) ok "py(f): test-runner 가 Python 명령을 안 돌리면 기록을 거부한다 (suite-not-run)";;
@@ -6376,7 +6388,7 @@ ssmforge "$SSD/a.honest.json" "$SSD/a.m1.json" always
   && ok "SS-o: auto 카테고리 분류의 secretScan.mode 를 always 로 바꿔도 거부 (선언 모드는 다시 구한 모드와 같아야 한다)" \
   || ng "SS-o: auto 카테고리의 모드 위조가 기록됐다 ($(cat "$T/ss-rec.out"))" "refused secret-scan-mode-mismatch"
 # (o-e) mode=all 분류 — auto 카테고리여도 always 로 다시 구한다
-"$CL" "$SSD/a" all > "$SSD/a.all2.json" 2>"$T/ss-cl.err"
+"$CL" "$SSD/a" all > "$SSD/a.all2.json" 2>"$T/ss-cl.err"; fb_ev "$SSD/a" "$SSD/a.all2.json"   # all 은 test-runner 를 고른다(에이전트 경로 기록)
 [ "$(ssrec "$SSD/a" commit "$(sslanes "$SSD/a.all2.json" '')" "$SSD/a.all2.json")" = "('recorded', None)" ] \
   && ok "SS-o: 정직한 all 분류(auto 카테고리) + 모든 lane PASS 는 기록된다" || ng "SS-o: 정직한 all 분류의 기록이 거부된다 ($(cat "$T/ss-rec.out"))" "recorded"
 ssmforge "$SSD/a.all2.json" "$SSD/a.all2.m1.json" drop
@@ -6599,6 +6611,7 @@ done
   || ng "FP-d: 워크플로 없는 PASS 보고가 기록됐다 ($(cat "$T/ss-rec.out"))" "refused fast-path-not-empty"
 [ "$(PF_RECORD_VIA=bogus ssrec "$FPD/c" commit '{}')" = "('refused', 'via-unknown')" ] \
   && ok "FP-d: 모르는 기록 경로 표시는 거부" || ng "FP-d: 모르는 via 값이 받아졌다 ($(cat "$T/ss-rec.out"))" "refused via-unknown"
+fb_ev "$FPD/b"   # 정식 기록의 test-runner 는 에이전트 경로(FALLBACK) — 표시 없는 기록의 전제
 [ "$(ssrec "$FPD/b" commit '{"test-runner":"PASS"}')" = "('recorded', None)" ] \
   && ok "FP-d: 대조 — 같은 분류의 정식 기록(via 없음)은 통과한다" || ng "FP-d: 정식 기록이 거부된다 ($(cat "$T/ss-rec.out"))" "recorded"
 
@@ -6636,12 +6649,27 @@ echo "== 분류 한 번 (preflight-run.sh prepare) =="
 RNX="$HOME/.claude/skills/preflight/preflight-run.sh"
 RND="$T/pfrun"; rm -rf "$RND"; mkdir -p "$RND"
 # 실행 결과: 종료코드 RNRC, stdout $T/rn.out, stderr $T/rn.err, 관측 로그 $T/rn.jsonl(실행마다 비운다)
-rnrun(){ rm -f "$T/rn.jsonl"; PF_LOG="$T/rn.jsonl" "$RNX" "$@" > "$T/rn.out" 2>"$T/rn.err"; RNRC=$?; }
-# stdout 이 JSON 한 줄인지 보고 식을 평가한다 — 한 줄이 아니면 'not-one-line'
+#  test-runner 를 고른 분류는 prepare 가 워크플로 대신 run-tests 행동을 낸다(에이전트 경로 스위치 없음). 그때 워크플로 인자는
+#  after-tests 가 읽을 상태 파일(<결과 자리>.prepare.json 의 workflow)에 있다 — RNACT 는 stdout 의 action, $T/rn.wf 는 그 워크플로
+#  (run-tests 가 아니면 stdout 그대로)다. 아래 RUN·SNP 단언은 그 워크플로 인자를 본다(after-tests 가 tests·testsFallback 만 더해 넘긴다).
+rnrun(){ rm -f "$T/rn.jsonl"; PF_LOG="$T/rn.jsonl" "$RNX" "$@" > "$T/rn.out" 2>"$T/rn.err"; RNRC=$?
+  RNACT=$(python3 - "$T/rn.out" "$T/rn.wf" "$HOME/.claude/skills/preflight/tests-evidence.py" "${2:-}" <<'RNW' 2>"$T/py.err"
+import json, shutil, subprocess, sys
+o, w, tev, repo = sys.argv[1:5]
+shutil.copyfile(o, w)
+L = open(o).read().splitlines()
+d = json.loads(L[0]) if len(L) == 1 else {}
+if d.get('action') == 'run-tests':
+    st = json.loads(subprocess.run(['python3', tev, 'cmds', repo, d['nonce']], capture_output=True, text=True).stdout)
+    json.dump(json.load(open(st['resultDir'] + '.prepare.json'))['workflow'], open(w, 'w'), ensure_ascii=False)
+print(d.get('action', ''))
+RNW
+); }
+# 워크플로(위 $T/rn.wf)가 JSON 한 줄인지 보고 식을 평가한다 — 한 줄이 아니면 'not-one-line'
 rnj(){ python3 -c "import json,sys,os
 L=open(sys.argv[1]).read().splitlines()
 if len(L)!=1: print('not-one-line'); sys.exit()
-d=json.loads(L[0]); print($1)" "$T/rn.out" 2>"$T/py.err"; _pytb "$2"; }
+d=json.loads(L[0]); print($1)" "$T/rn.wf" 2>"$T/py.err"; _pytb "$2"; }
 rnlog(){ python3 -c 'import json,sys,os
 L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()] if os.path.exists(sys.argv[1]) else []
 r=[e for e in L if e.get("event")=="record"]
@@ -6659,17 +6687,17 @@ rnrun prepare "$RND/a" commit
   && ok "RUN-a: 영수증이 via fast-path·전부 SKIPPED 이고 훅이 그 커밋을 허용한다" \
   || ng "RUN-a: 영수증 형태가 어긋나거나 훅이 막는다" "fast-path ['SKIPPED'] allow"
 
-# (b) 선택 있는 commit → action=workflow, 데이터 스크립트 키가 분류 파일 바이트와 맞고 기록은 없다
+# (b) 선택 있는 commit(test-runner 포함) → action=run-tests, 미뤄 둔 워크플로(상태 파일)의 데이터 스크립트 키가 분류 파일 바이트와 맞고 기록은 없다
 ssrepo "$RND/b"; printf 'echo x\n' >> "$RND/b/skills/preflight/meta-test.sh"; git -C "$RND/b" add -A
 rnrun prepare "$RND/b" commit
 _rncf="$(git -C "$RND/b" rev-parse --absolute-git-dir)/claude-preflight.classify.json"
 _rnsha=$(shasum -a 256 "$_rncf" 2>/dev/null | cut -d' ' -f1)
-[ "$RNRC" = 0 ] && [ -n "$_rnsha" ] \
+[ "$RNRC" = 0 ] && [ -n "$_rnsha" ] && [ "$RNACT" = run-tests ] \
   && [ "$(rnj 'd["action"], d["args"]["mode"], d["args"]["round"], "test-runner" in d["selected"], d["args"]["classificationSha256"], os.path.isfile(d["args"]["classificationScript"]), sorted(d["args"]) == ["classificationScript","classificationSha256","mode","repo","round","snapshots"]' $LINENO)" \
      = "workflow commit 1 True $_rnsha True True" ] \
   && [ -z "$(fprcpt "$RND/b")" ] && [ "$(rnlog $LINENO)" = "('none', None)" ] \
-  && ok "RUN-b: 선택 있는 commit → action=workflow, classificationSha256 = 분류 파일 sha256, 데이터 스크립트 존재, 기록 없음" \
-  || ng "RUN-b: workflow 인자가 어긋난다 (rc=$RNRC sha=$_rnsha $(head -c 400 "$T/rn.out") $(tail -2 "$T/rn.err" | tr '\n' ' '))" "workflow commit 1 True <sha> True True"
+  && ok "RUN-b: 선택 있는 commit → action=run-tests, 미뤄 둔 workflow 의 classificationSha256 = 분류 파일 sha256, 데이터 스크립트 존재, 기록 없음" \
+  || ng "RUN-b: workflow 인자가 어긋난다 (rc=$RNRC act=$RNACT sha=$_rnsha $(head -c 400 "$T/rn.out") $(tail -2 "$T/rn.err" | tr '\n' ' '))" "workflow commit 1 True <sha> True True"
 _rnsp=$(rnj 'd["scriptPath"]' $LINENO)
 [ -n "$_rnsp" ] && [ "$_rnsp" -ef "$HOME/.claude/skills/preflight/preflight.js" ] && [ ! -L "$_rnsp" ] \
   && ok "RUN-b: scriptPath 는 심링크를 푼 preflight.js 다" || ng "RUN-b: scriptPath 가 preflight.js 원본이 아니다 [$_rnsp]" "realpath preflight.js"
@@ -6734,12 +6762,13 @@ t = open(sys.argv[1], encoding='utf-8').read()
 m = re.search(r'<!-- BEGIN gate-args -->\s*```bash\n(.*?)```\s*<!-- END gate-args -->', t, re.S)
 print(m.group(1) if m else '')
 RNB
-P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit' _ "$T/rn-block.sh" "$RND/b" > "$T/rn-ga.out" 2>"$T/rn-ga.err"
-[ "$(python3 -c 'import json,sys,os; d=json.loads(open(sys.argv[1]).read()); print(sorted(d), d["classificationSha256"] == sys.argv[2] or "sha", os.path.isfile(d["classificationScript"]), all(os.path.isdir(x["path"]) for x in d["snapshots"].values()))' "$T/rn-ga.out" "$(shasum -a 256 "$_rncf" | cut -d' ' -f1)" 2>"$T/py.err")" \
-   = "['classificationScript', 'classificationSha256', 'snapshots'] True True True" ] \
+# test-runner 를 고른 분류는 gate-args 가 받지 않으므로(tests-wire.sh TW13) 선택 0개 분류($RND/c)로 본다 — 스냅숏이 없다.
+P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit' _ "$T/rn-block.sh" "$RND/c" > "$T/rn-ga.out" 2>"$T/rn-ga.err"
+[ "$(python3 -c 'import json,sys,os; d=json.loads(open(sys.argv[1]).read()); print(sorted(d), d["classificationSha256"] == sys.argv[2] or "sha", os.path.isfile(d["classificationScript"]))' "$T/rn-ga.out" "$(shasum -a 256 "$(git -C "$RND/c" rev-parse --absolute-git-dir)/claude-preflight.classify.json" | cut -d' ' -f1)" 2>"$T/py.err")" \
+   = "['classificationScript', 'classificationSha256'] True True" ] \
   && grep -qF 'preflight-run.sh" gate-args' "$T/rn-block.sh" \
-  && ok "RUN-g: SKILL.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키와 (test-runner 분류라) 만든 스냅숏을 낸다" \
-  || ng "RUN-g: gate-args 블록 출력이 어긋난다 ($(head -c 200 "$T/rn-ga.out") $(tail -1 "$T/rn-ga.err"))" "두 키 + snapshots, sha 일치"
+  && ok "RUN-g: SKILL.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키를 낸다 (test-runner 없는 분류)" \
+  || ng "RUN-g: gate-args 블록 출력이 어긋난다 ($(head -c 200 "$T/rn-ga.out") $(tail -1 "$T/rn-ga.err"))" "두 키, sha 일치"
 P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit --reveiw' _ "$T/rn-block.sh" "$RND/b" > "$T/rn-ga.out" 2>"$T/rn-ga.err"; _rnga=$?
 [ "$_rnga" = 2 ] && [ ! -s "$T/rn-ga.out" ] \
   && ok "RUN-g: gate-args 블록은 classify.sh 실패 코드를 그대로 돌려주고 출력이 없다" || ng "RUN-g: 블록이 분류 실패를 전달하지 않는다 (rc=$_rnga)" "rc=2, 출력 없음"
@@ -6760,7 +6789,8 @@ _hp=$(rnj 'd["args"]["snapshots"]["target"]["path"]' $LINENO)
   && python3 -c 'import json,sys; k=json.load(open(sys.argv[2]))["runNonce"]; L=[json.loads(l) for l in open(sys.argv[1])]; sys.exit(0 if [(r["key"], r["owner"], r["path"]) for r in L] == [(k, sys.argv[4], sys.argv[3])] else 1)' "$(snreg "$RND/h")" "$_hcf" "$_hp" "$(git -C "$RND/h" rev-parse --show-toplevel)" 2>"$T/py.err" \
   && ok "SNP-p: checkout 분류의 prepare 가 target 스냅숏을 만들고(체크아웃 트리 = 분류 트리 = 인덱스 트리) args.snapshots 에 runNonce 와 싣고 공통 gitdir 에 runNonce·소유 워크트리로 등록한다" \
   || ng "SNP-p: prepare 가 스냅숏을 만들지 않았거나 args·등록이 어긋난다 (rc=$RNRC [$_hp] $(head -c 300 "$T/rn.out") $(tail -2 "$T/rn.err" | tr '\n' ' '))$(_diag "$T/py.err")" "target · 트리 일치 · 등록 1줄"
-# 기록이 거부되면 지우지 않는다 — 이 분류의 스냅숏이 남는다
+# 기록이 거부되면 지우지 않는다 — 이 분류의 스냅숏이 남는다. 기록은 에이전트 경로(FALLBACK 증거 — lib.sh fb_ev)로 한다.
+fb_ev "$RND/h"
 "$R" record commit "$RND/h" '{"secret-scanner":"PASS","test-runner":"FAIL"}' >/dev/null 2>&1
 _hrc=$?
 [ "$_hrc" != 0 ] && [ -d "$_hp" ] \

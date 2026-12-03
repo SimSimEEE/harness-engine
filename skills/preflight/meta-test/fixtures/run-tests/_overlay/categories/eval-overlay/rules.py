@@ -1,5 +1,5 @@
-# eval-overlay 카테고리 — flip eval 입력 전용. 실제 레포는 이 카테고리에 속하지 않는다:
-# flip.sh 가 입력 디렉터리의 overlay/ 를 PF_OVERLAY_DIR 로 줄 때만 적재된다.
+# eval-overlay 카테고리 — 결정론 실행기 meta-test(meta-test/run-tests.sh) 입력 전용. 실제 레포는 이 카테고리에 속하지 않는다:
+# meta-test 가 입력 디렉터리의 overlay/ 를 PF_OVERLAY_DIR 로 줄 때만 적재된다.
 # 게이트 오버레이 레포(엔진 위에 얹는 훅·에이전트 레포)를 재현한다. 회귀 명령은 그 레포의 meta-test.sh 이고,
 # 실제 오버레이처럼 임시 HOME 에 엔진 + 이 스냅숏(오버레이)을 설치본으로 얹어 돈다 — ~/.claude 설치본은 검사 대상이 아니다.
 import os

@@ -1,7 +1,7 @@
 #!/bin/bash
 # preflight run-tests — test-runner lane 의 일을 결정론 코드로 돌린다(DECISIONS.md 2026-12-01 「결정론 테스트 실행 — start/wait」).
 #
-# 게이트에서는 preflight-run.sh prepare 가 결정론 모드 분류에 정본 start·wait 명령(tests-evidence.py cmds)을 내고, 메인 세션이 그것을
+# 게이트에서는 preflight-run.sh prepare 가 test-runner 를 고른 분류에 정본 start·wait 명령(tests-evidence.py cmds)을 내고, 메인 세션이 그것을
 #  실행한 뒤 preflight-run.sh after-tests 로 다음 행동(워크플로·tests-failed)을 받는다(DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」).
 #
 # 왜 두 단계인가: 엔진 레포의 meta-test 한 번이 수 분 걸린다. 한 Bash 호출 안에서 끝까지 돌리면 도구 시간 상한에 걸리고,

@@ -234,7 +234,9 @@ $P/eval/flip.sh score <그 디렉터리> @<runs 파일>      # 줄마다 'id 고
 `findingId` · 어휘는 같은 파일의 `RULES` 와 검사기 `--rules`). 리뷰·PR 형식 lane 을 같은 명령으로 다시
 재니 막은 실행의 `id 고정` 이 두 입력 모두 5회 중 5회가 됐다. 2026-11-26 엔진의 `RULES` 는
 `code-reviewer`·`pr-quality`·`vault-linter`·`test-runner` 네 lane 을 덮는다. `test-runner`·`vault-linter` 는
-어휘 도입(2026-11 하순) 뒤 rule 이 빠진 지적이 거의 0 이다.
+어휘 도입(2026-11 하순) 뒤 rule 이 빠진 지적이 거의 0 이다. 2026-12-02 부터 `test-runner` 는 flip 측정 대상이 아니다 — 판정은 결정론
+실행기(`run-tests.sh`)가 내고 에이전트는 러너를 못 정한 FALLBACK 에서만 돈다. 그 입력은 `meta-test/run-tests.sh` RT1·RT2·RT14 로 옮겼다
+(`skills/preflight/DECISIONS.md` 「에이전트 모드 스위치 제거」).
 
 **verdict 매핑 갈래도 닫혔다 (2026-09-18).** 같은 입력에 verdict 가 갈리던 원인은 `MAPPING` 이
 blocking 만 말하고 막지 않는 결과의 verdict 를 말하지 않은 것이었다. 지금은 메타테스트(`lane 마다

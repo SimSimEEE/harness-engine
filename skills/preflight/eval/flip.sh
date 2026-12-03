@@ -478,6 +478,10 @@ if CMD == 'prepare':
         base = os.path.join(OUT, n)
         cls = json.load(open(os.path.join(base, 'classify.json')))
         exp = json.load(open(os.path.join(base, 'expect.json')))['lanes']
+        # test-runner 는 재지 않는다 — 판정은 결정론 실행기(run-tests.sh)가 내고, 에이전트는 러너를 못 정한 FALLBACK 에서만 돈다.
+        #  그 입력(node-*·overlay-hooks-*)은 meta-test/run-tests.sh 의 단언으로 옮겼다(DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」).
+        if 'test-runner' in exp:
+            sys.exit(f'{n}: test-runner 는 측정 대상이 아니다 — 결정론 실행기(run-tests.sh)가 판정한다. 그 판정은 meta-test/run-tests.sh 에 고정한다')
         # NOT_APPLICABLE 은 등록 조회를 하지 않는 카테고리다 — vault 에 닿지 않는다.
         if (cls.get('vaultLink') or {}).get('status') not in ('EXEMPT', 'NOT_APPLICABLE'):
             sys.exit(f'{n}: vault 연결이 EXEMPT 가 아니다 — 입력이 실제 vault 에 닿는다 ({cls.get("vaultLink")})')
@@ -514,7 +518,7 @@ if CMD == 'prepare':
     for n, f in fixtures.items():
         print(f'  {n:<22} 기대 {json.dumps(f["expect"])}  args: {f["args"]}')
     warn_provenance(man['agentSources'])
-    print(f'실행: flip.sh run {OUT} [--k=N] [--agent=<lane>=<정의 파일>] — 입력마다 헤드리스 세션에서 {man["workflow"]} 를 k 번 돌린다(영수증은 남기지 않는다). 손으로 돌리면 실행마다 서로 다른 runId 를 args 에 더하고, 분류의 snapshot.checkout 이 참인 입력(test-runner)은 실행마다 preflight-run.sh snapshots <repo> <분류 파일> 의 출력(snapshots·snapshotError)을 args 에 합쳐라 — 없으면 체크아웃이 필요한 lane 이 ERROR 다.')
+    print(f'실행: flip.sh run {OUT} [--k=N] [--agent=<lane>=<정의 파일>] — 입력마다 헤드리스 세션에서 {man["workflow"]} 를 k 번 돌린다(영수증은 남기지 않는다). 손으로 돌리면 실행마다 서로 다른 runId 를 args 에 더하고, 분류의 snapshot.checkout 이 참인 입력은 실행마다 preflight-run.sh snapshots <repo> <분류 파일> 의 출력(snapshots·snapshotError)을 args 에 합쳐라 — 없으면 체크아웃이 필요한 lane 이 ERROR 다.')
     sys.exit(0)
 
 # ── score ───────────────────────────────────────────────────────────────────

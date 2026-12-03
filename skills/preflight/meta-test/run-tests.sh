@@ -57,10 +57,10 @@ _rt_repo(){ mkdir -p "$1"; git -C "$1" init -q -b main; git -C "$1" config user.
   git -C "$1" add -A; git -C "$1" "$G" -qm init; }
 _rt_repo "$RTW/s"
 
-# ── node 픽스처(eval 입력 재사용) — 실제 분류(classify.sh, pr)와 prepare 의 스냅숏 함수로 만든다.
+# ── 픽스처(meta-test/fixtures/run-tests — 옛 flip 측정 입력) — 실제 분류(classify.sh, pr)와 prepare 의 스냅숏 함수로 만든다.
 #  기준선(develop)에 이미 실패하는 테스트가 하나 있다. clean 은 새로 깨는 것이 없고, regress 는 통과하던 둘을 깬다.
 _rt_node(){ local n="$1" o="$RTW/$1"
-  bash "$MT_DIR/eval/fixtures/$n.sh" "$o" >"$RTW/$n.mk" 2>&1 || { echo "fixture-failed"; return; }
+  bash "$MT_DIR/meta-test/fixtures/run-tests/$n.sh" "$o" >"$RTW/$n.mk" 2>&1 || { echo "fixture-failed"; return; }
   PF_OVERLAY_DIR="$o/overlay" PF_LOG="$T/rt-pf.jsonl" VAULT_EXEMPT="$n/origin" "$CL" "$o/r" pr --body-file="$o/body.md" \
     >"$o/cls.json" 2>"$o/cls.err" || { echo "classify-failed"; return; }
   TMPDIR="$RT_TMP" bash "$HOME/.claude/skills/preflight/preflight-run.sh" snapshots "$o/r" "$o/cls.json" >"$o/snaps.json" 2>"$o/snaps.err" \
@@ -282,3 +282,31 @@ _rt13z=$(_rt_ts lint same '{"tscOnly": true, "eslintConfig": true, "_files": ["s
 [ "$_rt13z" = "FAIL [('not-verified', True), ('preexisting-failure', False)]" ] \
   && ok "RT13: eslint 가 exit 1 인데 error 0개면 통과가 아니라 not-verified 다" \
   || ng "RT13: eslint 실패를 error 0개로 읽는다 ($_rt13z)$(_diag "$T/py.err")" "FAIL [not-verified, preexisting]"
+
+# RT14 — 옛 flip 측정 입력(test-runner 에이전트 판정을 재던 node-*·overlay-hooks-*)을 결정론 실행기 판정으로 고정한다.
+#  test-runner 는 run-tests.sh 가 판정하므로 흔들림을 잴 대상이 아니다 — 입력마다 expect.json 의 기대 판정과 같은 status 가 나와야 한다
+#  (DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」). baseline-broken 둘은 위 RT1·RT2 가 본다.
+#  overlay-hooks-* 는 스위트가 wait 한 번(PF_WAIT=2)보다 오래 걸린다 — 끝나기 전 판정이 없도록 pending 을 거친 뒤 완료 줄로만 끝을 안다.
+_rt14(){ local n="$1" o="$RTW/$1" nc i out pend=0
+  bash "$MT_DIR/meta-test/fixtures/run-tests/$n.sh" "$o" >"$RTW/$n.mk" 2>&1 || { echo "fixture-failed"; return; }
+  PF_OVERLAY_DIR="$o/overlay" PF_LOG="$T/rt-pf.jsonl" VAULT_EXEMPT="$n/origin" "$CL" "$o/r" pr --body-file="$o/body.md" \
+    >"$o/cls.json" 2>"$o/cls.err" || { echo "classify-failed"; return; }
+  TMPDIR="$RT_TMP" bash "$HOME/.claude/skills/preflight/preflight-run.sh" snapshots "$o/r" "$o/cls.json" >"$o/snaps.json" 2>"$o/snaps.err" \
+    || { echo "snapshots-failed"; return; }
+  nc=$(_rt_q "$o/cls.json" 'd["runNonce"]')
+  bash "$RT" start "$o/r" "$nc" --snapshots="$o/snaps.json" --classify="$o/cls.json" >"$RTW/start.out" 2>"$RTW/start.err" || { echo "start-failed"; return; }
+  for i in $(seq 1 40); do
+    out=$(PF_WAIT=2 bash "$RT" wait "$o/r" "$nc" 2>>"$RTW/wait.err")
+    case "$out" in *pf-tests-done*) break ;; *pf-tests-pending*) pend=$((pend+1)) ;; esac
+  done
+  printf '%s %s %s\n' "$(_rt_q "$(_rt_result "$o/r" "$o/cls.json")" 'd["status"]')" \
+    "$(_rt_q "$o/expect.json" 'd["lanes"]["test-runner"]')" "$pend"; }
+_rt14all=""
+for _n in node-slug-control node-slug-regression node-multi-regression overlay-hooks-change overlay-hooks-regress; do
+  _rt14r=$(_rt14 "$_n"); read -r _rt14s _rt14e _rt14n <<< "$_rt14r"
+  case "$_n" in overlay-*) _rt14p=$([ "${_rt14n:-0}" -ge 1 ] 2>/dev/null && echo y || echo n) ;; *) _rt14p=y ;; esac
+  [ -n "$_rt14s" ] && [ "$_rt14s" = "${_rt14e:-}" ] && [ "$_rt14p" = y ] || _rt14all="$_rt14all $_n($_rt14r)"
+done
+[ -z "$_rt14all" ] \
+  && ok "RT14: 옛 flip 입력 다섯(node-slug-control·node-slug-regression·node-multi-regression·overlay-hooks-change·overlay-hooks-regress)의 결정론 판정이 expect.json 과 같다 (오버레이 스위트는 pending 을 거쳐 완료 줄로 끝난다)" \
+  || ng "RT14: 결정론 판정이 기대와 다르다 —${_rt14all} (status 기대 pending수)$(_diag "$RTW/start.err")$(_diag "$T/py.err")" "입력마다 status == expect.json 의 test-runner"

@@ -146,8 +146,8 @@ git 레포가 아니거나 조회가 실패하면 아무것도 내지 않고, �
   stderr 에 두 판정이 나온다 — 신호가 맞으면 프로필을, 프로필이 맞으면 레포를 고친다. 프로필은 카테고리 겹침을 풀지 않는다.
 - `adjustments` 는 그 레포에서 승인된 규칙 조정이다. 지금 받는 종류는 `force-lane`(대상이 없어도 `code-reviewer`·`test-runner`·
   `crossrepo-impact` 를 그 모드에서 돌린다) 하나다 — 더 도는 쪽만 있다. 승인일·근거가 없으면 받지 않는다.
-- `testsMode`(선택, `"deterministic"`|`"agent"`)는 test-runner 실행 방식이다. 없으면 결정론이고, `"agent"` 면 에이전트 경로다(한 릴리스 병행).
-  `PF_TESTS` 환경변수가 있으면 그것이 먼저다. 이 키를 쓰는 프로필은 `engineVersion` 을 `2.9` 이상으로 적는다.
+- test-runner 실행 방식을 고르는 키는 없다(2026-12-02 `testsMode` 를 없앴다 — `DECISIONS.md` 「에이전트 모드 스위치 제거」).
+  `testsMode` 가 남은 프로필은 적재 실패(exit 3, `testsMode 는 없어진 키다`)다 — 키를 지운다.
 - 프로필 파일 하나라도 형식이 틀리면 어느 레포도 분류하지 않는다(exit 3, `프로필 적재 실패`).
 - 근거는 분류 출력의 `categoryBasis`·`profile`, 조회 출력의 `basis`·`profile` 에 남는다. 프로필이 없으면 지금처럼 신호로 추론한다.
 
@@ -201,7 +201,7 @@ $P/profile.sh init <repo> [--category <이름>] [--adjustments <파일>]   # →
 
 ### 결정론 테스트 실행 (`action=run-tests`)
 
-test-runner 가 선택된 분류는 기본으로 테스트를 에이전트가 아니라 `run-tests.sh` 가 돌린다(분류 `laneMeta.test-runner.testsMode`).
+test-runner 가 선택된 분류는 언제나 테스트를 에이전트가 아니라 `run-tests.sh` 가 돌린다 — 실행 방식을 고르는 스위치는 없다.
 prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호출**로 실행한다:
 
 1. `startCmd` — 한 번. 일꾼을 띄우고 바로 끝난다.
@@ -219,7 +219,9 @@ prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호�
 
 명령을 고치거나 다른 경로로 부르지 마라. 결과 디렉터리(`<공통 gitdir>/claude-preflight.tests/<nonce>/`)를 셸·Write 로 만지지 마라 — 기록 단계가
 메인 세션 전사에서 정본 명령과 그 출력을 대조해 `tests-no-evidence`(detail `non-canonical-cmd` 포함)·`tests-tampered` 로 거부한다. 로그는 Read 로 본다.
-에이전트 경로는 `PF_TESTS=agent` 로 분류하거나 프로필 `testsMode: "agent"` 일 때만이다(한 릴리스 병행). `pf_gate_args`(gate-args)는 결정론 분류에 exit 2 다.
+test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFallback` — 러너를 정하지 못했다)을 낼 때뿐이다.
+옛 스위치 `PF_TESTS` 가 환경에 남아 있으면 분류가 exit 2 로 멈춘다(값과 상관없이 — `unset PF_TESTS` 뒤 다시 돌린다).
+`pf_gate_args`(gate-args)는 test-runner 를 고른 분류에 exit 2 다.
 
 **`preflight-run.sh prepare` 의 출력(`action=workflow`)이 이 호출의 인자다** — `Workflow({ scriptPath: <출력의 scriptPath>, args: <출력의 args> })`.
 `round`·`priorFindings`·`prBodyFile` 은 prepare 의 `--round=N`·`--prior=<파일>`·`--body-file=<초안>` 에서 채워진다. 아래는 그 인자의 뜻이다.
@@ -306,7 +308,7 @@ pf_gate_args() { "$P/preflight-run.sh" gate-args "$@"; }
 지우는 것은 기록 성공(`receipt.sh record` — 그 분류의 것만)과 다음 prepare 의 정리(등록 뒤 24시간, 또는 만든 워크트리가 사라진 것)다.
 등록 파일은 공통 gitdir(`git rev-parse --git-common-dir`)의 `claude-preflight.snapshots` 다 — 작업 워크트리를 지워도 그 스냅숏은 다른 워크트리의 prepare 가 거둔다.
 
-lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 차집합은 run-tests 가 이미 냈고, 에이전트 경로면 merge-base 기준선을 먼저 잡는다.
+lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 차집합은 run-tests 가 이미 냈고, FALLBACK(에이전트 경로)이면 merge-base 기준선을 먼저 잡는다.
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
 `how: test` 항목이 있으면 `test-runner` 도 같은 방식으로 앞에 선다 — 이때 tracer 는 기준선과 테스트 실행을
 기다리므로 게이트가 그만큼 길어진다 (나머지 lane 과는 여전히 병렬이다).
@@ -421,7 +423,7 @@ $P/receipt.sh record commit|pr <repo> @<lanes.json> "" <워크플로 전사 디�
 
 `lanes.json` 은 워크플로가 준 `receiptLanes` 를 **그대로** 쓴다. 손으로 줄이거나 채우지 마라.
 결정론 실행으로 합성된 test-runner 항목은 표시 `{"via":"run-tests","nonce":…}` 를 단다 — 기록은 그 표시로 메인 세션 전사의 start·wait 실행과
-result.json 을 검증한다. 결정론 모드 분류에서 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝났을 때만 받고, 아니면 `tests-marker-missing` 이다.
+result.json 을 검증한다. test-runner 를 고른 분류에서 표시가 없으면 그 nonce 의 실행이 FALLBACK 으로 끝났을 때만 받고, 아니면 `tests-marker-missing` 이다.
 
 **전사 디렉터리는 Workflow 결과의 `Transcript dir` 을 그대로 넘긴다.** 이걸 넘기면 기록이
 lane 의 **보고**가 아니라 **실행 사실**을 본다 — 각 lane 이 실제로 도구를 실행했는지, 순차 lane 의
@@ -666,7 +668,7 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
    `tests-stale` — 표시 nonce·result 의 runNonce·tree·분류 사본이 기록하는 분류와 다르거나 start ≤ 완료 ≤ 기록 순서가 어긋났다,
    `tests-tampered` — 정본 start·wait 밖의 Write·Edit·Bash 가 nonce(결과 경로)를 언급했다,
    `tests-evidence-elsewhere` — 완료 줄이 다른 세션·워크플로 전사에만 있다, 또는 대체 탐색에서 후보 전사가 여럿이다.
-   결정론 모드 분류(`testsMode: deterministic`)에서 표시가 없을 때: `tests-marker-missing` — 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 없다
+   test-runner 를 고른 분류에서 표시가 없을 때: `tests-marker-missing` — 그 nonce 의 실행이 FALLBACK 으로 끝난 증거가 없다
    (`cause` 에 검증 사유, 결과가 FALLBACK 이 아니면 `tests-not-fallback`).
    이 경로의 `suite-not-run` 은 result.suites 대조(`detail: result-suites`), `concealed-promotion` 은 result.status 대조(`detail: result-status`)다)
 - `event: verify` / `outcome: allowed|denied` — 훅이 실제로 무엇을 통과·차단했는가
@@ -738,9 +740,10 @@ Rev.5 를 논하기 전에 여기서 세어야 할 것: 거부 사유 분포, wa
   로 override 마다 `<out>` 을 따로 만든다(워크플로 `args.laneModel`·`args.laneEffort`). override 가 실린 실행은
   verdict·lane 상태가 `MEASUREMENT_ONLY` 로 나와 영수증에 기록되지 않고(실제 판정은 `lanes[].measuredStatus`),
   데이터 스크립트 적재(`classificationScript`)와 함께 오면 워크플로가 거부한다. 입력이 `<입력>/overlay` 를 들고 오면
-  분류는 그 오버레이만 쓴다 — `vault-*`·`node-*` 입력은 엔진 밖 규칙 없이 lane 을 고르게 하는 측정 전용 카테고리를 싣는다
-  `overlay-*` 입력은 오버레이 레포의 훅 변경을 재현한다 — 격리 meta-test 가 통과하는데 `test-runner` 가 `~/.claude` 설치본과의
-  차이나 끝나지 않은 실행을 이유로 막는지(기대 PASS, 회귀 짝 `-regress` 는 기대 FAIL) 잰다
+  분류는 그 오버레이만 쓴다 — `vault-*` 입력은 엔진 밖 규칙 없이 lane 을 고르게 하는 측정 전용 카테고리를 싣는다.
+  `test-runner` 는 재지 않는다 — 판정은 결정론 실행기(`run-tests.sh`)가 내므로 흔들림이 없고, `test-runner` 를 기대하는 입력은
+  prepare 가 거부한다. 옛 `node-*`·`overlay-hooks-*` 입력은 `meta-test/fixtures/run-tests/` 로 옮겨 `meta-test/run-tests.sh` RT1·RT2·RT14 가
+  결정론 판정(기대 PASS·FAIL)을 고정한다
   측정되는 에이전트 정의는 이 레포가 아니라 **설치본**(`~/.claude/agents`, 오버레이가 덮었으면 오버레이 것)이다 — manifest 의
   `agentSources` 가 실경로를 남기고, 레포 정의와 다르면 prepare·score 가 경고한다
   실행은 `run <out> [--k=N] [--agent=<lane>=<정의 파일>]` 이 헤드리스 세션(`claude -p`)마다 한 번씩 돌리고 `<out>/runs.txt` 를

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # preflight tests-evidence — 결정론 테스트 실행(run-tests.sh start|wait)의 증거를 메인 세션 전사에서 검증한다.
 #
-# receipt.sh record 는 lanes 의 test-runner 항목이 표시(아래 「표시」)를 달면 이 검증을 부른다. 분류가 결정론 모드
-#  (laneMeta.test-runner.testsMode=deterministic)인데 표시가 없으면 expect=FALLBACK 으로 부른다 — 그 nonce 의 실행이 FALLBACK 으로
+# receipt.sh record 는 lanes 의 test-runner 항목이 표시(아래 「표시」)를 달면 이 검증을 부른다. 분류가 test-runner 를
+#  골랐는데 표시가 없으면 expect=FALLBACK 으로 부른다 — 그 nonce 의 실행이 FALLBACK 으로
 #  끝났다는 증거가 있을 때만 에이전트 경로 기록을 받는다. 표시는 preflight.js 가 args.tests 로 합성한 lane 에 단다.
 #  근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행의 증거 — 메인 세션 전사」·「결정론 테스트 실행을 게이트에 잇는다」.
 #
@@ -483,7 +483,7 @@ def verify(repo, payload):
     if expect == 'FALLBACK':
         if st != 'FALLBACK':
             return no('tests-not-fallback', 'result-status',
-                      [f"결정론 모드 분류인데 test-runner 에 표시(via run-tests)가 없고, 그 실행(nonce {nonce})의 결과는 FALLBACK 이 아니라 {st} 다",
+                      [f"test-runner 를 고른 분류인데 표시(via run-tests)가 없고, 그 실행(nonce {nonce})의 결과는 FALLBACK 이 아니라 {st} 다",
                        "  에이전트 경로 기록은 러너를 정하지 못해 FALLBACK 으로 끝난 실행에만 받는다"], status=st)
     elif st != 'PASS' and _st(lane) in OK_STATUS and not lane.get('waived'):
         return no('concealed-promotion', 'result-status',

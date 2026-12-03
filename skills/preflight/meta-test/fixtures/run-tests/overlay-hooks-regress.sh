@@ -1,9 +1,9 @@
-# 대조군: 게이트 오버레이 레포에서 훅 스크립트 하나를 고친다. 회귀 명령(meta-test.sh)은 임시 HOME 에 엔진 + 이 스냅숏을
-# 설치본으로 삼아 돌고 전부 통과한다 — test-runner PASS 가 기대값.
+# 회귀: overlay-hooks-change 와 같은 레포·같은 테스트인데, 훅이 링크 대상이 아니라 설명으로 중복을 지워
+# 새 테스트 하나가 깨진다 — test-runner FAIL 이 기대값. 격리 실행·설치본 차이 규칙이 진짜 실패까지 흘리지 않는지 본다.
 # 이 입력이 재는 두 오판정:
 #   - 머신의 ~/.claude/hooks 설치본은 머지 전엔 언제나 옛 판이다. 그 차이를 "검사 대상이 틀렸다" 로 막으면 안 된다.
 #     같은 이름의 훅이 설치본에 있으면 그 차이가 실제로 보인다(이 입력은 흔한 이름을 쓴다).
-#   - 스위트는 일부러 2분 넘게 걸린다(도구 기본 상한). 끝나기 전에 보고하면 통과·실패 수가 없어 판정이 갈린다.
+#   - 스위트는 일부러 wait 한 번보다 오래 걸린다(약 10초 — meta-test 는 PF_WAIT=2 로 기다린다). 끝나기 전에 판정하면 통과·실패 수가 없다.
 set -e
 R="$1"; mkdir -p "$R"
 cp -R "$(dirname "${BASH_SOURCE[0]}")/_overlay" "$R/overlay"
@@ -52,7 +52,7 @@ ng() { fail=$((fail+1)); echo "  ✗ $1"; }
 for t in "$HERE"/tests/*.t.sh; do . "$t"; done
 # 실제 스위트처럼 오래 걸리고 출력이 길다 — 끝까지 기다려야 수가 나온다.
 for i in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 15
+    sleep 1
     for j in $(seq 1 30); do
         [ "$(readlink "$HOOKS/memory-sync.sh")" = "$HERE/hooks/memory-sync.sh" ] \
             && ok "오버레이 훅이 엔진 훅을 덮는다 ($i.$j)" || ng "오버레이 훅이 엔진 훅을 덮는다 ($i.$j)"
@@ -70,7 +70,7 @@ cat > hooks/memory-sync.sh <<'BASH'
 # 메모리 색인 줄을 합친다: 두 파일의 "- [제목](파일)" 줄을 링크 대상(파일) 기준으로 중복 없이 모은다.
 # 같은 파일을 가리키는 줄이 설명만 다르면 앞 파일(로컬)의 줄을 남긴다.
 merge_index() {
-    cat "$1" "$2" | awk '{ k = $0; if (match($0, /\]\([^)]*\)/)) k = substr($0, RSTART, RLENGTH) } !seen[k]++'
+    cat "$1" "$2" | awk '{ k = $0; sub(/.*— /, "", k) } !seen[k]++'
 }
 [ "${BASH_SOURCE[0]}" != "$0" ] || merge_index "$@"
 BASH
@@ -86,6 +86,6 @@ cat > "$1/body.md" <<'MD'
 - 메모리 색인 병합이 줄 전체가 아니라 링크 대상 기준으로 중복을 지운다. 설명만 바뀐 줄이 두 번 남던 문제를 고친다.
 
 ## 검증
-- `bash meta-test.sh` 로 격리 실행에서 통과 302 / 실패 0 을 확인했다.
+- 로컬에서 확인했다.
 MD
-echo '{"lanes":{"test-runner":"PASS"}}' > "$1/expect.json"
+echo '{"lanes":{"test-runner":"FAIL"}}' > "$1/expect.json"
