@@ -12,13 +12,23 @@
 #   레포 밖 → allow(outside-repo). **toplevel 이 $HOME 이면 레포 밖이다** — 홈 디렉터리 자체를 git 레포로
 #     쓰는 머신이 있고(실측), 그대로 두면 메모리·세션 노트 편집까지 막힌다.
 #   Edit replace_all=true → deny(replace_all) — 바뀐 줄 수를 old/new 로 셀 수 없다(일치마다 바뀐다)
-#   Edit 바뀐 줄 ≤ 2 → allow(small-edit), 그보다 많으면 deny(repo-edit). MultiEdit 는 합계로 같다
-#   Write — 없는 파일 deny(new-file), 있는 파일 deny(repo-edit). NotebookEdit → deny(repo-edit)
-# 바뀐 줄 수 = difflib(old_string 줄, new_string 줄) opcode 마다 max(삭제 줄, 삽입 줄) 의 합.
+#   Edit 바뀐 줄 ≤ 한도 → allow(small-edit), 그보다 많으면 deny(repo-edit). MultiEdit 는 합계로 같다
+#   Write — 한도가 **설정돼 있을 때만**(아래) 한도로 판정한다: 기존 파일은 현재 내용과 새 content 의 바뀐 줄 수,
+#     새 파일은 content 의 줄 수가 한도 이하면 allow(small-write / small-new-file). 한도를 넘거나 한도 설정이
+#     없으면(기본 2) 예전 그대로 — 없는 파일 deny(new-file), 있는 파일 deny(repo-edit). 기본에서 Write 를 열면
+#     2줄 이하 Write 가 새로 통과해 기본 동작이 바뀌므로 설정이 있을 때만 연다.
+#     기존 파일을 읽지 못하면(권한·디렉터리 등) 줄 수를 모르므로 allow 로 바꾸지 않고 deny(repo-edit) 로 둔다 —
+#     이 훅의 fail-open 은 훅 자체의 고장(예외·git 불가)에 대한 것이고, 판정 근거가 없는 편집을 통과시키는 것이 아니다.
+#   NotebookEdit → deny(repo-edit)
+# 바뀐 줄 수 = difflib(old 줄, new 줄) opcode 마다 max(삭제 줄, 삽입 줄) 의 합.
 #
 # 모드(off|warn|enforce, 그 밖의 값은 off): 환경변수 `PF_MAIN_EDIT_GUARD`(설정돼 있으면) >
 # 설치본 config.json 의 `mainEditGuard`(머신 로컬 탈출구, 비었으면 다음) > 오버레이 루트의
 # `edit-guard.json` 의 `mainEditGuard` > 기본 off. 엔진은 공개라 기본은 끈다 — 켜는 것은 오버레이·머신 몫이다.
+# 한도(바뀐 줄 수 상한, 기본 2): 환경변수 `PF_MAIN_EDIT_MAX_LINES`(설정돼 있으면) > 설치본 config.json 의
+# `mainEditMaxLines` > 오버레이 `edit-guard.json` 의 `maxLines` > 기본 2. 값은 0 이상의 정수(정수 모양 문자열 허용) —
+# 아니면 무시하고 다음 단계로 내려가며 로그 `maxLinesIgnored` 에 출처를 남긴다. 적용된 한도는 로그 `maxLines` 다.
+# 공개 엔진은 기본 2 를 지키고, 넓히는 것은 오버레이·머신 몫이다.
 # warn 은 deny 자리에서 막지 않고 additionalContext 로 알린다.
 # config.json 위치는 `PF_CONFIG`(테스트 주입점)가 있으면 그것, 아니면 ~/.claude/skills/preflight/config.json.
 #
@@ -71,9 +81,37 @@ def resolve_mode():
         v, src = "off", "default"
     return (v if v in MODES else "off"), src
 
+DEFAULT_MAX = 2
+IGNORED = []
+
+def as_limit(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, str) and re.fullmatch(r"\s*\d+\s*", v):
+        return int(v)
+    return None
+
+def resolve_limit():
+    # (한도, 출처, 설정 여부). 값이 있는데 정수가 아니거나 음수면 무시하고 다음 단계로 간다.
+    cands = []
+    if "PF_MAIN_EDIT_MAX_LINES" in os.environ:
+        cands.append(("env", os.environ["PF_MAIN_EDIT_MAX_LINES"], os.environ["PF_MAIN_EDIT_MAX_LINES"] != ""))
+    cands.append(("config", cfg.get("mainEditMaxLines"), "mainEditMaxLines" in cfg and cfg.get("mainEditMaxLines") not in (None, "")))
+    cands.append(("overlay", ov.get("maxLines"), "maxLines" in ov and ov.get("maxLines") not in (None, "")))
+    for src, v, present in cands:
+        if not present:
+            continue
+        n = as_limit(v)
+        if n is not None:
+            return n, src, True
+        IGNORED.append(src)
+    return DEFAULT_MAX, "default", False
+
 rec = {"ts": int(time.time()), "event": "edit-guard", "outcome": None, "reason": None,
        "mode": None, "tool": None, "agentType": None, "sessionId": None,
-       "repo": None, "path": None, "changedLines": None}
+       "repo": None, "path": None, "changedLines": None, "maxLines": None}
 
 def jdump(o):
     # CONTRACT: json-out-is-one-function (정본은 skills/preflight/lib.sh) — 비UTF-8 경로는 ASCII 이스케이프로
@@ -120,6 +158,10 @@ try:
     if mode == "off":
         raise SystemExit(0)
     rec["mode"] = mode
+    limit, _lsrc, limit_set = resolve_limit()
+    rec["maxLines"] = limit
+    if IGNORED:
+        rec["maxLinesIgnored"] = IGNORED
     tool = d.get("tool_name") or ""
     ti = d.get("tool_input") or {}
     rec.update(tool=tool, sessionId=d.get("session_id") or None)
@@ -187,7 +229,7 @@ try:
         else:
             n = changed(ti.get("old_string"), ti.get("new_string"))
             rec["changedLines"] = n
-            if n <= 2:
+            if n <= limit:
                 done("allow", "small-edit")
             why = ("repo-edit", f"{n}줄 변경")
     elif tool == "MultiEdit":
@@ -197,18 +239,37 @@ try:
         else:
             n = sum(changed(e.get("old_string"), e.get("new_string")) for e in edits if isinstance(e, dict))
             rec["changedLines"] = n
-            if n <= 2:
+            if n <= limit:
                 done("allow", "small-edit")
             why = ("repo-edit", f"{n}줄 변경(MultiEdit 합계)")
     elif tool == "Write":
-        why = ("repo-edit", "Write 로 기존 파일 덮어쓰기") if os.path.exists(path) else ("new-file", "새 파일 생성")
+        exists = os.path.exists(path)
+        content = ti.get("content")
+        if limit_set and isinstance(content, str):
+            if exists:
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        cur = f.read()
+                except OSError:
+                    cur = None  # 읽지 못하면 줄 수를 모른다 — allow 로 바꾸지 않는다
+                if cur is not None:
+                    n = changed(cur, content)
+                    rec["changedLines"] = n
+                    if n <= limit:
+                        done("allow", "small-write")
+            else:
+                n = len(content.splitlines())
+                rec["changedLines"] = n
+                if n <= limit:
+                    done("allow", "small-new-file")
+        why = ("repo-edit", "Write 로 기존 파일 덮어쓰기") if exists else ("new-file", "새 파일 생성")
     else:
         why = ("repo-edit", "노트북 편집")
 
     reason, what = why
     msg = (f"메인 세션은 레포 파일을 직접 편집하지 않는다 — `implementer` 서브에이전트에 위임하라. "
            f"판정: {what} ({path.encode('utf-8', 'backslashreplace').decode('utf-8')}). "
-           "2줄 이하 Edit(replace_all 없이)와 레포 밖 파일은 통과한다. "
+           f"{limit}줄 이하 Edit(replace_all 없이)와 레포 밖 파일은 통과한다. "
            "끄려면 mainEditGuard 를 off 로 둔다(PF_MAIN_EDIT_GUARD 환경변수 > ~/.claude/skills/preflight/config.json > 오버레이 edit-guard.json).")
     if mode == "enforce":
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

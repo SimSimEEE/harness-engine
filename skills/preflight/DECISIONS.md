@@ -1181,3 +1181,21 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **어디**: `tests-evidence.py`(reuse_check·verify_reuse·engine_code·`reuse-check`·`engine-code`), `run-tests.py`(result.engine), `preflight-run.sh`
   (tests_gate plan 의 재사용 분기·next_action 공용화·tests-reuse 로그), `preflight.js`(loadTests 재사용 결속·표시), `receipt.sh`(표시 인식·testsVia 로그),
   `lane-cache-measure.py`, `meta-test/tests-reuse.sh`(RU1~RU6), SKILL.md § 1·§ 2·§ 4·관측 로그, `docs/backlog.md`.
+
+### 메인 직접 편집 한도를 설정으로 — 기본 2 유지, Write 포함, implementer 모델 sonnet
+
+- **결정 (사용자, 2026-12-03)**: 메인 세션의 직접 편집 통과 기준 "바뀐 줄 ≤ 2" 를 설정값 `mainEditMaxLines` 로 연다("파일 하나·30줄 이하는 메인이 직접"). 해석 순서는 모드와 같다 —
+  `PF_MAIN_EDIT_MAX_LINES` 환경변수 > 설치본 config.json `mainEditMaxLines` > 오버레이 `edit-guard.json` `maxLines` > 기본 2. 0 이상의 정수만 받고 아니면 무시한 채 다음 단계로
+  내려간다(무시한 출처는 로그 `maxLinesIgnored`, 적용된 한도는 `maxLines`). 넓히는 쪽은 오버레이·머신 몫이다.
+- **근거**: 위임 비용이 크다. 메인이 이미 읽은 파일을 implementer 가 다시 읽어 컨텍스트가 두 번 쌓이고(implementer 하루 약 33M 토큰 추가), 메인 사용량은 줄지 않는다.
+  작은 편집까지 위임하면 이 비용만 늘고 얻는 것(편집 격리·보고)은 작다.
+- **기본값 2 를 그대로 둔 이유**: 공개 엔진의 기본 동작을 바꾸지 않는다 — 한도를 넓힐지는 이 훅을 켠 쪽이 정한다. 설정이 없으면 판정·사유·로그(maxLines=2 만 추가)가 전과 같다.
+- **Write 를 같은 한도로 보는 이유**: 파일 하나·30줄 이하는 Edit 로 쓰든 Write 로 쓰든 같은 작업인데 도구 선택에 따라 위임 여부가 갈리면 한도가 우회된다.
+  기존 파일은 현재 내용과 새 content 의 바뀐 줄 수(`changed()`), 새 파일은 content 줄 수로 센다 → allow(`small-write` / `small-new-file`). **한도를 설정했을 때만** 적용한다 —
+  기본(2)에서 Write 를 열면 2줄 이하 Write 가 새로 통과해 기본 동작이 바뀐다. 기존 파일을 읽지 못하면(권한·디렉터리 등) 줄 수를 모르므로 allow 가 아니라 deny(repo-edit) 로
+  둔다 — 이 훅의 fail-open 은 훅 자체의 고장(예외·git 불가)에 대한 것이지, 근거 없이 편집을 통과시키는 것이 아니다. replace_all·NotebookEdit 는 한도와 무관하게 막는다.
+- **implementer 모델 opus → sonnet**: 같은 비용 문제의 다른 쪽이다. implementer 는 한 번에 약 45 호출, 평균 컨텍스트 190K 라 모델 단가가 그대로 곱해진다. 기본은 기계적 편집용으로
+  sonnet 에 두고, 설계·보안·부수효과가 걸린 작업은 호출자가 `model: opus` 를 지정해 부른다(정의 본문 맨 앞에 적었다). 품질 위험은 작업 종류로 나눠 관리하고, 1~2주 측정해
+  결과가 나쁘면 되돌린다(`model: opus` 한 줄).
+- **어디**: `hooks/main-edit-guard.sh`(resolve_limit·Write 판정·사유 문구), `skills/preflight/config.example.json`, `README.md`, `agents/implementer.md`,
+  `skills/preflight/meta-test/edit-guard.sh`(EG16~EG20, EG14 의 키에 maxLines).
