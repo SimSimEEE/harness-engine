@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""게이트 1회당 하위 에이전트 토큰 측정 — 워크플로 전사(subagents/workflows/wf_*)를 기간별로 센다. 판정·게이트에 쓰지 않는다.
+
+usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) [--root <dir>] [--json]
+       gate-token-measure.py --labels      게이트 에이전트 label 집합(정본에서 파생한 것)을 JSON 으로 낸다
+  --window  구간 하나. 날짜는 KST, END 배타. 여러 번 주면 그 순서대로 내고, 둘 이상이면 앞 구간 대비 변화율 줄을 낸다
+  --since   그 날(KST 0시)부터 지금까지 한 구간. --window 와 함께 주지 않는다
+  --root    기본 ~/.claude/projects. 그 아래 <프로젝트>/<세션>/subagents/workflows/wf_*/ 를 본다
+
+입력: 워크플로 디렉터리마다
+  journal.jsonl     `type: started` 줄의 agentId → label
+  agent-<id>.jsonl  `type: assistant` 줄의 message.usage(input_tokens·cache_creation_input_tokens·cache_read_input_tokens·
+                    output_tokens)를 message.id 로 중복 제거해 합한다(같은 응답이 여러 줄로 나뉘어 같은 usage 를 되싣는다).
+                    message.id 가 없는 줄은 줄마다 따로 센다. 첫 assistant 줄 timestamp(모든 에이전트 중 가장 이른 것)가 그 run 의 시각이다
+게이트 1회(분모): 모든 label 이 게이트 에이전트 집합 안에 있고 하나 이상 있는 워크플로 run 하나. 집합 밖 label 이 하나라도 있으면
+  preflight 가 아닌 워크플로로 보고 뺀다. 에이전트 전사가 하나도 없거나 assistant 줄이 없어 시각을 못 정한 run 도 뺀다.
+  재라운드는 각자 한 run 이다 — "변경 하나당" 이 아니라 "게이트 실행 하나당" 이다.
+게이트 에이전트 집합 = lane(classify.sh 의 `selected['<lane>']` 리터럴) ∪ 워크플로 보조 에이전트(preflight.js 의
+  `label: '<이름>'` 리터럴 — record·baseline·claim-remeasurer·remeasure-snapshot·remeasure-cleanup) ∪ HISTORICAL_LABELS.
+  같은 디렉터리의 두 파일에서 실행할 때마다 읽는다. 못 읽으면 rc=2.
+mode: 신호 셋을 차례로 본다. 어느 것을 썼는지는 modeSource 로 낸다.
+  prompt     에이전트 프롬프트(첫 assistant 응답 앞의 user 줄)의 `게이트 모드: <commit|pr|all>` 줄 — preflight.js 가 lane·claim-remeasurer 프롬프트에 싣는다
+  record     그 줄이 없으면(에이전트 lane 없이 record 만 돈 run) record 프롬프트의 `receipt.sh record <commit|pr>` — all 분류도 commit 으로 기록된다
+  heuristic  둘 다 없거나 값이 갈리면 근사 — label 에 pr-quality 가 있으면 pr, 아니면 commit(갈렸으면 heuristic-conflict).
+             pr-quality 는 PR 게이트에서만 고르는 lane 이지만, 기록 단계 전에 끝난 PR 게이트에서 그 lane 이 없으면 commit 으로 잘못 들어간다
+비캐시 = input + cache_creation + output (cache_read 제외). 총토큰 = 넷의 합.
+"""
+import argparse
+import collections
+import datetime as dt
+import glob
+import json
+import os
+import re
+import statistics as st
+import sys
+
+KST = dt.timezone(dt.timedelta(hours=9))
+USAGE_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
+# 지금 preflight.js 에는 없지만 옛 전사에 남아 있는 보조 에이전트 label. 스냅숏 생성·정리를 에이전트가 하던 때의 것이다 —
+# b00ba28 (feat(preflight): create gate snapshots in prepare instead of agents) 에서 prepare 로 옮겼다.
+HISTORICAL_LABELS = ('snapshot', 'snapshot-cleanup')
+MODE_RE = re.compile(r'게이트 모드: (commit|pr|all)\b')
+# record 에이전트 프롬프트의 기록 명령(`receipt.sh' record <kind> …`). all 분류도 commit 으로 기록하므로 MODE_RE 다음 신호다
+REC_RE = re.compile(r"receipt\.sh'?\s+record\s+(commit|pr)\b")
+SELF_DIR = os.path.dirname(os.path.realpath(__file__))
+
+
+def gate_labels(src_dir=SELF_DIR):
+    """(lanes, 보조 label) — 정본 두 파일에서 파생한다. 하나라도 비면 RuntimeError."""
+    with open(os.path.join(src_dir, 'classify.sh'), encoding='utf-8') as f:
+        lanes = set(re.findall(r"selected\['([a-z][a-z-]*)'\]\s*=", f.read()))
+    with open(os.path.join(src_dir, 'preflight.js'), encoding='utf-8') as f:
+        aux = set(re.findall(r"\blabel:\s*'([a-z][a-z-]*)'", f.read()))
+    if not lanes or not aux:
+        raise RuntimeError(f'정본에서 label 을 못 뽑았다 (lanes {len(lanes)} · 보조 {len(aux)})')
+    return lanes, aux | set(HISTORICAL_LABELS)
+
+
+def _loads(line):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        return None
+    return e if isinstance(e, dict) else None
+
+
+def _user_text(e):
+    m = e.get('message') or {}
+    c = m.get('content')
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return '\n'.join(x.get('text', '') for x in c if isinstance(x, dict) and isinstance(x.get('text'), str))
+    return ''
+
+
+def read_agent(path):
+    """(usage Counter, calls, 첫 assistant timestamp, (프롬프트의 게이트 모드|None, 기록 명령의 kind|None))"""
+    # 프롬프트는 첫 assistant 응답 **앞**의 user 줄들이다 — 하네스가 사용자 요청 중계를 먼저, 계산된 작업 텍스트를 그 다음 줄에 싣는다.
+    # 앞 줄(사용자 요청)의 우연한 일치를 뒤 줄(작업 텍스트)이 덮도록 마지막 일치를 쓴다.
+    msgs, ts0, mode, rec, prompt_done = {}, None, None, None, False
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for i, line in enumerate(f):
+            if not prompt_done and '"user"' in line:
+                e = _loads(line)
+                if e and e.get('type') == 'user':
+                    txt = _user_text(e)
+                    m, r = MODE_RE.findall(txt), REC_RE.findall(txt)
+                    mode, rec = (m[-1] if m else mode), (r[-1] if r else rec)
+                    continue
+            if '"assistant"' not in line or '"usage"' not in line:
+                continue
+            e = _loads(line)
+            if not e or e.get('type') != 'assistant':
+                continue
+            m = e.get('message') or {}
+            u = m.get('usage')
+            if not isinstance(u, dict):
+                continue
+            prompt_done = True
+            msgs[m.get('id') or f'#line{i}'] = u
+            t = e.get('timestamp')
+            if isinstance(t, str) and (ts0 is None or t < ts0):
+                ts0 = t
+    tot = collections.Counter()
+    for u in msgs.values():
+        for k in USAGE_KEYS:
+            v = u.get(k)
+            tot[k] += v if isinstance(v, int) else 0
+    return tot, len(msgs), ts0, (mode, rec)
+
+
+def collect(root, labels):
+    """게이트 run 목록과 뺀 것의 수."""
+    runs, skipped = [], collections.Counter()
+    for wf in sorted(glob.glob(os.path.join(root, '*', '*', 'subagents', 'workflows', 'wf_*'))):
+        j = os.path.join(wf, 'journal.jsonl')
+        if not os.path.isfile(j):
+            continue
+        started = {}
+        with open(j, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if '"started"' not in line:
+                    continue
+                e = _loads(line)
+                if e and e.get('type') == 'started' and e.get('agentId'):
+                    started[e['agentId']] = e.get('label')
+        labs = set(started.values())
+        if not labs or not labs <= labels:
+            skipped['notPreflight'] += 1
+            continue
+        agents, ts0, modes, recs = [], None, set(), set()
+        for aid, lab in started.items():
+            p = os.path.join(wf, f'agent-{aid}.jsonl')
+            if not os.path.isfile(p):
+                continue
+            u, calls, t, mode = read_agent(p)
+            agents.append({'label': lab, 'calls': calls, **{k: u[k] for k in USAGE_KEYS}})
+            if t and (ts0 is None or t < ts0):
+                ts0 = t
+            if mode[0]:
+                modes.add(mode[0])
+            if mode[1]:
+                recs.add(mode[1])
+        if not agents or not ts0:
+            skipped['noUsage'] += 1
+            continue
+        if len(modes) == 1:
+            mode, src = modes.pop(), 'prompt'
+        elif not modes and len(recs) == 1:
+            mode, src = recs.pop(), 'record'
+        else:
+            # 두 신호가 다 없거나(옛 전사·기록 단계 전에 끝난 run) 갈리면 근사로 정한다
+            mode, src = ('pr' if 'pr-quality' in labs else 'commit'), ('heuristic' if not (modes or recs) else 'heuristic-conflict')
+        runs.append({'ts': ts0, 'mode': mode, 'modeSource': src, 'agents': agents})
+    return runs, skipped
+
+
+def tot(a):
+    return sum(a[k] for k in USAGE_KEYS)
+
+
+def fresh(a):
+    return a['input_tokens'] + a['cache_creation_input_tokens'] + a['output_tokens']
+
+
+def kst(ts):
+    return dt.datetime.fromisoformat(ts.replace('Z', '+00:00')).astimezone(KST)
+
+
+def _group(rs):
+    T = [sum(tot(a) for a in r['agents']) for r in rs]
+    F = [sum(fresh(a) for a in r['agents']) for r in rs]
+    O = [sum(a['output_tokens'] for a in r['agents']) for r in rs]
+    N = [len(r['agents']) for r in rs]
+    return {'n': len(rs), 'agentsPerGate': st.mean(N), 'totalMedian': st.median(T), 'totalMean': st.mean(T),
+            'freshMean': st.mean(F), 'outputMean': st.mean(O), 'totalSum': sum(T)}
+
+
+def summarize(runs, name, start, end):
+    rs = [r for r in runs if start <= kst(r['ts']) < end]
+    days = (end - start).total_seconds() / 86400
+    res = {'name': name, 'start': start.isoformat(), 'end': end.isoformat(), 'days': round(days, 3),
+           'gates': len(rs), 'gatesPerDay': (len(rs) / days) if days > 0 else None,
+           'modeSource': dict(collections.Counter(r['modeSource'] for r in rs)), 'modes': {}, 'lanes': {}}
+    for mode in ('commit', 'pr', 'all', '*'):
+        x = [r for r in rs if mode == '*' or r['mode'] == mode]
+        if x:
+            res['modes'][mode] = _group(x)
+    lane = collections.defaultdict(list)
+    for r in rs:
+        for a in r['agents']:
+            lane[a['label']].append(a)
+    for lab, xs in sorted(lane.items(), key=lambda kv: -sum(tot(a) for a in kv[1])):
+        res['lanes'][lab] = {'calls': len(xs), 'callsPerGate': len(xs) / len(rs), 'totalMean': st.mean(tot(a) for a in xs),
+                             'freshMean': st.mean(fresh(a) for a in xs), 'totalSum': sum(tot(a) for a in xs)}
+    return res
+
+
+CHANGE_KEYS = (('totalMean', '총토큰/회 평균'), ('totalMedian', '총토큰/회 중앙'), ('freshMean', '비캐시/회 평균'),
+               ('agentsPerGate', '에이전트/회'))
+
+
+def changes(windows):
+    out = []
+    for a, b in zip(windows, windows[1:]):
+        ga, gb = a['modes'].get('*'), b['modes'].get('*')
+        d = {'from': a['name'], 'to': b['name']}
+        for k, _ in CHANGE_KEYS:
+            d[k] = ((gb[k] - ga[k]) / ga[k]) if ga and gb and ga[k] else None
+        out.append(d)
+    return out
+
+
+DENOMINATOR = ('분모: 게이트 1회 = label 이 모두 게이트 에이전트 집합(lane ∪ 워크플로 보조 에이전트)인 워크플로 run 하나(재라운드는 각자 1회) · '
+               '뺀 것: 집합 밖 label 이 섞인 워크플로, 에이전트 usage 가 없는 run · 토큰은 message.id 로 중복 제거 · '
+               '시각은 첫 assistant 응답(KST) · mode 는 프롬프트의 「게이트 모드」→ record 명령의 kind → pr-quality 유무 근사 순')
+
+
+def _k(v):
+    return f'{v / 1e3:.0f}k'
+
+
+def _pct(v):
+    return 'n/a' if v is None else f'{v * 100:+.1f}%'
+
+
+def report(res):
+    out = [DENOMINATOR,
+           f"워크플로 run: 게이트 {res['runs']} · 뺀 것 비 preflight {res['skipped'].get('notPreflight', 0)} · usage 없음 {res['skipped'].get('noUsage', 0)}"]
+    for w in res['windows']:
+        gpd = 'n/a' if w['gatesPerDay'] is None else f"{w['gatesPerDay']:.1f}"
+        ms = ' · '.join(f'{k} {v}' for k, v in sorted(w['modeSource'].items())) or '-'
+        out.append(f"\n== {w['name']} ({w['start'][:10]} ~ {w['end'][:10]} 배타, KST)  게이트 {w['gates']}회 ({gpd}/일) · mode 출처 {ms}")
+        for mode, g in w['modes'].items():
+            out.append(f"  {mode:6} n={g['n']:4}  에이전트/회 {g['agentsPerGate']:.2f}  총토큰/회 중앙 {_k(g['totalMedian'])} "
+                       f"평균 {_k(g['totalMean'])}  비캐시/회 평균 {_k(g['freshMean'])}  출력/회 평균 {g['outputMean'] / 1e3:.1f}k  "
+                       f"총합 {g['totalSum'] / 1e6:.1f}M")
+        if w['lanes']:
+            out.append('  lane별: 호출수(회당) · 총토큰 평균 · 비캐시 평균 · 총합')
+            for lab, x in w['lanes'].items():
+                out.append(f"    {lab:20} {x['calls']:4} ({x['callsPerGate']:.2f}) {_k(x['totalMean']):>7} {_k(x['freshMean']):>6}  "
+                           f"{x['totalSum'] / 1e6:5.1f}M")
+    for c in res['changes']:
+        out.append(f"\n변화 {c['from']} → {c['to']}: " + ' · '.join(f'{lab} {_pct(c[k])}' for k, lab in CHANGE_KEYS))
+    return '\n'.join(out)
+
+
+def _date(s):
+    return dt.datetime.strptime(s, '%Y-%m-%d').replace(tzinfo=KST)
+
+
+def _args(argv):
+    ap = argparse.ArgumentParser(description='게이트 1회당 하위 에이전트 토큰 측정 (워크플로 전사)')
+    ap.add_argument('--window', action='append', default=[], metavar='NAME:START:END')
+    ap.add_argument('--since', metavar='YYYY-MM-DD')
+    ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('--labels', action='store_true')
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    a = _args(argv)
+    try:
+        lanes, aux = gate_labels()
+    except (OSError, RuntimeError) as e:
+        print(f'게이트 에이전트 집합을 못 정했다: {e}', file=sys.stderr)
+        return 2
+    if a.labels:
+        print(json.dumps({'lanes': sorted(lanes), 'auxiliary': sorted(aux), 'historical': list(HISTORICAL_LABELS)}))
+        return 0
+    if bool(a.window) == bool(a.since):
+        print('--window(반복 가능) 또는 --since 중 하나만 준다', file=sys.stderr)
+        return 2
+    try:
+        if a.since:
+            wins = [(f'since {a.since}', _date(a.since), dt.datetime.now(KST))]
+        else:
+            wins = []
+            for w in a.window:
+                name, s, e = w.rsplit(':', 2)
+                if not name or _date(e) <= _date(s):
+                    raise ValueError(w)
+                wins.append((name, _date(s), _date(e)))
+    except ValueError as e:
+        print(f'구간 형식이 틀렸다 (NAME:YYYY-MM-DD:YYYY-MM-DD, START < END): {e}', file=sys.stderr)
+        return 2
+    runs, skipped = collect(a.root, lanes | aux)
+    windows = [summarize(runs, *w) for w in wins]
+    res = {'denominator': DENOMINATOR, 'root': a.root, 'runs': len(runs), 'skipped': dict(skipped),
+           'windows': windows, 'changes': changes(windows)}
+    print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else report(res))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
