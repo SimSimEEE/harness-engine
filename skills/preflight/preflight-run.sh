@@ -566,11 +566,12 @@ if pf_fast_eligible "$mode" ${cls_args[@]+"${cls_args[@]}"} \
     exit $?
 fi
 
-# 커밋 게이트 리뷰 결과 재사용 판정 — tests-evidence.py review_reuse_check 하나다(CONTRACT: review-reuse-is-one-function). 기록 단계가 같은
-#  함수를 다시 돌린다. 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
+# 커밋 게이트 리뷰 결과 재사용 판정 — 조건은 tests-evidence.py review_reuse_check 하나이고(CONTRACT: review-reuse-is-one-function) 기록 단계가
+#  같은 함수를 다시 돌린다. prepare 는 여기에 prior-findings 하나만 더한다(아래). 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
 #  판정은 관측 로그 event review-reuse 로 남긴다(code-reviewer 를 고른 분류만 — lane-cache-measure.py 가 센다). 로그 실패는 넘어간다.
 #  직전 라운드(--prior)에 code-reviewer 지적이 있으면 재사용하지 않는다(prior-findings) — PR 라운드에서 리뷰어가 낸 지적을 커밋 게이트 PASS 로
-#  덮지 않는다. 기록 단계는 재사용 표시가 없는 lane 을 다시 계산하지 않으므로 이 조건은 prepare 에만 둔다.
+#  덮지 않는다. 기록 단계는 이 조건을 다시 계산하지 않는다 — 직전 라운드 지적은 호출자가 주는 값(--prior·args.priorFindings)뿐이라 신뢰할
+#  출처가 없다. 그래서 메인이 --prior 를 빠뜨리거나 재사용 표시를 직접 실으면 이 조건은 우회된다(DECISIONS.md 같은 절 「한계」). prior 를 못 읽으면 재사용하지 않는다.
 review_gate() {
     TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" "$4" <<'PY'
 import json, os, subprocess, sys, time
@@ -585,8 +586,8 @@ if not isinstance(rc, dict):
     rc = {'used': False, 'reason': 'checker-failed', 'detail': (p.stderr or '').strip()[-200:]}
 try:
     prior = [k for k in json.load(open(priorf)) if isinstance(k, str) and k.startswith('code-reviewer:')] if os.path.isfile(priorf) else []
-except (OSError, ValueError, TypeError):
-    prior = []
+except (OSError, ValueError, TypeError) as e:
+    prior = [f'(읽기 실패: {e})']
 if rc.get('used') and prior:
     rc = {'used': False, 'reason': 'prior-findings', 'detail': f'직전 라운드에 code-reviewer 지적 {len(prior)}건이 있다 — 리뷰어가 다시 본다'}
 rc['forRunNonce'] = cls.get('runNonce')

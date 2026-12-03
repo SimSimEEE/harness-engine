@@ -1235,6 +1235,8 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
     참고를 영수증에 남겨 다시 싣는 확장은 적중률을 본 뒤 정한다.
   - 직전 라운드(`--prior`)에 code-reviewer 지적이 없다(`prior-findings`). PR 라운드에서 리뷰어가 FAIL 을 낸 뒤 다음 라운드가 커밋 게이트 PASS 를 재사용하면
     그 지적이 다시 보지 않은 채 사라진다. prepare(`review_gate`)만 보는 조건이다 — 재사용하지 않으면 리뷰어가 돌고 기록 단계는 재사용 표시만 다시 계산한다.
+    **한계**: 기록 단계는 이 조건을 다시 계산하지 않는다 — 직전 라운드 지적은 호출자가 주는 값(`--prior`·`args.priorFindings`)뿐이라 기록 단계가 믿을 출처가
+    없다. 메인이 `--prior` 를 빠뜨리거나 재사용 표시를 직접 실으면 우회된다. prior 파일을 못 읽으면 재사용하지 않는다(fail-closed).
   - 리뷰 키가 같다 — 세 부분이다.
     - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
       `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),
