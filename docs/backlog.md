@@ -960,6 +960,18 @@ grep -n 'hj.exists()' make-harness-view.sh                                    # 
 `git commit` 의 `-m`/`-F` 값 등 화이트리스트). 그 밖의 자리에 커밋 글이 있으면 거부한다. 「형태 차단은 열거 방향이 틀렸다」 와 같은 결론이다.
 **먼저 셀 것**: 관측 로그의 `commit-multiple`·`commit-git-env`·`commit-nested-shell` 거부 수(머지 뒤 일주일) — 과탐(1·2)이 얼마나 막는지.
 
+**실측 (2026-12-03, 머지 11-27 22:34 KST 뒤 6일, 한 개발 머신)**: 세 사유 거부 6건 — 설치본 확인용 시험 3건(머지 직후 같은 분)을 빼면 작업 중 3건,
+모두 `commit-multiple` 이다. `commit-git-env`·`commit-nested-shell` 의 작업 중 거부는 0, 갈래 2(문장 범위) 0.
+- 2건: 임시 픽스처 레포에 커밋을 여러 번 하는 한 줄 스크립트. 거부 문구가 안내하는 "스크립트는 파일로" 대상이다(다른 레포 커밋 위험은 없었다).
+- 1건: 테스트 파일을 쓰는 히어독 본문에 픽스처의 커밋 글이 든 경우 — 갈래 1 과탐.
+- 분모: 같은 기간 세션 전사에서 커밋 호출 글이 든 Bash 호출 229건(통과는 관측 로그에 남지 않아 전사에서 셌다) — 거부율 3/229.
+- 판단: 과탐 1건·의도된 거부 2건이라 방향 전환(화이트리스트)을 서두를 근거가 없다. 열어 두고, 과탐이 주 3건을 넘으면 다시 본다.
+
+```
+$ python3 -c 'import json,os,datetime as D;M=D.datetime(2026,11,27,13,34,22,tzinfo=D.timezone.utc).timestamp();R=("commit-multiple","commit-git-env","commit-nested-shell");print(sum(1 for l in open(os.path.expanduser("~/.claude/preflight-log.jsonl")) if (d:=json.loads(l)).get("event")=="hook" and d.get("outcome")=="denied" and d["ts"]>=M and d.get("reason") in R))'
+6
+```
+
 2026-11-26.
 
 ### 기록 에이전트 미실행 비율을 다시 잰다 (#37 후속)
