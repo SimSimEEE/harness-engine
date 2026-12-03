@@ -1233,6 +1233,8 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   - 지적 0 — blocking(`blocking`)도 참고(`has-notes`)도 없다. 영수증은 lane 마다 status·reason 만 남기고 참고 내용(구조화 출력 원문)은 남기지 않는다.
     재사용 보고에 그 참고를 다시 실을 수 없으므로 참고가 있던 PASS 는 재사용하지 않도록 **좁혔다** — 기록 단계가 전사의 채택된 출력에서 지적 수만 센다.
     참고를 영수증에 남겨 다시 싣는 확장은 적중률을 본 뒤 정한다.
+  - 직전 라운드(`--prior`)에 code-reviewer 지적이 없다(`prior-findings`). PR 라운드에서 리뷰어가 FAIL 을 낸 뒤 다음 라운드가 커밋 게이트 PASS 를 재사용하면
+    그 지적이 다시 보지 않은 채 사라진다. prepare(`review_gate`)만 보는 조건이다 — 재사용하지 않으면 리뷰어가 돌고 기록 단계는 재사용 표시만 다시 계산한다.
   - 리뷰 키가 같다 — 세 부분이다.
     - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
       `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),

@@ -541,7 +541,7 @@ else:
     rv = json.load(open(kv['review'])) if kv.get('review') else None
     if rv and rv.get('used'):
         args['reviewReuse'] = {'nonce': rv['nonce'], 'forRunNonce': rv['forRunNonce'], 'receipt': rv.get('receipt')}
-    if rv and rv.get('reason') != 'not-selected':
+    if rv and 'code-reviewer' in (plan.get('selected') or []):
         out['reviewReuse'] = ({'used': True, 'fromNonce': rv['nonce']} if rv.get('used')
                               else {'used': False, 'reason': rv.get('reason'), 'detail': rv.get('detail')})
     out['args'] = args
@@ -569,10 +569,12 @@ fi
 # 커밋 게이트 리뷰 결과 재사용 판정 — tests-evidence.py review_reuse_check 하나다(CONTRACT: review-reuse-is-one-function). 기록 단계가 같은
 #  함수를 다시 돌린다. 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
 #  판정은 관측 로그 event review-reuse 로 남긴다(code-reviewer 를 고른 분류만 — lane-cache-measure.py 가 센다). 로그 실패는 넘어간다.
+#  직전 라운드(--prior)에 code-reviewer 지적이 있으면 재사용하지 않는다(prior-findings) — PR 라운드에서 리뷰어가 낸 지적을 커밋 게이트 PASS 로
+#  덮지 않는다. 기록 단계는 재사용 표시가 없는 lane 을 다시 계산하지 않으므로 이 조건은 prepare 에만 둔다.
 review_gate() {
-    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" <<'PY'
+    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" "$4" <<'PY'
 import json, os, subprocess, sys, time
-top, clsf, outf = sys.argv[1:4]
+top, clsf, outf, priorf = sys.argv[1:5]
 cls = json.load(open(clsf))
 p = subprocess.run(['python3', '-B', os.environ['TEV'], 'review-reuse-check', top], input=json.dumps(cls), capture_output=True, text=True)
 try:
@@ -581,8 +583,14 @@ except ValueError:
     rc = None
 if not isinstance(rc, dict):
     rc = {'used': False, 'reason': 'checker-failed', 'detail': (p.stderr or '').strip()[-200:]}
+try:
+    prior = [k for k in json.load(open(priorf)) if isinstance(k, str) and k.startswith('code-reviewer:')] if os.path.isfile(priorf) else []
+except (OSError, ValueError, TypeError):
+    prior = []
+if rc.get('used') and prior:
+    rc = {'used': False, 'reason': 'prior-findings', 'detail': f'직전 라운드에 code-reviewer 지적 {len(prior)}건이 있다 — 리뷰어가 다시 본다'}
 rc['forRunNonce'] = cls.get('runNonce')
-if rc.get('reason') != 'not-selected':
+if 'code-reviewer' in (cls.get('selected') or {}):
     try:
         rec = {'ts': int(time.time()), 'event': 'review-reuse', 'outcome': 'used' if rc.get('used') else 'not-used',
                'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
@@ -595,7 +603,7 @@ if rc.get('reason') != 'not-selected':
 json.dump(rc, open(outf, 'w'), ensure_ascii=False)
 PY
 }
-review_gate "$top" "$tmp/cls.json" "$tmp/review.json" \
+review_gate "$top" "$tmp/cls.json" "$tmp/review.json" "$tmp/prior.json" \
     || echo '{"used":false,"reason":"checker-failed","detail":"review_gate 실패"}' > "$tmp/review.json"
 
 dir="${PF_CLS_DIR:-$gd}"

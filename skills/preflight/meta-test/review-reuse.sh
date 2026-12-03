@@ -244,8 +244,36 @@ _rr5l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])
 
 # ── RR6 문서 — 흐름(SKILL.md)·결정(DECISIONS.md)에 새 계약이 있다
 _rr6=""
-for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
+for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
 for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘'; do
   grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _rr6="$_rr6 DEC:$_w"; done
 [ -z "$_rr6" ] && ok "RR6: 리뷰 재사용 흐름·스위치·사유·결정 근거(뒤집은 결정 표시)가 SKILL.md·DECISIONS.md 에 있다" \
   || ng "RR6: 문서에 빠진 것이 있다:$_rr6" "SKILL.md·DECISIONS.md"
+
+# ── RR7 관측·직전 라운드 — review-reuse 이벤트와 출력 reviewReuse 는 code-reviewer 를 고른 분류만 남긴다(고르지 않은 커밋 분류는
+#  review_reuse_check 가 not-pr 를 먼저 내도 남기지 않는다). 직전 라운드(--prior)에 code-reviewer 지적이 있으면 재사용 조건이 맞아도
+#  재사용하지 않는다(prior-findings) — PR 라운드 리뷰어의 지적을 커밋 게이트 PASS 로 덮지 않는다. 다른 lane 지적만 있으면 재사용한다.
+rrrepo "$RR/r7"
+rm -f "$RR/log7a.jsonl"
+PF_LOG="$RR/log7a.jsonl" TMPDIR="$TW/tmp" bash "$PFR" prepare "$RR/r7" commit > "$RR/c7.json" 2>"$RR/c7.err"; _rr7arc=$?
+_rr7a=$(_twq "$RR/c7.json" '"code-reviewer" in (d.get("selected") or []), "reviewReuse" in d')
+_rr7al=$(python3 -c 'import json,sys,os; p=sys.argv[1]; L=[json.loads(l) for l in open(p) if l.strip()] if os.path.exists(p) else []; print(sum(1 for e in L if e.get("event")=="review-reuse"), sum(1 for e in L if e.get("event")=="round"))' "$RR/log7a.jsonl" 2>"$T/py.err")
+[ "$_rr7arc" = 0 ] && [ "$_rr7a" = "False False" ] && [ "${_rr7al% *}" = 0 ] && [ "${_rr7al#* }" -gt 0 ] \
+  && ok "RR7: code-reviewer 를 고르지 않은 커밋 분류의 prepare 는 review-reuse 이벤트를 남기지 않고 출력에 reviewReuse 가 없다 (같은 로그에 round 이벤트는 있다)" \
+  || ng "RR7: 리뷰어를 고르지 않은 분류가 리뷰 재사용 관측을 남겼다 (rc=$_rr7arc · selected·출력 $_rr7a · review-reuse·round 이벤트 $_rr7al)$(_diag "$RR/c7.err")$(_diag "$T/py.err")" "rc 0 · False False · 0 >0"
+rrrestore
+printf '["code-reviewer:abc123","test-runner:def456"]\n' > "$RR/prior-cr.json"; printf '["test-runner:def456"]\n' > "$RR/prior-tr.json"
+rrprp(){ rm -f "$RR/log7.jsonl"; PF_LOG="$RR/log7.jsonl" TMPDIR="$TW/tmp" VAULT_EXEMPT="rr/r.git" \
+  bash "$PFR" prepare "$RR/r" pr --round=2 --prior="$1" > "$RR/pr7.json" 2>"$RR/pr7.err"; echo $?
+  _twq "$RR/pr7.json" '(d.get("reviewReuse") or {}).get("used"), (d.get("reviewReuse") or {}).get("reason"), "reviewReuse" in (d.get("args") or {})'
+  python3 -c 'import json,sys; print([(e.get("outcome"), e.get("reason")) for e in (json.loads(l) for l in open(sys.argv[1]) if l.strip()) if e.get("event")=="review-reuse"])' "$RR/log7.jsonl" 2>"$T/py.err"; }
+_rr7b=$(rrprp "$RR/prior-cr.json" | tr '\n' '|')
+rrrestore
+_rr7c=$(rrprp "$RR/prior-tr.json" | tr '\n' '|')
+rrrestore
+[ "$_rr7b" = "0|False prior-findings False|[('not-used', 'prior-findings')]|" ] \
+  && ok "RR7: 재사용 조건이 맞아도 직전 라운드(--prior)에 code-reviewer 지적이 있으면 재사용하지 않는다 — args.reviewReuse 없음 · 출력·로그 사유 prior-findings" \
+  || ng "RR7: 직전 라운드 리뷰어 지적이 있는데 재사용 판정이 다르다 ($_rr7b)$(_diag "$RR/pr7.err")$(_diag "$T/py.err")" "0|False prior-findings False|[('not-used', 'prior-findings')]|"
+[ "$_rr7c" = "0|True None True|[('used', None)]|" ] \
+  && ok "RR7: 대조 — 직전 라운드 지적이 다른 lane(test-runner) 것뿐이면 그대로 재사용한다 (args.reviewReuse · 로그 used)" \
+  || ng "RR7: 다른 lane 지적만 있는 직전 라운드에서 재사용하지 않았다 ($_rr7c)$(_diag "$RR/pr7.err")$(_diag "$T/py.err")" "0|True None True|[('used', None)]|"

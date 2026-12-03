@@ -641,6 +641,8 @@ LANE_INPUTS_FILE = 'claude-preflight.lane-inputs.json'   # classify.sh 가 그 �
 REVIEW_REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'plan-review', 'no-base', 'no-receipt', 'waived', 'receipt-not-pass',
                         'receipt-unverified', 'blocking', 'has-notes', 'no-lane-inputs', 'inputs-differ', 'engine-differs',
                         'review-inputs-differ')
+# review_reuse_check 밖에서 prepare(preflight-run.sh review_gate)가 더하는 사유 — 직전 라운드 code-reviewer 지적, 검사기 실패
+REVIEW_GATE_REASONS = ('prior-findings', 'checker-failed')
 
 
 def lane_inputs(repo, cls, lane):

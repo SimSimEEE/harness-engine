@@ -266,8 +266,10 @@ PR 게이트 prepare 는 code-reviewer 를 고른 분류면 같은 체크아웃�
 - 리뷰 키가 같다 — `d`(분류기 laneInputs 의 code-reviewer d: 기준+대상 blob·ENGINE_VERSION·리뷰어 정의 파일 — PR 범위 diff 가 커밋 게이트가 본 diff 와
   같을 때만 같다)(`no-lane-inputs`·`inputs-differ`) · 리뷰 엔진 코드(ENGINE_VERSION·preflight.js·receipt.sh·tests-evidence.py 내용 해시)(`engine-differs`) ·
   리뷰 지시 입력(`laneMeta.code-reviewer` 의 diffRange·forcedBy 밖 전부와 관례 문서 내용 해시)(`review-inputs-differ`).
+- 직전 라운드(`--prior`)에 code-reviewer 지적이 없다(`prior-findings`) — PR 라운드에서 리뷰어가 낸 지적을 커밋 게이트 PASS 로 덮지 않는다. 이 조건은
+  prepare(`review_gate`)만 본다 — 재사용 표시가 없는 lane 은 기록 단계가 다시 계산하지 않는다.
 
-하나라도 거짓이면 지금처럼 리뷰어가 돌고 `reviewReuse.reason` 이 그 조건이다. 판정은 관측 로그 `event: review-reuse` 에도 남는다(`lane-cache-measure.py` 의 `reviewReuse`).
+하나라도 거짓이면 지금처럼 리뷰어가 돌고 `reviewReuse.reason` 이 그 조건이다. 판정은 관측 로그 `event: review-reuse` 에도 남는다(code-reviewer 를 고른 분류만 — `lane-cache-measure.py` 의 `reviewReuse`).
 **끄는 스위치**: `PF_REVIEW_REUSE=0` 이면 재사용하지 않는다(기본은 켬). 기록 단계도 이 값을 보고 재사용 표시를 받지 않는다 — 실행을 더 하는 쪽으로만 움직인다.
 
 **`preflight-run.sh prepare` 의 출력(`action=workflow`)이 이 호출의 인자다** — `Workflow({ scriptPath: <출력의 scriptPath>, args: <출력의 args> })`.
