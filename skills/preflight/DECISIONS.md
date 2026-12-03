@@ -1087,7 +1087,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   읽지 않고 test-runner 선택만 본다. 거부 안내 "에이전트 경로는 PF_TESTS=agent 로 분류할 때만이다" 는 FALLBACK 안내로 바꿨다.
   `preflight.js` 에는 모드 전용 분기가 없었다 — `args.tests` 가 없을 때 test-runner 에이전트가 도는 분기는 FALLBACK 이 쓴다.
 - **병행 기간을 채우지 않았다**: 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」 는 스위치를 "한 릴리스 병행" 으로 남겼다. 그 릴리스를
-  기다리지 않고 지웠다. 근거: 이 키를 쓰는 프로필은 엔진 `profiles/` 0개, 오버레이(lemon-claude-config) `profiles/` 7개 중 0개
+  기다리지 않고 지웠다. 근거: 이 키를 쓰는 프로필은 엔진 `profiles/` 0개, 오버레이 `profiles/` 7개 중 0개
   (`grep -rln 'testsMode\|PF_TESTS' <오버레이>` 결과 없음). 상시 사용처는 meta-test `lib.sh` 의 `export PF_TESTS=agent` 하나였고, 그것이
   스위트 대부분을 옛 경로의 기록 단계에 묶어 두고 있었다. 사람이 `PF_TESTS=agent` 로 분류한 횟수는 재지 못했다 — 관측 로그가 모드를 남기지 않는다.
 - **FALLBACK 은 남는다**: 결정론 실행기가 러너를 정하지 못한 레포(예: `scripts.test` 가 `make check`)는 판정을 낼 수 없다 — 그때 after-tests 가
