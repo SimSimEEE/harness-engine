@@ -1271,3 +1271,11 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `classify.sh`(laneInputs 사이드카), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse), `preflight.js`(loadReviewReuse·합성·표시),
   `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR6), SKILL.md § 1·§ 2·§ 4·관측 로그,
   `docs/backlog.md`.
+
+### UTF-8 로캘에서 `$name→` 가 set -u 를 죽인다
+
+- **증상**: UTF-8 로캘의 bash 3.2(macOS /bin/bash)는 `$name` 바로 뒤의 멀티바이트 문자 바이트를 변수명으로 읽는다. `set -u` 아래에서
+  `LC_ALL=en_US.UTF-8 bash -c 'set -u; a=1; echo "x $a→y"'` 가 `a�: unbound variable` 로 죽는다(LC_ALL=C 에선 멀쩡해서 놓친다).
+- **조치**: 실행되는 3곳(tests-reuse.sh 128·166, tests-wire.sh 395)을 `${name}` 으로 감쌌다. 주석의 `$T·` 는 실행되지 않아 그대로 둔다.
+  형태 가드(engine.sh — 그 꼴 0곳, 자기시험 2곳)를 더했다. pipefail 가드와 달리 파일을 가리지 않는다(set -u 는 항상 걸린다).
+  바이트 검사는 `LC_ALL=C grep` 으로 고정해 호출자 로캘과 무관하다.

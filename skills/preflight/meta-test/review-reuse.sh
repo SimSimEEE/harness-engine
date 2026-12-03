@@ -137,7 +137,7 @@ rrrestore
 # ── RR3 재사용하지 않는 조건 — 하나라도 거짓이면 args.reviewReuse 가 없고(리뷰어가 돈다) reviewReuse.reason 에 사유를 단다.
 _rr3=""
 rrcase(){ local want="$1" expr="$2"; shift 2; rrrestore; [ -n "$expr" ] && rrmut "$expr"; rrpr "$RR/r" "$@" >/dev/null
-  local got; got=$(rrreason); [ "$got" = "False $want False" ] || _rr3="$_rr3 [$want≠$got]"; }
+  local got; got=$(rrreason); [ "$got" = "False $want False" ] || _rr3="$_rr3 [${want}≠$got]"; }
 rrcase disabled "" PF_REVIEW_REUSE=0
 rrcase no-receipt "e = None"
 rrcase waived "e['lanes']['code-reviewer'] = {'status': 'PASS', 'waived': True, 'originalStatus': 'WARNING', 'reason': 'ok'}"
@@ -172,7 +172,7 @@ c = json.load(open(sys.argv[1])); exec(sys.argv[2])
 print(json.loads(subprocess.run(['python3', sys.argv[3], 'review-reuse-check', sys.argv[4]], input=json.dumps(c), capture_output=True, text=True).stdout).get('reason'))
 PY
 )
-  [ "$_g" = "$_w" ] || _rr3="$_rr3 [$_w≠$_g]"
+  [ "$_g" = "$_w" ] || _rr3="$_rr3 [${_w}≠$_g]"
 done
 # 리뷰 지시 입력의 관례 문서는 경로가 같아도 내용이 바뀌면 다르다 · diffRange·forcedBy 는 지시 입력이 아니다(모드가 정하는 값)
 printf 'rule a\n' > "$RR/conv.md"
@@ -203,7 +203,7 @@ rrlanes(){ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["code-revie
 _rr4l=$(rrlanes "$CRN")
 _rr4=""
 rrrcase(){ local want="$1" expr="$2" lanes="$3" tx="${4:-}"; shift 4 2>/dev/null || shift $#; rrrestore; rrpr "$RR/r" >/dev/null; [ -n "$expr" ] && rrmut "$expr"
-  local got; got=$(rrrec "$RR/r" "$lanes" "$tx" "$@"); [ "$got" = "$want" ] || _rr4="$_rr4 [$want≠$got]"; }
+  local got; got=$(rrrec "$RR/r" "$lanes" "$tx" "$@"); [ "$got" = "$want" ] || _rr4="$_rr4 [${want}≠$got]"; }
 rrrcase "('recorded', None, None)" "" "$_rr4l"
 rrrcase "('refused', 'review-reuse-invalid', 'has-notes')" "e['procedure']['reviewReuse']['findings'] = 2" "$_rr4l"
 rrrcase "('refused', 'review-reuse-invalid', 'no-receipt')" "e = None" "$_rr4l"
