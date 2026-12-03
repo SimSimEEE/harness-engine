@@ -17,7 +17,7 @@
 #   scriptPath 는 심링크를 푼 preflight.js 다. PF_CLS_DIR 가 있으면 그 폴더에 복사한 사본이다(Workflow 가 읽을 수 있는 자리).
 #   분류의 snapshot.checkout 이 참이면 args 에 snapshots·snapshotError 가 더해진다(아래 snapshots 와 같은 값).
 #     {"action":"run-tests","nonce","startCmd","waitCmd","afterCmd","selected","summary","next"}
-#       test-runner 가 선택됐고 분류가 결정론 모드(laneMeta.test-runner.testsMode=deterministic)면 워크플로 대신 이것을 낸다.
+#       test-runner 가 선택된 분류면 워크플로 대신 이것을 낸다(에이전트 경로로 바로 가는 스위치는 없다 — FALLBACK 은 after-tests 가 낸다).
 #       세 명령은 tests-evidence.py cmds 의 정본 문자열 그대로다(기록 단계가 전사에서 글자 그대로 찾는다). 메인은 startCmd 를 한 번,
 #       waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 반복하고, afterCmd 로 다음 행동을 받는다. 스냅숏·워크플로 인자는
 #       <공통 gitdir>/claude-preflight.tests/<nonce>.{snapshots,prepare}.json 에 둔다(after-tests 가 읽는다).
@@ -38,7 +38,7 @@
 #   결과가 아직 없거나 prepare 가 시작한 nonce 가 아니거나 분류가 그 뒤 바뀌었으면 stdout 없이 exit 2.
 # usage: preflight-run.sh gate-args <repo> <classify.sh 인자…>
 #   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — SKILL.md pf_gate_args 와 같은 출력.
-#   결정론 모드로 test-runner 를 고른 분류면 exit 2 — 그 분류는 run-tests 를 거쳐야 하므로 prepare 로 돌린다.
+#   test-runner 를 고른 분류면 exit 2 — 그 분류는 run-tests 를 거쳐야 하므로 prepare 로 돌린다.
 # usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>
 #   분류의 snapshot 이 요구하는 체크아웃(target · baseline · mutation)을 snapshot.sh create 로 만들고 등록한다.
 #   stdout: {"snapshots":{role:{path,tree,runNonce}}, "snapshotError"?:<첫 실패 사유>} — 대조를 통과한 것만 snapshots 에 싣는다.
@@ -113,11 +113,11 @@ sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\n')
 PY
 }
 
-# 결정론 모드로 test-runner 를 골랐나 — 1 이면 run-tests 를 거친다(classify.sh CONTRACT: tests-mode-in-classification).
+# test-runner 를 골랐나 — 1 이면 run-tests 를 거친다(classify.sh CONTRACT: no-tests-mode-switch). 에이전트 경로는 FALLBACK 뿐이다.
 tests_det() {
     python3 -c 'import json,sys
-c=json.load(open(sys.argv[1])); t=(c.get("laneMeta") or {}).get("test-runner") or {}
-print(1 if "test-runner" in (c.get("selected") or {}) and t.get("testsMode") == "deterministic" else 0)' "$1"
+c=json.load(open(sys.argv[1]))
+print(1 if "test-runner" in (c.get("selected") or {}) else 0)' "$1"
 }
 
 # 결과 자리 정리 — PF_TESTS_MAX_AGE 초(기본 24시간) 지난 <nonce> 디렉터리와 <nonce>.*.json. 실행 한도(PF_TEST_DEADLINE 기본 30분)보다
@@ -405,7 +405,7 @@ gate-args)
     top=$(git -C "$repo" rev-parse --show-toplevel) || exit 1
     "$P/snapshot.sh" reap "$top" "--older-than=${PF_SNAP_MAX_AGE:-86400}" >&2   # prepare 와 같은 정리(아래 prepare 주석)
     classify_once "$repo" "$@" || exit $?
-    [ "$(tests_det "$tmp/cls.json")" = 1 ] && { echo "결정론 모드로 test-runner 를 고른 분류다 — gate-args 가 아니라 prepare 로 돌려라(run-tests 를 거친다)" >&2; exit 2; }
+    [ "$(tests_det "$tmp/cls.json")" = 1 ] && { echo "test-runner 를 고른 분류다 — gate-args 가 아니라 prepare 로 돌려라(run-tests 를 거친다)" >&2; exit 2; }
     python3 "$P/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}" > "$tmp/keys.json" || exit $?
     # 스냅숏도 prepare 와 같이 싣는다 — 이 경로로 만든 args 에 스냅숏이 없으면 체크아웃이 필요한 lane 이 ERROR 다.
     make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
@@ -510,7 +510,7 @@ fi
 make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
     || { echo "스냅숏 단계를 실행하지 못했다 — args 를 만들지 않는다: $(tail -2 "$tmp/snap.err")" >&2; exit 1; }
 if [ "$(tests_det "$tmp/cls.json")" = 1 ]; then
-    # 결정론 모드 — 워크플로 인자는 상태 파일에 두고 run-tests 행동을 낸다. 워크플로는 after-tests 가 낸다.
+    # test-runner 를 골랐다 — 워크플로 인자는 상태 파일에 두고 run-tests 행동을 낸다. 워크플로는 after-tests 가 낸다.
     emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
         "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" > "$tmp/wf.json" || exit 1
     tests_gate plan "$top" "$tmp/cls.json" "$tmp/wf.json" "$dir" \

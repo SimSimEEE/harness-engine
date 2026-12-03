@@ -41,9 +41,9 @@ MT_ALL="$T/meta-test.all.sh"; cat "${MT_FILES[@]}" > "$MT_ALL"
 # 스위트 **전체**를 실 로그에서 격리한다. 개별 단언이 자기 PF_LOG 를 지정하는 것은 그대로 동작한다.
 # 줄마다 붙이는 방식은 절 안에서 절반만 적용돼 fixture 이벤트가 실 로그에 쌓였다 (실측 47/436).
 export PF_LOG="$T/pf.jsonl"
-# test-runner 실행 방식 — 스위트 대부분은 에이전트 경로(한 릴리스 병행)의 기록 단계를 본다. 결정론 기본값(PF_TESTS 없음)의
-#  prepare·run-tests·after-tests·기록 연결은 meta-test/tests-wire.sh 가 이 값을 비우고 본다(DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」).
-export PF_TESTS=agent
+# 옛 test-runner 스위치 PF_TESTS 는 없어졌고, 환경에 남아 있으면 분류가 exit 2 로 멈춘다(classify.sh CONTRACT no-tests-mode-switch).
+#  호출 셸에 남은 값이 스위트 전체의 분류를 멈추지 않게 지운다 — 그 거부 자체는 tests-wire.sh TW1 이 따로 본다.
+unset PF_TESTS
 # vault 대기 목록도 같다 — PR 게이트 기록이 등록 레포의 드리프트를 ~/.claude/vault-queue 에 적재한다.
 export PF_VAULT_QUEUE_DIR="$T/vault-queue"
 pass=0; fail=0
@@ -117,6 +117,67 @@ echo one > a.txt; git add a.txt; git commit -qm init
 
 G="com""mit"
 CL="$HOME/.claude/skills/preflight/classify.sh"
+
+# CONTRACT: suite-transcripts-isolated
+# 전사 루트(CLAUDE_CONFIG_DIR/projects)도 스위트 안에 둔다 — 기록의 결정론 실행 증거 검증(tests-evidence.py)은 전사 디렉터리를
+#  못 받으면 그 루트의 최근 전사를 찾는다. 실 ~/.claude/projects 를 읽거나(남의 세션) 거기에 쓰지 않게 한다. agents 는 설치본 그대로
+#  보인다(분류의 lane 캐시 키가 정의 파일을 해시한다). 개별 단언이 자기 CLAUDE_CONFIG_DIR 를 주는 것은 그대로 동작한다.
+export CLAUDE_CONFIG_DIR="$T/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR/projects"
+ln -s "$HOME/.claude/agents" "$CLAUDE_CONFIG_DIR/agents"
+
+# FALLBACK 증거 — 에이전트 경로(test-runner 를 에이전트가 돈) 기록의 전제를 만든다. test-runner 를 고른 분류의 표시 없는 기록은
+#  그 nonce 의 결정론 실행이 FALLBACK(러너 미정)으로 끝난 증거가 있을 때만 받는다(receipt.sh CONTRACT tests-marker-required).
+#  에이전트 전사로 재는 기록 단계 단언(순서·suite-not-run·QA·승격 등)이 그 경로를 보도록, 실행기를 돌리는 대신 결과 자리와
+#  메인 세션 전사를 실제 실행과 같은 꼴로 만든다 — 실제 FALLBACK 실행의 끝-대-끝은 tests-wire.sh TW11 이 본다.
+#  인자: <repo> [분류: 파일 경로(@ 허용)·JSON·빈 값=artifact] [전사 디렉터리]. test-runner 를 안 고른 분류·이미 결과가 있는 nonce 는 건드리지 않는다.
+#  전사: 전사 디렉터리가 워크플로 꼴(<s>/subagents/workflows/wf_*)이면 <s>.jsonl 에 잇고, 아니면 $CLAUDE_CONFIG_DIR/projects/pf-fallback/<nonce>.jsonl.
+fb_ev(){ python3 - "$1" "${2:-}" "${3:-}" "$HOME/.claude/skills/preflight/tests-evidence.py" <<'FBPY' 2>>"$T/fb.err"
+import hashlib, json, os, subprocess, sys, time
+repo, cin, tdir, tev = sys.argv[1:5]
+if cin.strip().startswith('{'):
+    raw = cin
+else:
+    p = cin[1:] if cin.startswith('@') else cin
+    if not p:
+        gd = subprocess.run(['git', '-C', repo, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True).stdout.strip()
+        p = os.path.join(gd, 'claude-preflight.classify.json')
+    raw = open(p).read()
+cls = json.loads(raw)
+if 'test-runner' not in (cls.get('selected') or {}):
+    sys.exit(0)
+n = cls['runNonce']
+cm = json.loads(subprocess.run(['python3', tev, 'cmds', repo, n], capture_output=True, text=True, check=True).stdout)
+rd = cm['resultDir']
+if os.path.exists(os.path.join(rd, 'result.json')):
+    sys.exit(0)
+os.makedirs(rd, exist_ok=True)
+craw = json.dumps(cls, ensure_ascii=False).encode()
+open(os.path.join(rd, 'classification.json'), 'wb').write(craw)
+suites = [{'name': s.get('name'), 'marker': s.get('marker'), 'exit': None}
+          for s in (((cls.get('laneMeta') or {}).get('test-runner') or {}).get('suites') or []) if isinstance(s, dict)]
+res = {'runNonce': n, 'tree': (cls.get('snapshot') or {}).get('tree'), 'classificationSha256': hashlib.sha256(craw).hexdigest(),
+       'status': 'FALLBACK', 'runner': {'kind': 'undetermined'}, 'suites': suites, 'findings': []}
+rb = json.dumps(res, ensure_ascii=False).encode()
+open(os.path.join(rd, 'result.json'), 'wb').write(rb)
+done = f'pf-tests-done nonce={n} status=FALLBACK exit=1 sha256={hashlib.sha256(rb).hexdigest()}'
+wf = os.path.realpath(tdir) if tdir else ''
+parts = wf.split(os.sep)
+if tdir and len(parts) >= 4 and parts[-1].startswith('wf_') and parts[-2] == 'workflows' and parts[-3] == 'subagents':
+    path = os.sep.join(parts[:-3]) + '.jsonl'
+else:
+    path = os.path.join(os.environ['CLAUDE_CONFIG_DIR'], 'projects', 'pf-fallback', n + '.jsonl')
+os.makedirs(os.path.dirname(path), exist_ok=True)
+iso = lambda s: time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time() - s)) + '.100Z'
+use = lambda s, i, c: {'type': 'assistant', 'timestamp': iso(s), 'message': {'role': 'assistant', 'content': [
+    {'type': 'tool_use', 'id': i, 'name': 'Bash', 'input': {'command': c, 'description': 'x'}}]}}
+out = lambda s, i, t: {'type': 'user', 'timestamp': iso(s), 'toolUseResult': {'stdout': t, 'stderr': '', 'interrupted': False},
+    'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': i, 'content': t, 'is_error': False}]}}
+with open(path, 'a') as f:
+    for r in (use(30, f'fbs{n}', cm['start']), out(29, f'fbs{n}', f'pf-tests-started nonce={n}'),
+              use(25, f'fbw{n}', cm['wait']), out(24, f'fbw{n}', done)):
+        f.write(json.dumps(r, ensure_ascii=False) + '\n')
+FBPY
+}
 reclassify(){ "$CL" "$repo" "$G" >/dev/null 2>&1; }
 # 이 레포의 변경은 .txt 뿐이라 분류가 고르는 lane 은 secret-scanner 하나다.
 LANE=secret-scanner

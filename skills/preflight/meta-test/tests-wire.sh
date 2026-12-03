@@ -2,11 +2,10 @@
 # meta-test — 결정론 테스트 실행을 게이트에 잇기: prepare 의 run-tests 행동 · after-tests(workflow·tests-failed·FALLBACK) ·
 #  preflight.js 의 합성 test-runner lane · 기록(receipt.sh)의 표시 요구 · 스냅숏·결과 정리.
 # meta-test.sh 가 source 한다 — lib.sh 의 ok·ng·_diag·_pytb·$T·$R·$CL·$G 를 쓴다. 순서의 정본은 meta-test.sh 머리말이다.
-# lib.sh 가 스위트 전체에 PF_TESTS=agent 를 건다 — 이 파일은 그것을 비워 기본값(결정론)을 보고, 끝에서 되돌린다.
-# 근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」.
+# 에이전트 경로를 고르는 스위치(PF_TESTS·프로필 testsMode)는 없다 — 에이전트는 러너를 못 정한 FALLBACK 에서만 돈다(TW1·TW11).
+# 근거는 DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」·2026-12-02 「에이전트 모드 스위치 제거」.
 
 echo "== 결정론 테스트 실행을 게이트에 잇기 (prepare run-tests · after-tests · 합성 lane · 표시 요구) =="
-_tw_saved="${PF_TESTS-__unset__}"; unset PF_TESTS
 TW="$T/tw"; rm -rf "$TW"; mkdir -p "$TW/tmp"
 PFR="$HOME/.claude/skills/preflight/preflight-run.sh"
 TEVW="$HOME/.claude/skills/preflight/tests-evidence.py"
@@ -98,27 +97,29 @@ fn(a, agent, parallel, () => {}, () => {}, workflow).then(r => {
 ZJ
 twjs(){ node "$TW/stub.cjs" "$PJT" "$1" > "$TW/js.out" 2>"$TW/js.err"; }
 
-# ── TW1 모드 선택 — 기본은 결정론, PF_TESTS=agent·프로필 testsMode: agent 면 에이전트. 틀린 값은 분류하지 않는다.
+# ── TW1 스위치 없음 — test-runner 를 고른 분류는 실행 방식 필드를 싣지 않는다(언제나 run-tests). 옛 스위치 PF_TESTS 가 환경에 있으면
+#  값과 상관없이 분류하지 않고(exit 2 · 출력 없음 · 안내), 프로필의 testsMode 키는 없어진 키로 프로필 적재 실패(exit 3)다.
+#  조용히 무시하면 설정한 사람이 에이전트 경로로 돈다고 믿는다(DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」).
 twrepo "$TW/r"
 "$CL" "$TW/r" "$G" > "$TW/c1.json" 2>"$TW/c1.err"
-PF_TESTS=agent "$CL" "$TW/r" "$G" > "$TW/c2.json" 2>"$TW/c2.err"
-PF_TESTS=bogus "$CL" "$TW/r" "$G" > "$TW/c3.json" 2>"$TW/c3.err"; _tw1rc=$?
-_tw1=$(python3 -c 'import json,sys
-f=lambda p: (lambda t: (t.get("testsMode"), t.get("testsModeBasis")))(json.load(open(p))["laneMeta"]["test-runner"])
-print(f(sys.argv[1]), f(sys.argv[2]))' "$TW/c1.json" "$TW/c2.json" 2>"$T/py.err")
-[ "$_tw1" = "('deterministic', 'default') ('agent', 'PF_TESTS')" ] && [ "$_tw1rc" = 2 ] && [ ! -s "$TW/c3.json" ] \
-  && ok "TW1: test-runner 실행 방식은 기본 deterministic, PF_TESTS=agent 면 agent 다 (분류 laneMeta 에 근거와 함께) · 틀린 PF_TESTS 는 exit 2" \
-  || ng "TW1: 모드 선택이 다르다 ($_tw1 rc=$_tw1rc)$(_diag "$T/py.err")" "('deterministic', 'default') ('agent', 'PF_TESTS') · exit 2"
+PF_TESTS=agent "$CL" "$TW/r" "$G" > "$TW/c2.json" 2>"$TW/c2.err"; _tw1rca=$?
+PF_TESTS=deterministic "$CL" "$TW/r" "$G" > "$TW/c3.json" 2>"$TW/c3.err"; _tw1rcd=$?
+_tw1=$(_twq "$TW/c1.json" '"test-runner" in d["selected"], sorted({"testsMode", "testsModeBasis"} & set(d["laneMeta"]["test-runner"]))')
+[ "$_tw1" = "True []" ] && [ "$_tw1rca" = 2 ] && [ "$_tw1rcd" = 2 ] && [ ! -s "$TW/c2.json" ] && [ ! -s "$TW/c3.json" ] \
+  && grep -qF '없어진 스위치' "$TW/c2.err" && grep -qF 'unset PF_TESTS' "$TW/c2.err" \
+  && ok "TW1: test-runner 분류에 실행 방식 필드가 없다 · PF_TESTS 가 환경에 있으면 값과 상관없이 exit 2 · 출력 없음 · 지우라는 안내" \
+  || ng "TW1: 스위치 처리가 다르다 ($_tw1 rc=$_tw1rca/$_tw1rcd)$(_diag "$TW/c2.err")$(_diag "$T/py.err")" "True [] · exit 2 둘 · 출력 없음 · 안내"
 _tw_ev=$(head -n 1 "$HOME/.claude/skills/preflight/ENGINE_VERSION" | tr -d '[:space:]')
 mkdir -p "$TW/ov/profiles/acme"; git -C "$TW/r" remote add origin git@github.com:Acme/Wire.git
 printf '{"repo":"Acme/Wire","category":"shell-tool","engineVersion":"%s","adjustments":[],"testsMode":"agent"}\n' "$_tw_ev" > "$TW/ov/profiles/acme/wire.json"
-_tw1p=$(PF_OVERLAY_DIR="$TW/ov" "$CL" "$TW/r" "$G" 2>"$TW/c4.err" | python3 -c 'import json,sys; t=json.load(sys.stdin)["laneMeta"]["test-runner"]; print(t["testsMode"], t["testsModeBasis"])' 2>"$T/py.err")
-printf '{"repo":"Acme/Wire","category":"shell-tool","engineVersion":"%s","adjustments":[],"testsMode":"fast"}\n' "$_tw_ev" > "$TW/ov/profiles/acme/wire.json"
 PF_OVERLAY_DIR="$TW/ov" "$CL" "$TW/r" "$G" > "$TW/c5.json" 2>"$TW/c5.err"; _tw1prc=$?
+printf '{"repo":"Acme/Wire","category":"shell-tool","engineVersion":"%s","adjustments":[]}\n' "$_tw_ev" > "$TW/ov/profiles/acme/wire.json"
+_tw1p=$(PF_OVERLAY_DIR="$TW/ov" "$CL" "$TW/r" "$G" 2>"$TW/c4.err" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(c["profile"]["path"], sorted(c["profile"]), "testsMode" in c["laneMeta"]["test-runner"])' 2>"$T/py.err")
 git -C "$TW/r" remote remove origin
-[ "$_tw1p" = "agent profile profiles/acme/wire.json" ] && [ "$_tw1prc" = 3 ] && grep -q 'testsMode' "$TW/c5.err" \
-  && ok "TW1: 프로필 testsMode: agent 면 agent(근거 프로필 경로) · 목록 밖 testsMode 는 프로필 적재 실패(exit 3)" \
-  || ng "TW1: 프로필 testsMode 처리가 다르다 ($_tw1p rc=$_tw1prc)$(_diag "$TW/c5.err")" "agent profile profiles/acme/wire.json · exit 3"
+[ "$_tw1prc" = 3 ] && [ ! -s "$TW/c5.json" ] && grep -qF 'testsMode 는 없어진 키' "$TW/c5.err" \
+  && [ "$_tw1p" = "profiles/acme/wire.json ['adjustments', 'engineVersion', 'path', 'repo'] False" ] \
+  && ok "TW1: 프로필 testsMode 는 없어진 키로 적재 실패(exit 3 · 그 키를 지우라는 안내) · 키 없는 프로필은 그대로 적재된다" \
+  || ng "TW1: 프로필 testsMode 처리가 다르다 (rc=$_tw1prc · $_tw1p)$(_diag "$TW/c5.err")$(_diag "$T/py.err")" "exit 3 · 안내 · profiles/acme/wire.json [...] False"
 
 # ── TW2 prepare(결정론) — 워크플로 대신 run-tests 행동. 세 명령은 tests-evidence.py cmds 의 정본 문자열 그대로이고,
 #  --snapshots 자리에 스냅숏 파일이, 같은 자리에 after-tests 가 읽을 상태 파일이 있다. gate-args 는 이 분류를 거부한다.
@@ -213,11 +214,19 @@ _tw6r=$(_twq "$(git -C "$TW/r" rev-parse --absolute-git-dir)/claude-preflight.js
   && ok "TW6: prepare → start·wait → after-tests → 합성 lane 의 receiptLanes 와 메인 세션 전사로 기록된다 (testsEvidence via run-tests)" \
   || ng "TW6: 결정론 경로 기록이 거부됐다 ($_tw6 · $_tw6r · $(tail -3 "$TW/rec.out" | tr '\n' ' '))" "('recorded', None, None) · run-tests"
 
-# ── TW7 표시 우회 — 결정론 분류인데 test-runner 를 표시 없이 PASS 로 기록하면 tests-marker-missing(그 실행은 FALLBACK 이 아니다).
+# ── TW7 표시 우회 — test-runner 를 고른 분류인데 test-runner 를 표시 없이 PASS 로 기록하면 tests-marker-missing(그 실행은 FALLBACK 이 아니다).
 _tw7=$(twrec "$TW/c6" "$TW/r" '{"test-runner":"PASS"}' "$TW/c6/projects/p1/s1/subagents/workflows/wf_1")
 [ "$_tw7" = "('refused', 'tests-marker-missing', 'tests-not-fallback')" ] \
-  && ok "TW7: 결정론 분류의 test-runner 를 표시(via run-tests) 없이 기록하면 tests-marker-missing (실행이 FALLBACK 이 아니다)" \
+  && ok "TW7: test-runner 를 고른 분류를 표시(via run-tests) 없이 기록하면 tests-marker-missing (실행이 FALLBACK 이 아니다)" \
   || ng "TW7: 표시 없는 기록이 받아졌다 ($_tw7 · $(tail -3 "$TW/rec.out" | tr '\n' ' '))" "('refused', 'tests-marker-missing', 'tests-not-fallback')"
+# 옛 엔진(2.9)의 분류 artifact 가 laneMeta.test-runner.testsMode=agent 를 달고 있어도 기록은 그 값을 읽지 않는다 — 표시 요구는 그대로다
+_tw7a="$(git -C "$TW/r" rev-parse --absolute-git-dir)/claude-preflight.classify.json"; cp "$_tw7a" "$TW/cls7.bak"
+python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["laneMeta"]["test-runner"].update(testsMode="agent", testsModeBasis="PF_TESTS"); json.dump(c, open(p,"w"), ensure_ascii=False)' "$_tw7a" 2>"$T/py.err"
+_tw7b=$(twrec "$TW/c6" "$TW/r" '{"test-runner":"PASS"}' "$TW/c6/projects/p1/s1/subagents/workflows/wf_1")
+cp "$TW/cls7.bak" "$_tw7a"
+[ "$(printf '%s' "$_tw7b" | cut -d, -f1-2)" = "('refused', 'tests-marker-missing'" ] \
+  && ok "TW7: 분류 artifact 에 옛 testsMode=agent 가 남아 있어도 표시 없는 기록은 tests-marker-missing 이다 (그 값을 읽지 않는다)" \
+  || ng "TW7: 옛 artifact 의 testsMode=agent 가 표시 요구를 껐다 ($_tw7b · $(tail -3 "$TW/rec.out" | tr '\n' ' '))$(_diag "$T/py.err")" "('refused', 'tests-marker-missing', …)"
 
 # ── TW8 비정본 명령 — nonce 를 언급한 run-tests.sh wait 를 다른 엔진 경로로 부르면 tampered 가 아니라 tests-no-evidence(non-canonical-cmd)
 _tw8w=$(python3 -c 'import json,sys; w=json.load(open(sys.argv[1]))["waitCmd"]; print(w.replace(sys.argv[2], sys.argv[3]))' "$TW/prep.json" "$_tw3real/run-tests.sh" "$TW/englink/run-tests.sh" 2>"$T/py.err")
@@ -376,7 +385,7 @@ _tw12e=$(_twq "$(twrt "$_n5" bl2)" 'd["snapshotErrors"], d["baselineTree"] is no
   || ng "TW12: 기준선 거부 사유 기록이 다르다 ($_tw12d · $_tw12e)$(_diag "$T/py.err")" "True · {} True"
 
 # ── TW13 스냅숏 등록 실패 — 등록하지 못한 스냅숏은 지우고 snapshotError 로 돌린다(남은 pf-snap.* 없음)
-twrepo "$TW/r13"; PF_TESTS=agent "$CL" "$TW/r13" "$G" > "$TW/c13.json" 2>/dev/null
+twrepo "$TW/r13"; "$CL" "$TW/r13" "$G" > "$TW/c13.json" 2>/dev/null
 _tw13b=$(ls -d "$TW/tmp"/pf-snap.* 2>/dev/null | wc -l | tr -d ' ')
 PF_SNAP_FAIL_REGISTER=1 TMPDIR="$TW/tmp" bash "$PFR" snapshots "$TW/r13" "$TW/c13.json" > "$TW/s13.json" 2>"$TW/s13.err"
 _tw13=$(_twq "$TW/s13.json" 'd["snapshots"], "등록하지 못했다" in d.get("snapshotError", "")')
@@ -384,11 +393,11 @@ _tw13a=$(ls -d "$TW/tmp"/pf-snap.* 2>/dev/null | wc -l | tr -d ' ')
 [ "$_tw13" = "{} True" ] && [ "$_tw13a" = "$_tw13b" ] \
   && ok "TW13: snapshot.sh register 가 실패하면 그 스냅숏을 지우고 snapshotError(등록하지 못했다)로 돌린다" \
   || ng "TW13: 등록 실패 처리가 다르다 ($_tw13 · pf-snap $_tw13b→$_tw13a)$(_diag "$TW/s13.err")" "{} True · 남은 스냅숏 없음"
-# gate-args(옛 인자 경로)는 결정론 분류를 받지 않는다 — run-tests 를 거치지 않은 워크플로는 기록이 거부한다
+# gate-args(옛 인자 경로)는 test-runner 를 고른 분류를 받지 않는다 — run-tests 를 거치지 않은 워크플로는 기록이 거부한다
 TMPDIR="$TW/tmp" bash "$PFR" gate-args "$TW/r13" "$G" > "$TW/ga.out" 2>"$TW/ga.err"; _tw13g=$?
 [ "$_tw13g" = 2 ] && [ ! -s "$TW/ga.out" ] && grep -qF 'prepare' "$TW/ga.err" \
-  && ok "TW13: gate-args 는 결정론 분류에 exit 2 · 출력 없음 (prepare 로 안내)" \
-  || ng "TW13: gate-args 가 결정론 분류에 인자를 냈다 (rc=$_tw13g)$(_diag "$TW/ga.err")" "exit 2 · 출력 없음"
+  && ok "TW13: gate-args 는 test-runner 를 고른 분류에 exit 2 · 출력 없음 (prepare 로 안내)" \
+  || ng "TW13: gate-args 가 test-runner 분류에 인자를 냈다 (rc=$_tw13g)$(_diag "$TW/ga.err")" "exit 2 · 출력 없음"
 
 # ── TW14 결과 자리 정리 — prepare 시작에서 24시간 지난 <nonce> 디렉터리·<nonce>.*.json 만 지운다. 같은 워크트리의 앞 분류 스냅숏은
 #  거두지 않는다 — 같은 워크트리에서 겹쳐 도는 게이트의 스냅숏을 지키는 계약(engine.sh SNP-a)이 먼저다.
@@ -408,9 +417,9 @@ bash "$SNW" reap "$TW/r14" --older-than=0 2>/dev/null
 # ── TW16 호출자 환경 누수 — start 를 PF_CLS_DIR·CLAUDE_CONFIG_DIR 를 export 한 셸에서 불러도 회귀 명령은 그 값을 받지 않는다
 #  (픽스처 meta-test.sh 는 PF_*·CLAUDE_CONFIG_DIR 를 받으면 실패한다). 걸러 낸 이름(값 없음)은 결과에 남는다.
 twrepo "$TW/r16"; twprep "$TW/r16" >/dev/null
-( export PF_CLS_DIR="$TW/leak" CLAUDE_CONFIG_DIR="$TW/leakcfg" PF_TESTS=agent; twrun )
+( export PF_CLS_DIR="$TW/leak" CLAUDE_CONFIG_DIR="$TW/leakcfg" PF_WIRE_PROBE=1; twrun )
 _tw16=$(_twq "$TW/after.json" 'd["action"], "tests" in d["args"]')
-_tw16r=$(python3 -c 'import json,sys,subprocess; c=json.loads(subprocess.run(["python3",sys.argv[1],"cmds",sys.argv[2],sys.argv[3]],capture_output=True,text=True).stdout); r=json.load(open(c["resultDir"]+"/result.json")); print(r["status"], all(x in r["envDropped"] for x in ("PF_CLS_DIR","CLAUDE_CONFIG_DIR","PF_TESTS","PF_LOG")))' "$TEVW" "$TW/r16" "$(_twq "$TW/prep.json" 'd["nonce"]')" 2>"$T/py.err")
+_tw16r=$(python3 -c 'import json,sys,subprocess; c=json.loads(subprocess.run(["python3",sys.argv[1],"cmds",sys.argv[2],sys.argv[3]],capture_output=True,text=True).stdout); r=json.load(open(c["resultDir"]+"/result.json")); print(r["status"], all(x in r["envDropped"] for x in ("PF_CLS_DIR","CLAUDE_CONFIG_DIR","PF_WIRE_PROBE","PF_LOG")))' "$TEVW" "$TW/r16" "$(_twq "$TW/prep.json" 'd["nonce"]')" 2>"$T/py.err")
 [ "$_tw16" = "workflow True" ] && [ "$_tw16r" = "PASS True" ] \
   && ok "TW16: 호출 셸이 export 한 PF_*·CLAUDE_CONFIG_DIR 는 회귀 명령에 넘어가지 않는다 (PASS · 걸러 낸 이름이 envDropped 에)" \
   || ng "TW16: 호출자 환경이 회귀 명령에 샜다 ($_tw16 · $_tw16r · $(tail -3 "$TW/wait.out" | tr '\n' ' '))$(_diag "$T/py.err")" "workflow True · PASS True"
@@ -538,9 +547,7 @@ for _r in tests-marker-missing tests-not-fallback non-canonical-cmd; do
   grep -qF "$_r" "$HOME/.claude/skills/preflight/SKILL.md" && grep -qF "$_r" "$HOME/.claude/skills/preflight/DECISIONS.md" || _tw15=0
 done
 grep -qF 'tests-marker-missing' "$R" || _tw15=0
-for _w in 'action=run-tests' 'after-tests' 'tests-failed' 'PF_TESTS=agent'; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _tw15=0; done
-[ "$_tw15" = 1 ] && ok "TW15: 새 거부 사유·흐름(run-tests·after-tests·tests-failed·PF_TESTS=agent)이 문서에 있다" \
+for _w in 'action=run-tests' 'after-tests' 'tests-failed' 'args.testsFallback'; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _tw15=0; done
+grep -qF '에이전트 모드 스위치 제거' "$HOME/.claude/skills/preflight/DECISIONS.md" || _tw15=0
+[ "$_tw15" = 1 ] && ok "TW15: 새 거부 사유·흐름(run-tests·after-tests·tests-failed·FALLBACK 의 args.testsFallback)과 스위치 제거 결정이 문서에 있다" \
   || ng "TW15: 문서에 새 사유·흐름이 빠졌다" "SKILL.md·DECISIONS.md·receipt.sh"
-
-# 스위트의 나머지가 에이전트 경로를 보도록 되돌린다
-[ "$_tw_saved" = __unset__ ] && unset PF_TESTS || export PF_TESTS="$_tw_saved"

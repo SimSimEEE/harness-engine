@@ -63,6 +63,7 @@ for mode, cmds in tr_cmds.items():
         open(os.path.join(d, f"agent-{lane}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 PY
 _sureason() { rm -f "$SU/log.jsonl"
+  fb_ev "$SU/r" "@$SU/c.json"   # 회귀 명령 실행은 에이전트 경로(FALLBACK)의 test-runner 전사에서 센다 — 그 전제(lib.sh)
   PF_LOG="$SU/log.jsonl" "$R" record commit "$SU/r" "$SULANES" "@$SU/c.json" "$SU/t_$1" >/dev/null 2>&1
   python3 -c "
 import json, os, sys

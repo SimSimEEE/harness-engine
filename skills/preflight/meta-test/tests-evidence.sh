@@ -193,13 +193,14 @@ _tej=$(terec "$TE/c-j" "$TEL" "$TE/c-j/projects/p1/s1/subagents/workflows/wf_1")
   && ok "TE-j: wait 결과가 자동 백그라운드 꼴(backgroundTaskId)이면 증거가 아니다 → tests-no-evidence" \
   || ng "TE-j: 백그라운드 꼴을 다르게 판정한다 ($_tej · $(teout))" "('refused', 'tests-no-evidence', 'background,pending')"
 
-# TE-k 표시 없는 기록: test-runner 가 문자열 PASS 면 결정론 검증을 부르지 않는다 — 전사 없이도 지금처럼 기록된다(실행 증거가 전혀 없는 설정 루트)
+# TE-k 표시 없는 기록: test-runner 를 고른 분류에서 문자열 PASS(표시 없음)는 결정론 검증을 FALLBACK 기대로 부른다 — 실행 증거가 전혀 없는
+#  설정 루트면 tests-marker-missing(detail no-transcript)이다. 옛 에이전트 모드(PF_TESTS=agent)의 "검증 없이 기록" 은 없어졌다
+#  (DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」). FALLBACK 증거가 있으면 받는 쪽은 tests-wire.sh TW11 이 본다.
 mkdir -p "$TE/c-k/projects"
 _tek=$(terec "$TE/c-k" "$(telanes -)")
-_tekr=$(python3 -c 'import json,sys; print("testsEvidence" in json.load(open(sys.argv[1]))["branches"]["main"]["commit"]["procedure"])' "$TEGD/claude-preflight.json" 2>"$T/py.err"); _pytb $LINENO
-[ "$_tek" = "('recorded', None, None)" ] && [ "$_tekr" = False ] \
-  && ok "TE-k: 표시(via run-tests)가 없는 기록은 지금 경로 그대로다 (결정론 검증 없음 · testsEvidence 없음)" \
-  || ng "TE-k: 표시 없는 기록이 달라졌다 ($_tek · $_tekr · $(teout))" "('recorded', None, None) False"
+[ "$_tek" = "('refused', 'tests-marker-missing', 'no-transcript')" ] && grep -qF 'FALLBACK' "$TE/rec.out" \
+  && ok "TE-k: 표시(via run-tests)가 없는 기록은 FALLBACK 증거를 요구한다 — 실행 증거가 없으면 tests-marker-missing (no-transcript)" \
+  || ng "TE-k: 표시 없는 기록이 검증 없이 지나가거나 사유가 다르다 ($_tek · $(teout))" "('refused', 'tests-marker-missing', 'no-transcript')"
 
 # TE-l 승격 은폐: result.status 가 FAIL 인데 lanes 는 waived 없이 PASS → concealed-promotion. waived 면 기록된다.
 TESHA_F=$(teres "$TEN" FAIL)

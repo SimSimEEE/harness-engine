@@ -300,8 +300,7 @@ CAT_NAME, _CAT_DIR, CAT, _CAT_PROCS, CAT_EVIDENCE = _hits[0] if _hits else (None
 PROFROOT = Path(os.environ['SELFDIR']) / 'profiles'
 # 오버레이의 profiles/ 도 읽는다. 표시 경로는 둘 다 profiles/<rel> 이고, 같은 슬러그가 두 루트에 있으면 적재 실패다.
 PROFROOTS = [PROFROOT] + ([Path(OVERLAY) / 'profiles'] if OVERLAY else [])
-PROFILE_KEYS = {'repo', 'category', 'engineVersion', 'adjustments', 'testsMode'}
-TESTS_MODES = ('deterministic', 'agent')   # test-runner 실행 방식 — 프로필 testsMode·PF_TESTS 가 고르는 값
+PROFILE_KEYS = {'repo', 'category', 'engineVersion', 'adjustments'}
 VERSION_RE = r'\d+\.\d+'   # lib.sh pf_engine_version 과 같은 형식
 ADJ_KEYS = {'id', 'kind', 'lane', 'modes', 'approved', 'evidence'}
 FORCEABLE_LANES = ('code-reviewer', 'test-runner', 'crossrepo-impact')   # mode=all 이 전제 없이 강제하는 lane 과 같다
@@ -350,10 +349,11 @@ def _load_profile_root(PROFROOT, cat_names, profs):
             d = json.loads(p.read_text())
         except Exception as e:
             _prof_fail(f'{rel} 을 읽지 못했다 ({type(e).__name__}: {e})')
+        # testsMode 는 2026-12-02 에 없앴다(DECISIONS.md 「에이전트 모드 스위치 제거」). 남은 프로필은 무엇이 바뀌었는지 알게 따로 멈춘다.
+        if isinstance(d, dict) and 'testsMode' in d:
+            _prof_fail(f'{rel} 의 testsMode 는 없어진 키다 — test-runner 는 늘 run-tests.sh 로 돈다(러너를 못 정하면 FALLBACK 으로 에이전트). 키를 지워라')
         if not isinstance(d, dict) or set(d) - PROFILE_KEYS or not {'repo', 'category', 'engineVersion'} <= set(d):
-            _prof_fail(f'{rel} 의 키는 repo·category·engineVersion(필수)·adjustments·testsMode 뿐이다')
-        if 'testsMode' in d and d['testsMode'] not in TESTS_MODES:
-            _prof_fail(f'{rel} 의 testsMode {d["testsMode"]!r} 는 {"·".join(TESTS_MODES)} 중 하나다')
+            _prof_fail(f'{rel} 의 키는 repo·category·engineVersion(필수)·adjustments 뿐이다')
         repo = d['repo']
         if not (isinstance(repo, str) and re.fullmatch(r'[^/\s]+/[^/\s]+', repo)) or rel != repo.lower() + '.json':
             _prof_fail(f'{rel} 의 repo {repo!r} 가 파일 자리와 다르다 — 자리는 repo 를 소문자로 쓴 <owner>/<repo>.json')
@@ -385,7 +385,7 @@ def _load_profile_root(PROFROOT, cat_names, profs):
         if repo.lower() in profs:
             _prof_fail(f'{rel} 이 엔진과 오버레이 양쪽에 있다 — 프로필은 한 곳에만 둔다')
         profs[repo.lower()] = {'path': f'profiles/{rel}', 'repo': repo, 'category': d['category'],
-                               'engineVersion': d['engineVersion'], 'adjustments': adj, 'testsMode': d.get('testsMode')}
+                               'engineVersion': d['engineVersion'], 'adjustments': adj}
 
 def _origin_slug():
     m = re.search(r'[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$', git('remote', 'get-url', 'origin').strip())
@@ -408,7 +408,7 @@ elif ORIGIN_SLUG:
 else:
     CATEGORY_BASIS = '신호 추론 — origin 리모트가 없어 프로필을 찾지 않았다'
 PROFILE_OUT = ({'path': PROFILE['path'], 'repo': PROFILE['repo'], 'engineVersion': PROFILE['engineVersion'],
-                'adjustments': PROFILE['adjustments'], **({'testsMode': PROFILE['testsMode']} if PROFILE.get('testsMode') else {})}
+                'adjustments': PROFILE['adjustments']}
                if PROFILE else None)
 ctx.catdir = _CAT_DIR
 def _rule(name):
@@ -1308,20 +1308,14 @@ if MODE != 'pr' and not index_tree:
 #    tree: 커밋 모드는 인덱스 트리, PR 모드는 HEAD 트리(D1). checkout: 명령을 돌릴 lane(test-runner)이
 #    있을 때만 체크아웃을 만든다 — 나머지 lane 은 트리 참조(`git show <tree>:<경로>`)로 읽는다.
 #    baseline: tsc/jest 기준선을 잴 커밋. 스냅숏에 package.json 이 있을 때만 의미가 있다.
-# CONTRACT: tests-mode-in-classification
-# test-runner 를 무엇으로 돌리나 — deterministic(run-tests.sh start|wait, 기본) 또는 agent(test-runner 에이전트, 한 릴리스 병행).
-#  PF_TESTS=agent 또는 프로필 testsMode: agent 면 agent 다. 분류 artifact 에 두는 이유: 기록(receipt.sh)이 이 값으로
-#  결정론 분류의 test-runner 항목에 표시(via run-tests)를 요구한다 — 표시를 빼고 에이전트 결과를 넣는 우회를 막는다
-#  (DECISIONS.md 2026-12-01 「결정론 테스트 실행을 게이트에 잇는다」). 판정 대상이 아니라 실행 방식이다.
-if 'test-runner' in selected:
-    _env_tests = (os.environ.get('PF_TESTS') or '').strip()
-    if _env_tests and _env_tests not in TESTS_MODES:
-        print(f'분류 실패 — PF_TESTS={_env_tests!r} 는 {"·".join(TESTS_MODES)} 중 하나다', file=sys.stderr)
-        sys.exit(2)
-    _tmode = _env_tests or (PROFILE or {}).get('testsMode') or 'deterministic'
-    meta.setdefault('test-runner', {}).update(
-        testsMode=_tmode,
-        testsModeBasis=('PF_TESTS' if _env_tests else f"profile {PROFILE['path']}" if (PROFILE or {}).get('testsMode') else 'default'))
+# CONTRACT: no-tests-mode-switch
+# test-runner 는 늘 결정론 실행기(run-tests.sh start|wait)로 돈다 — 에이전트 경로는 그 실행이 러너를 정하지 못한 FALLBACK 뿐이다
+#  (DECISIONS.md 2026-12-02 「에이전트 모드 스위치 제거」). 옛 스위치 PF_TESTS 가 환경에 남아 있으면 분류하지 않는다 — 조용히 무시하면
+#  설정한 사람은 에이전트 경로로 돈다고 믿는다. test-runner 선택과 상관없이 멈춘다(값이 뜻을 잃었으므로 남겨 둘 이유가 없다).
+if (os.environ.get('PF_TESTS') or '').strip():
+    print(f"분류 실패 — PF_TESTS={os.environ['PF_TESTS'].strip()!r} 는 없어진 스위치다. test-runner 는 늘 run-tests.sh 로 돌고, "
+          "러너를 정하지 못한 레포만 FALLBACK 으로 에이전트가 돈다. 환경에서 지우고(unset PF_TESTS) 다시 분류해라.", file=sys.stderr)
+    sys.exit(2)
 
 snap_tree = index_tree if MODE != 'pr' else (git('rev-parse', '--verify', '-q', 'HEAD^{tree}').strip() if has_head else '')
 _needs_checkout = 'test-runner' in selected

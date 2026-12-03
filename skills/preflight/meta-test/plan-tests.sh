@@ -2,11 +2,10 @@
 # meta-test — 계획 닫힘 사전 점검: 계획 `how: test` 항목의 `test` 지목(plan.sh check·digest) · 이름 대조(tests-evidence.py plan_tests) ·
 #  after-tests 의 plan-test-not-run(워크플로 없음) · 결정론 닫힘이 tracer 프롬프트에 실림 · 머지 보고의 닫힘 수.
 # meta-test.sh 가 source 한다 — lib.sh 의 ok·ng·_diag·_pytb·$T·$R·$CL·$G 와 tests-wire.sh 의 twprep·twrun·_twq·stub.cjs 를 쓴다
-#  (그 파일 다음에 source 된다). tests-wire.sh 처럼 PF_TESTS 를 비워 결정론 기본값을 보고 끝에서 되돌린다.
+#  (그 파일 다음에 source 된다).
 # 근거는 DECISIONS.md 2026-12-01 「계획 닫힘 사전 점검」.
 
 echo "== 계획 닫힘 사전 점검 (test 지목 · inventory 대조 · plan-test-not-run · tracer 입력 · 보고 닫힘 수) =="
-_pt_saved="${PF_TESTS-__unset__}"; unset PF_TESTS
 PT="$T/pt"; rm -rf "$PT"; mkdir -p "$PT/tmp"
 PLT="$HOME/.claude/skills/preflight/plan.sh"
 TEVP="$HOME/.claude/skills/preflight/tests-evidence.py"
@@ -304,5 +303,4 @@ grep -qF '`test`' "$HOME/.claude/skills/plan/SKILL.md" || _pt9="$_pt9 plan-skill
 [ -z "$_pt9" ] && ok "PT9: 새 지적 어휘·흐름·결정·계획 작성 안내·tracer 계약이 문서에 있다" \
   || ng "PT9: 문서에 빠진 것이 있다:$_pt9" "RULES·SKILL.md·DECISIONS.md·change-planner·requirements-tracer·plan SKILL"
 
-[ "$_pt_saved" = __unset__ ] && unset PF_TESTS || export PF_TESTS="$_pt_saved"
 unset PF_PLANS
