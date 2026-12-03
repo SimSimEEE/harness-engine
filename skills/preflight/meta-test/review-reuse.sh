@@ -1,7 +1,7 @@
 #!/bin/bash
 # meta-test — PR 게이트가 커밋 게이트의 code-reviewer PASS 를 재사용한다: classify.sh laneInputs 사이드카 · 커밋 기록의 리뷰 키(review_stamp) ·
 #  prepare 의 판정(tests-evidence.py review_reuse_check) · 합성 lane(via review-reuse) · 기록 단계의 재계산(review-reuse-invalid) ·
-#  끄는 스위치(PF_REVIEW_REUSE=0) · 적중 집계.
+#  끄는 스위치(PF_REVIEW_REUSE=0) · 적중 집계 · 라운드 원장(커밋 게이트 리뷰 뒤 PR 라운드 — later-review-round · no-round-ledger).
 # meta-test.sh 가 source 한다 — lib.sh 의 ok·ng·_diag·_pytb·$T·$R·$G 와 tests-wire.sh 의 twrepo·twprep·twrun·twtx·twjs·_twq·$TW·$PFR·$TEVW 를 쓴다.
 # 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」.
 
@@ -56,8 +56,12 @@ json.dump(data, open(os.path.join(gd, 'claude-preflight.json'), 'w'), ensure_asc
 PY
   _pytb $LINENO; }
 rrgd(){ git -C "$1" rev-parse --absolute-git-dir; }
-rrsave(){ cp "$(rrgd "$RR/r")/claude-preflight.json" "$RR/receipt.bak"; cp "$(rrgd "$RR/r")/claude-preflight.lane-inputs.json" "$RR/li.bak"; }
-rrrestore(){ cp "$RR/receipt.bak" "$(rrgd "$RR/r")/claude-preflight.json"; cp "$RR/li.bak" "$(rrgd "$RR/r")/claude-preflight.lane-inputs.json"; }
+# 라운드 원장(claude-preflight.review-rounds.jsonl)도 같이 되돌린다 — 앞 사례의 PR 라운드(재사용 안 함 = reused 표시 없음)가 뒤 사례에서
+#  "커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 라운드"(later-review-round)로 세어지지 않게.
+rrsave(){ cp "$(rrgd "$RR/r")/claude-preflight.json" "$RR/receipt.bak"; cp "$(rrgd "$RR/r")/claude-preflight.lane-inputs.json" "$RR/li.bak"
+  cp "$(rrgd "$RR/r")/claude-preflight.review-rounds.jsonl" "$RR/rounds.bak"; }
+rrrestore(){ cp "$RR/receipt.bak" "$(rrgd "$RR/r")/claude-preflight.json"; cp "$RR/li.bak" "$(rrgd "$RR/r")/claude-preflight.lane-inputs.json"
+  cp "$RR/rounds.bak" "$(rrgd "$RR/r")/claude-preflight.review-rounds.jsonl"; }
 
 # ── RR0 사이드카 — 분류는 laneInputs 를 gitdir 사이드카에 이 분류의 runNonce·classificationId 와 함께 쓴다. 값은 round 이벤트의 laneInputs 와 같다
 #  (키를 다시 계산하지 않는다 — 같은 함수의 값). 분류 artifact·stdout 에는 여전히 없다(CONTRACT: lane-inputs-log-only).
@@ -244,10 +248,10 @@ _rr5l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])
 
 # ── RR6 문서 — 흐름(SKILL.md)·결정(DECISIONS.md)에 새 계약이 있다
 _rr6=""
-for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
-for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘'; do
+for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings later-review-round no-round-ledger review-rounds.jsonl; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
+for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘' '기록 단계의 직전 라운드 출처' later-review-round; do
   grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _rr6="$_rr6 DEC:$_w"; done
-[ -z "$_rr6" ] && ok "RR6: 리뷰 재사용 흐름·스위치·사유·결정 근거(뒤집은 결정 표시)가 SKILL.md·DECISIONS.md 에 있다" \
+[ -z "$_rr6" ] && ok "RR6: 리뷰 재사용 흐름·스위치·사유(라운드 원장 포함)·결정 근거(뒤집은 결정 표시·직전 라운드 출처)가 SKILL.md·DECISIONS.md 에 있다" \
   || ng "RR6: 문서에 빠진 것이 있다:$_rr6" "SKILL.md·DECISIONS.md"
 
 # ── RR7 관측·직전 라운드 — review-reuse 이벤트와 출력 reviewReuse 는 code-reviewer 를 고른 분류만 남긴다(고르지 않은 커밋 분류는
@@ -277,3 +281,103 @@ rrrestore
 [ "$_rr7c" = "0|True None True|[('used', None)]|" ] \
   && ok "RR7: 대조 — 직전 라운드 지적이 다른 lane(test-runner) 것뿐이면 그대로 재사용한다 (args.reviewReuse · 로그 used)" \
   || ng "RR7: 다른 lane 지적만 있는 직전 라운드에서 재사용하지 않았다 ($_rr7c)$(_diag "$RR/pr7.err")$(_diag "$T/py.err")" "0|True None True|[('used', None)]|"
+
+# ── RR8 라운드 원장 — 커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 PR 라운드(원장에 reused 표시 없는 pr 분류 줄)가 있으면 재사용하지 않는다
+#  (later-review-round). 기록 단계가 같은 함수를 다시 돌리므로 prepare 를 거치지 않고(classify.sh pr 직접) 표시를 실어 기록해도 거부한다.
+#  원장이나 커밋 게이트 분류 줄이 없으면 재사용하지 않는다(no-round-ledger). 근거는 DECISIONS.md 2026-12-03 「기록 단계의 직전 라운드 출처」.
+RRL="$(rrgd "$RR/r")/claude-preflight.review-rounds.jsonl"
+rrcls(){ PF_LOG="$RR/cls8.jsonl" "$CL" "$RR/r" pr > "$RR/c8.json" 2>"$RR/c8.err"; echo $?; }
+rrrestore
+# 대조 — 앞선 PR 라운드가 없으면 classify.sh pr 직접 + 표시 기록은 받는다(현재 라운드는 runNonce 로 빠진다)
+_rr8c0=$(rrcls); _rr8r0=$(rrrec "$RR/r" "$_rr4l" "")
+rrrestore
+# (a) prepare 를 거치지 않은 PR 분류 — 리뷰어가 돌았을 수 있는 라운드(reused 표시 없음) → (b) 다시 직접 분류 + 표시를 실어 기록
+_rr8a=$(rrcls); _rr8b=$(rrcls); _rr8r=$(rrrec "$RR/r" "$_rr4l" "")
+# 같은 상황에서 prepare 경로도 재사용하지 않는다
+rrpr "$RR/r" >/dev/null; _rr8p=$(rrreason)
+[ "$_rr8c0" = 0 ] && [ "$_rr8r0" = "('recorded', None, None)" ] && [ "$_rr8a$_rr8b" = 00 ] \
+  && [ "$_rr8r" = "('refused', 'review-reuse-invalid', 'later-review-round')" ] && [ "$_rr8p" = "False later-review-round False" ] \
+  && ok "RR8: 커밋 게이트 리뷰 뒤 prepare 를 거치지 않은 PR 라운드가 있으면, classify.sh pr 직접 분류 + 재사용 표시 기록은 review-reuse-invalid(later-review-round) · prepare 도 later-review-round (대조: 앞선 라운드가 없으면 기록된다)" \
+  || ng "RR8: 커밋 게이트 리뷰 뒤 PR 라운드를 덮었다 (대조 rc=$_rr8c0 $_rr8r0 · 분류 rc=$_rr8a$_rr8b · 기록 $_rr8r · prepare $_rr8p · $(tail -3 "$RR/rec.out" | tr '\n' ' '))$(_diag "$RR/c8.err")$(_diag "$RR/pr.err")" \
+          "recorded · 00 · ('refused', 'review-reuse-invalid', 'later-review-round') · False later-review-round False"
+# --prior 를 빠뜨린 경우 — 직전 라운드가 prior-findings 로 재사용하지 않았으면(reused 표시 없음) 다음 라운드가 --prior 없이 돌아도 재사용하지 않는다
+rrrestore
+_rr8f=$(rrprp "$RR/prior-cr.json" | tr '\n' '|'); rrpr "$RR/r" >/dev/null; _rr8f2=$(rrreason)
+[ "$_rr8f" = "0|False prior-findings False|[('not-used', 'prior-findings')]|" ] && [ "$_rr8f2" = "False later-review-round False" ] \
+  && ok "RR8: 직전 라운드가 prior-findings 로 리뷰어를 돌렸으면 다음 라운드가 --prior 를 빠뜨려도 later-review-round 로 재사용하지 않는다" \
+  || ng "RR8: --prior 를 빠뜨린 라운드가 재사용했다 ($_rr8f · $_rr8f2)$(_diag "$RR/pr.err")" "prior-findings → later-review-round"
+# 대조 — 앞선 PR 라운드가 prepare 로 재사용했으면(reused 표시) 다시 돈 PR 라운드(예: pr-quality 고치고 재실행)는 그대로 재사용하고 기록된다
+rrrestore
+rrpr "$RR/r" >/dev/null; _rr8u1=$(rrreason); rrpr "$RR/r" >/dev/null; _rr8u2=$(rrreason); _rr8ur=$(rrrec "$RR/r" "$_rr4l" "")
+_rr8um=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sum(1 for e in L if e.get("reused") is True), sorted(L[-1]))' "$RRL" 2>"$T/py.err")
+[ "$_rr8u1" = "True None True" ] && [ "$_rr8u2" = "True None True" ] && [ "$_rr8ur" = "('recorded', None, None)" ] \
+  && [ "$_rr8um" = "2 ['reused', 'runNonce', 'ts']" ] \
+  && ok "RR8: 대조 — 앞선 PR 라운드가 재사용(reused 표시 {ts, runNonce, reused})이면 다음 PR 라운드도 재사용하고 표시 기록이 받아진다" \
+  || ng "RR8: 재사용 라운드 뒤 PR 라운드의 재사용이 다르다 ($_rr8u1 · $_rr8u2 · $_rr8ur · $_rr8um)$(_diag "$RR/pr.err")$(_diag "$T/py.err")" "True None True ×2 · recorded · 2 ['reused', 'runNonce', 'ts']"
+# 닫힌 쪽 — 원장에서 커밋 게이트 분류 줄을 지우거나 원장이 없으면 no-round-ledger (prepare · 기록 둘 다)
+_rr8n=""
+rrrestore; python3 -c 'import json,sys; p,n=sys.argv[1:3]; L=[l for l in open(p) if l.strip() and not (json.loads(l).get("runNonce")==n and "mode" in json.loads(l))]; open(p,"w").write("".join(L))' "$RRL" "$CRN" 2>"$T/py.err"
+rrpr "$RR/r" >/dev/null; _g=$(rrreason); [ "$_g" = "False no-round-ledger False" ] || _rr8n="$_rr8n [줄 삭제 prepare≠$_g]"
+_g=$(rrrec "$RR/r" "$_rr4l" ""); [ "$_g" = "('refused', 'review-reuse-invalid', 'no-round-ledger')" ] || _rr8n="$_rr8n [줄 삭제 기록≠$_g]"
+rrrestore; rrpr "$RR/r" >/dev/null; rm -f "$RRL"
+_g=$(rrrec "$RR/r" "$_rr4l" ""); [ "$_g" = "('refused', 'review-reuse-invalid', 'no-round-ledger')" ] || _rr8n="$_rr8n [원장 없음 기록≠$_g]"
+rrrestore; printf 'not json\n' >> "$RRL"; rrpr "$RR/r" >/dev/null; _g=$(rrreason); [ "$_g" = "False no-round-ledger False" ] || _rr8n="$_rr8n [깨진 줄≠$_g]"
+[ -z "$_rr8n" ] \
+  && ok "RR8: 원장에 커밋 게이트 분류 줄이 없거나 원장이 없거나 못 읽는 줄이 있으면 no-round-ledger — prepare 는 재사용하지 않고 기록은 표시를 거부한다" \
+  || ng "RR8: 원장이 없는데 재사용 판정이 다르다:$_rr8n$(_diag "$RR/pr.err")$(_diag "$RR/rec.out")$(_diag "$T/py.err")" "no-round-ledger ×4"
+rrrestore
+# 원장 줄 형식 — code-reviewer 를 고른 분류는 {ts, runNonce, classificationId, mode, branch} 한 줄(분류 출력과 같은 값) · 고르지 않은 분류는 쓰지 않는다
+#  (RR7 의 r7 커밋 분류는 code-reviewer 를 고르지 않았다) · 원장을 못 쓰면 분류 실패(stdout·classify-sha256 없음, 0 아닌 종료)
+_c=$(rrcls); _rr8fmt="$_c "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[2])); r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]; print(sorted(r), r["runNonce"]==c["runNonce"], r["classificationId"]==c["classificationId"], r["mode"], r["branch"], isinstance(r["ts"], int))' "$RRL" "$RR/c8.json" 2>"$T/py.err")
+_rr8no=$([ -e "$(rrgd "$RR/r7")/claude-preflight.review-rounds.jsonl" ] && echo exists || echo none)
+rm -f "$RRL.lock"; mkdir "$RRL.lock"   # 잠금 자리를 디렉터리로 막는다 — open 이 실패한다
+"$CL" "$RR/r" pr > "$RR/c8f.json" 2>"$RR/c8f.err"; _rr8wf="$? $(wc -c < "$RR/c8f.json" | tr -d ' ') $(grep -c '^classify-sha256: ' "$RR/c8f.err") $(grep -c '라운드 원장 기록 실패' "$RR/c8f.err")"
+rmdir "$RRL.lock"
+[ "$_rr8fmt" = "0 ['branch', 'classificationId', 'mode', 'runNonce', 'ts'] True True pr feat/rr True" ] && [ "$_rr8no" = none ] && [ "$_rr8wf" = "1 0 0 1" ] \
+  && ok "RR8: 원장 줄은 {ts, runNonce, classificationId, mode, branch} — 분류 출력과 같은 값 · code-reviewer 를 고르지 않은 분류는 쓰지 않는다 · 원장을 못 쓰면 분류 실패(rc 1 · stdout 0 바이트 · classify-sha256 없음)" \
+  || ng "RR8: 원장 줄 형식·쓰기 조건이 다르다 ($_rr8fmt · r7 원장 $_rr8no · 쓰기 실패 rc·stdout·sha·메시지 $_rr8wf)$(_diag "$RR/c8f.err")$(_diag "$T/py.err")" \
+          "0 [branch classificationId mode runNonce ts] True True pr feat/rr True · none · 1 0 0 1"
+# 줄이기 — 1000 줄을 넘으면 같은 잠금 안에서 마지막 500 줄만 남긴다(새 줄이 마지막)
+_rr8t=$(python3 - "$TEVW" "$RR/trim" <<'PY' 2>"$T/py.err"
+import importlib.util, json, os, sys
+sp = importlib.util.spec_from_file_location('tev', sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+d = sys.argv[2]; os.makedirs(d, exist_ok=True); p = os.path.join(d, m.REVIEW_ROUNDS_FILE)
+open(p, 'w').write(''.join(json.dumps({'runNonce': f'n{i}'}) + '\n' for i in range(1000)))
+m.review_rounds_append(d, {'runNonce': 'last'})
+L = [json.loads(l) for l in open(p)]
+m.review_rounds_append(d, {'runNonce': 'next'})
+print(len(L), L[0]['runNonce'], L[-1]['runNonce'], sum(1 for _ in open(p)))
+PY
+)
+[ "$_rr8t" = "500 n501 last 501" ] \
+  && ok "RR8: 원장이 1000 줄을 넘으면 마지막 500 줄만 남긴다(새 줄 포함) — 그 아래에서는 append 만 한다" \
+  || ng "RR8: 원장 줄이기가 다르다 ($_rr8t)$(_diag "$T/py.err")" "500 n501 last 501"
+# 줄이기 실패는 append 를 되돌리지 않고 예외도 올리지 않는다 — 올리면 review_gate 가 ledger-write-failed(리뷰어가 돈다)로 가는데 reused 표시는
+#  이미 남아, 리뷰어가 돈 라운드를 다음 라운드가 세지 않는다. os.replace 를 실패시켜 본다.
+_rr8tf=$(python3 - "$TEVW" "$RR/trimfail" <<'PY' 2>"$T/py.err"
+import importlib.util, json, os, sys
+sp = importlib.util.spec_from_file_location('tev', sys.argv[1]); m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+d = sys.argv[2]; os.makedirs(d, exist_ok=True); p = os.path.join(d, m.REVIEW_ROUNDS_FILE)
+open(p, 'w').write(''.join(json.dumps({'runNonce': f'n{i}'}) + '\n' for i in range(1000)))
+def boom(*a, **k): raise OSError('replace 실패(주입)')
+m.os.replace = boom
+try:
+    m.review_rounds_append(d, {'runNonce': 'last', 'reused': True}); raised = False
+except Exception:
+    raised = True
+L = [json.loads(l) for l in open(p)]
+print(raised, len(L), L[-1]['runNonce'], sorted(x for x in os.listdir(d) if '.tmp.' in x), end=' ')
+# 같은 부류 — flush 뒤 fsync 실패도 올리지 않는다(새 원장, 줄이기 없음)
+d2 = d + '-fsync'; os.makedirs(d2, exist_ok=True)
+m.os.fsync = boom
+try:
+    m.review_rounds_append(d2, {'runNonce': 'r1', 'reused': True}); raised = False
+except Exception:
+    raised = True
+print(raised, [json.loads(l)['runNonce'] for l in open(os.path.join(d2, m.REVIEW_ROUNDS_FILE))])
+PY
+)
+[ "$_rr8tf" = "False 1001 last [] False ['r1']" ] \
+  && ok "RR8: append 뒤 줄이기·fsync 가 실패해도 그 줄은 남고 예외를 올리지 않는다(임시 파일도 지운다) — reused 표시와 실제 경로가 갈리지 않는다" \
+  || ng "RR8: 원장 append 뒤 실패 처리가 다르다 ($_rr8tf)$(_diag "$T/py.err")" "False 1001 last [] False ['r1']"
+rrrestore

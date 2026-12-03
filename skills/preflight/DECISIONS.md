@@ -1234,9 +1234,15 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
     재사용 보고에 그 참고를 다시 실을 수 없으므로 참고가 있던 PASS 는 재사용하지 않도록 **좁혔다** — 기록 단계가 전사의 채택된 출력에서 지적 수만 센다.
     참고를 영수증에 남겨 다시 싣는 확장은 적중률을 본 뒤 정한다.
   - 직전 라운드(`--prior`)에 code-reviewer 지적이 없다(`prior-findings`). PR 라운드에서 리뷰어가 FAIL 을 낸 뒤 다음 라운드가 커밋 게이트 PASS 를 재사용하면
-    그 지적이 다시 보지 않은 채 사라진다. prepare(`review_gate`)만 보는 조건이다 — 재사용하지 않으면 리뷰어가 돌고 기록 단계는 재사용 표시만 다시 계산한다.
-    **한계**: 기록 단계는 이 조건을 다시 계산하지 않는다 — 직전 라운드 지적은 호출자가 주는 값(`--prior`·`args.priorFindings`)뿐이라 기록 단계가 믿을 출처가
-    없다. 메인이 `--prior` 를 빠뜨리거나 재사용 표시를 직접 실으면 우회된다. prior 파일을 못 읽으면 재사용하지 않는다(fail-closed).
+    그 지적이 다시 보지 않은 채 사라진다. 지적 id 로 보는 이 조건은 prepare(`review_gate`)만 본다 — id 는 호출자가 주는 값(`--prior`·`args.priorFindings`)뿐이다.
+    prior 파일을 못 읽으면 재사용하지 않는다(fail-closed).
+  - 커밋 게이트 리뷰 뒤 리뷰어가 돌았을 수 있는 PR 라운드가 없다(`later-review-round`·`no-round-ledger`, 2026-12-03 추가). 지적 id 대신 gitdir 라운드 원장에서
+    "커밋 게이트 분류 뒤의 같은 브랜치 PR 분류 중 재사용 표시가 없는 것" 을 센다 — `review_reuse_check` ⑨ 라 기록 단계도 다시 계산한다. 그래서 `--prior` 를
+    빠뜨리거나 prepare 를 거치지 않고(classify.sh 직접) 재사용 표시를 실어 기록해도 그 라운드를 커밋 게이트 PASS 로 덮지 못한다. 출처를 고른 근거는 아래
+    「기록 단계의 직전 라운드 출처」.
+    **남는 한계**: 원장 파일을 손으로 고치는 것(줄 삭제·reused 표시 위조)은 막지 않는다. prepare 가 used 판정으로 reused 표시를 쓴 뒤 메인이 `args.reviewReuse` 를
+    버리고 리뷰어를 돌린 라운드는 reused 로 남아 세지 않는다 — 그 리뷰가 FAIL 이었어도 다음 라운드가 재사용할 수 있다. 다만 그 라운드를 재사용 표시로 기록하면
+    `agent-ran` 이 거부하므로, 이 길은 표시 버리기와 다음 라운드의 `--prior` 빠뜨리기 두 번의 의도적 이탈이 필요하다.
   - 리뷰 키가 같다 — 세 부분이다.
     - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
       `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),
@@ -1268,9 +1274,40 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `recordsReviewReused` 를 센다. tests-reuse 셈은 그대로다(이벤트별로 따로 센다). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의
   `code-reviewer 재사용(pr)` 줄 — `has-notes` 가 많으면 참고를 영수증에 남기는 확장을, `inputs-differ` 가 많으면 여러 커밋 PR 이다.
 - **어디**: `tests-evidence.py`(review_reuse_check·verify_review_reuse·review_stamp·review_key·lane_inputs·`_reuse_gate`·`_commit_entry`·`engine_code(files)`),
-  `classify.sh`(laneInputs 사이드카), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse), `preflight.js`(loadReviewReuse·합성·표시),
-  `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR6), SKILL.md § 1·§ 2·§ 4·관측 로그,
-  `docs/backlog.md`.
+  `classify.sh`(laneInputs 사이드카·라운드 원장 줄), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse·원장 reused 표시), `preflight.js`(loadReviewReuse·합성·표시),
+  `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR8), SKILL.md § 1·§ 2·§ 4·관측 로그,
+  `docs/backlog.md`, gitdir 라운드 원장 `claude-preflight.review-rounds.jsonl`(tests-evidence.py `review_rounds_append`·`review_rounds`·`later_review_rounds`).
+
+### 기록 단계의 직전 라운드 출처 — gitdir 라운드 원장
+
+- **문제**: 위 절의 `prior-findings` 는 prepare 만 봤다. 메인이 `--prior` 를 빠뜨리거나, prepare 를 거치지 않고 classify.sh 로 분류한 뒤 재사용 표시
+  (`{"status":"PASS","via":"review-reuse","nonce":…}`)를 직접 실어 기록하면, PR 라운드에서 리뷰어가 FAIL 을 낸 직후에도 커밋 게이트 PASS 재사용으로 기록됐다.
+  기록 단계가 같은 조건을 다시 보려면 호출자가 주지 않는 출처가 필요하다.
+- **검토한 후보와 버린 이유**:
+  - 직전 PR 라운드 영수증·관측 로그의 findingIds — 기록(`receipt.sh record`)은 PASS 에만 불린다. FAIL 라운드의 findingIds 는 워크플로 결과(preflight.js)로 메인에게만
+    가고 스크립트가 쓰는 파일·관측 로그 어디에도 없다. 관측 로그(PF_LOG)는 판정에 개입하지 않는다는 계약(classify.sh `_pf_log`)이라 판정 입력으로 쓰지 않는다.
+  - resultDir 의 `<nonce>.prior.json` — preflight-run.sh after-tests 의 결정론 테스트 FAIL 경로에서만 쓰이고, 내용은 test-runner id 와 호출자가 준
+    `args.priorFindings` 를 이은 것이라 code-reviewer 지적의 독립 출처가 아니다. 리뷰어가 돈 라운드에는 생기지 않는다.
+  - **채택: 분류기가 쓰는 gitdir 라운드 원장**. 지적 id 대신 "커밋 게이트 PASS 뒤에 리뷰어가 돌았을 수 있는 PR 라운드가 있었나" 를 센다. 그런 라운드가 있으면
+    그 리뷰 결과(FAIL 이었을 수 있다)를 커밋 게이트 PASS 로 덮지 않는다. 같은 diff 로 PR 라운드를 다시 돌려 재사용을 노리는 것(표본 고르기)을 막는 것이 이 조건의
+    목적이라 id 보다 강한(상위) 조건이다 — 지적이 없던 PR 라운드 뒤에도 재사용하지 않는다.
+- **원장**: `<gitdir>/claude-preflight.review-rounds.jsonl`. 두 종류의 줄을 append 한다.
+  - classify.sh — code-reviewer 를 고른 분류마다 `{ts, runNonce, classificationId, mode, branch}`. 쓰기 실패는 분류 실패다(stderr·종료코드 1, stdout·분류 파일·
+    `classify-sha256` 없음) — 원장 누락은 그 라운드가 세어지지 않아 재사용 쪽으로 열리는 유일한 길이다. 분류 파일 쓰기 전에 써서 호출자가 이번 분류를 쓰지 못한다.
+  - preflight-run.sh `review_gate` — 최종 판정이 used(prior-findings 로 뒤집히지 않음)일 때만 `{ts, runNonce, reused: true}`. 못 쓰면 재사용하지 않는다
+    (`ledger-write-failed`) — 표시 없는 라운드는 다음 라운드가 "리뷰어가 돌았을 수 있다" 로 세므로 닫힌 쪽이다.
+  - 잠금은 옆 파일(`.lock`)에 `fcntl.flock(LOCK_EX)` 로 건다. 1000 줄을 넘으면 같은 잠금 안에서 마지막 500 줄만 남긴다(tmp + `os.replace`) — 원장 자체에 잠금을 걸면
+    줄이기 뒤 잠금이 옛 inode 에 남는다. 쓰는 함수는 tests-evidence.py `review_rounds_append` 하나다.
+- **판정(⑨)**: 커밋 게이트 기록 분류의 runNonce 줄을 원장에서 찾고, 그 줄 **뒤**의 줄 중 branch 가 이번 분류와 같고 mode 가 pr 이고 runNonce 가 이번 분류가 아니며
+  같은 runNonce 의 reused 표시가 원장에 없는 라운드가 하나라도 있으면 `later-review-round`. 원장을 못 읽거나(파일 없음·못 읽는 줄) 커밋 게이트 분류 줄이 없으면
+  `no-round-ledger`(fail-closed) — 이 변경 전에 남은 커밋 기록은 PR 게이트에서 리뷰어가 한 번 돈다. 순서는 줄 순서다(append-only, ts 는 초 단위라 쓰지 않는다).
+  리뷰 키 비교까지 통과한 뒤 마지막에 두어 기존 사유의 우선순위를 바꾸지 않았다.
+- **commit·all 라운드는 세지 않는다**: 스테이징 diff(HEAD→인덱스)를 본 라운드다. 그 라운드가 PASS 로 새 커밋 기록을 남기면 커밋 게이트 기록 자체가 바뀌어(새 runNonce)
+  ⑨ 의 기준점이 그 뒤로 옮겨 간다. 기록을 남기지 않은 commit 라운드는 PR 범위 diff 와 다른 diff 를 봤다 — PR 범위 diff 가 커밋 게이트 diff 와 같다는 것은 d 가 이미 본다.
+- **현재 라운드**: 기록 단계는 `verify_review_reuse` → `review_reuse_check` 재실행이라 같은 조건을 본다. 현재 라운드의 원장 줄은 runNonce 로 빠진다.
+- **남는 한계**: 위 절 「조건과 이유」의 「남는 한계」 — 원장 손 편집, used 표시 뒤 `args.reviewReuse` 를 버리고 리뷰어를 돌린 라운드.
+- **어디**: `tests-evidence.py`(REVIEW_ROUNDS_FILE·`review_rounds_append`·`review_rounds`·`later_review_rounds`·⑨·REVIEW_REUSE_REASONS·REVIEW_GATE_REASONS),
+  `classify.sh`(원장 줄), `preflight-run.sh`(review_gate reused 표시·`ledger-write-failed`), `meta-test/review-reuse.sh`(RR8, rrsave·rrrestore 가 원장도 되돌린다), SKILL.md.
 
 ### UTF-8 로캘에서 `$name→` 가 set -u 를 죽인다
 
