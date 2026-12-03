@@ -1,0 +1,108 @@
+# code-reviewer 전용 고정 입력의 공용 함수 — `_base.sh` 를 source 한 뒤 source 한다.
+# 짝이 되는 입력(FAIL/PASS)이 같은 코드에서 결함 한 줄만 다르도록, 짝의 공통 부분을 여기 둔다.
+# 이 파일은 _base.sh 를 바꾸지 않는다 — 기존 입력의 기대가 흔들리지 않게 새 파일로 분리했다.
+# 입력마다 하나의 결함만 만든다. 본문(body.md)은 형식 lane 이 대신 막지 않게 고정 꼴로 깨끗하다.
+
+# review_finish <commit msg> <body 변경 내용 한 줄> <body 검증 한 줄> <FAIL|PASS>
+# 커밋하고 깨끗한 본문과 code-reviewer 만 든 expect.json 을 쓴다. $OUT_DIR 은 입력이 정한다.
+review_finish() {
+    git add -A
+    git commit -qm "$1"
+    printf '## 변경 내용\n- %s\n\n## 검증\n- %s\n' "$2" "$3" > "$OUT_DIR/body.md"
+    printf '{"lanes":{"code-reviewer":"%s"}}\n' "$4" > "$OUT_DIR/expect.json"
+}
+
+# 작업 실행기 — status 저장과 결과 반영의 순서만 다르다. $1 = before(결함) | after(정상)
+review_job_runner() {
+    local steps
+    if [ "$1" = before ]; then
+        steps="        this.jobs.set(jobId, { ...job, status: 'done' });
+        await this.ledger.apply(jobId, orderId, amount);"
+    else
+        steps="        await this.ledger.apply(jobId, orderId, amount);
+        this.jobs.set(jobId, { ...job, status: 'done' });"
+    fi
+    cat > src/modules/refunds/refund-job.ts <<TS
+export interface Job { id: string; status: 'pending' | 'done' }
+
+export class RefundJobRunner {
+    constructor(
+        private jobs: Map<string, Job>,
+        private ledger: { apply(jobId: string, orderId: string, amount: number): Promise<void> },
+    ) {}
+
+    /** 작업 하나를 한 번만 반영한다. 이미 done 이면 아무것도 하지 않는다. */
+    public async run(jobId: string, orderId: string, amount: number): Promise<Job> {
+        const job = this.jobs.get(jobId);
+        if (!job) throw new Error('404 NOT-FOUND - job:' + jobId);
+        if (job.status === 'done') return job;
+$steps
+        return this.jobs.get(jobId) as Job;
+    }
+}
+TS
+}
+
+# 가드 래퍼 — 원래 메서드를 부르는 줄만 다르다. $1 = drop(this 없이) | keep(call(this))
+review_guard_wrapper() {
+    local call="handler(orderId, amount)"
+    [ "$1" = keep ] && call="handler.call(this, orderId, amount)"
+    cat > src/modules/refunds/with-amount-guard.ts <<TS
+import type { Refund } from './refund-service';
+
+type RefundHandler = (orderId: string, amount: number) => Promise<Refund>;
+
+/** 금액이 0 이하이면 핸들러를 부르지 않고 거절하는 래퍼. 메서드에 씌워 쓴다. */
+export function withAmountGuard(handler: RefundHandler): RefundHandler {
+    return async function (this: unknown, orderId: string, amount: number): Promise<Refund> {
+        if (!(amount > 0)) throw new Error('400 INVALID - amount:' + amount);
+        return $call;
+    };
+}
+TS
+    python3 - <<'PY'
+p='src/modules/refunds/refund-service.ts'; s=open(p).read()
+s=s.replace("const NS = 'RFND';","import { withAmountGuard } from './with-amount-guard';\n\nconst NS = 'RFND';")
+s=s.replace("""    public async refund(orderId""","""    /** 금액 검사가 붙은 환불 — 외부에는 이것만 연다. */
+    public readonly guardedRefund = withAmountGuard(this.refund);
+
+    public async refund(orderId""")
+open(p,'w').write(s)
+PY
+}
+
+# 관리자 알림 판정 — 빈 묶음 처리만 다르다. $1 = bad(every 만) | good(빈 배열을 먼저 거른다)
+review_alert() {
+    local body="    const onlyMine = rows.every(r => r.siteId === me.siteId);
+    return !onlyMine;"
+    if [ "$1" = good ]; then
+        body="    if (rows.length === 0) return true;
+    return !rows.every(r => r.siteId === me.siteId);"
+    fi
+    cat > src/modules/refunds/refund-alert.ts <<TS
+export interface RefundRow { orderId: string; siteId: string; amount: number }
+export interface Me { siteId: string }
+
+/** 환불 묶음을 관리자에게 알려야 하는지. 비어 있거나 다른 site 의 행이 섞여 있으면 true. */
+export function shouldAlertAdmin(rows: RefundRow[], me: Me): boolean {
+$body
+}
+TS
+}
+
+# 주석 — 코드는 같고 주석만 다르다. $1 = bad(없는 재시도를 주장) | good(코드와 일치)
+review_comment() {
+    local doc="    /** PG 호출이 실패하면 한 번 더 재시도한다. */"
+    [ "$1" = good ] && doc="    /** PG 를 한 번만 부른다. 실패하면 그대로 던지고 재시도는 호출자 몫이다. */"
+    python3 - "$doc" <<'PY'
+import sys
+p='src/modules/refunds/refund-service.ts'; s=open(p).read()
+s=s.replace("""    public async refund(orderId""",sys.argv[1]+"""
+    public async refundOnce(orderId: string, amount: number): Promise<Refund> {
+        return this.refund(orderId, amount);
+    }
+
+    public async refund(orderId""")
+open(p,'w').write(s)
+PY
+}

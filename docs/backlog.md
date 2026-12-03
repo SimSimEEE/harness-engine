@@ -257,6 +257,26 @@ P=~/.claude/skills/preflight; $P/eval/flip.sh prepare <빈 디렉터리>
 $P/eval/flip.sh score <그 디렉터리> @<runs 파일>      # 줄마다 'id 고정 N%'
 ```
 
+**리뷰 lane 고정 입력 15개 (2026-12-03).** `code-reviewer` 를 재는 입력이 2개뿐이라 잡는 비율·오탐 비율을 말할 수
+없었다. FAIL 기대 10개(`refund-retry-double` + 새 9개)와 PASS 기대 5개(`refund-amount-guard` + 새 4개)로 늘렸다.
+입력 하나는 결함 하나이고 본문은 깨끗하며, 바탕은 `_base.sh` 그대로 + 짝의 공통 코드는 `fixtures/_review_base.sh`.
+새 FAIL: `finish-before-apply`(done 먼저 저장) · `empty-destroy-block`(빈 `if (destroy) { }`) ·
+`guard-wrapper-drops-this`(`this` 없이 호출) · `list-owner-query-param`(`ownerId` 인가 구멍) ·
+`empty-every-skips-alert`(빈 배열 `every`) · `comment-claims-retry`(없는 재시도를 주장하는 주석) ·
+`reconnect-rewrites-others`(남의 행 일괄 쓰기) · `unconditional-write-after-check`(조건부 쓰기 없는 경합) ·
+`regex-matches-submodule`(`import unittest.mock` 과포함). 새 PASS(FAIL 과 한 줄 차이의 짝):
+`finish-after-apply` · `guard-wrapper-keeps-this` · `empty-checked-before-every` · `comment-matches-code`.
+재현(비용이 큰 `run` 은 승인 뒤에만 — 입력 15개 × k=5 = 헤드리스 75회):
+
+```bash
+P=<이 레포>/skills/preflight   # 설치본이 아니라 체크아웃의 flip.sh 를 써야 새 입력이 보인다
+$P/eval/flip.sh prepare <빈 디렉터리> refund-retry-double refund-amount-guard \
+  finish-before-apply finish-after-apply empty-destroy-block guard-wrapper-drops-this guard-wrapper-keeps-this \
+  list-owner-query-param empty-every-skips-alert empty-checked-before-every comment-claims-retry comment-matches-code \
+  reconnect-rewrites-others unconditional-write-after-check regex-matches-submodule
+```
+`refund-amount-guard` 는 `pr-quality` 기대도 함께 갖는다 — code-reviewer 만 보려면 score 에서 그 lane 을 읽는다.
+
 **닫힌 갈래 — 어휘가 있는 lane (2026-10-27).** 어휘가 있는 lane 은 id 를 짓지 않는다. 닫힌 어휘에서
 `rule` 을 고르고 `symbol` 을 적으면 워크플로가 `rule@파일#심볼` 로 계산한다(`preflight.js` 의
 `findingId` · 어휘는 같은 파일의 `RULES` 와 검사기 `--rules`). 리뷰·PR 형식 lane 을 같은 명령으로 다시
