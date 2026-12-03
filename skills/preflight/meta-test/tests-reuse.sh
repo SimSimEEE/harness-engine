@@ -125,7 +125,7 @@ trrestore
 #  기록된 R 을 흉내 내려고 result.json 을 바꿀 때는 영수증의 resultSha256 도 같이 맞춘다(그래야 그 조건 하나만 거짓이다).
 _ru2=""
 trcase(){ local want="$1" expr="$2"; shift 2; trrestore; [ -n "$expr" ] && trmut "$expr"; trpr "$TR/r" "$@" >/dev/null
-  local got; got=$(trreason); [ "$got" = "run-tests False $want" ] || _ru2="$_ru2 [$want≠$got]"; }
+  local got; got=$(trreason); [ "$got" = "run-tests False $want" ] || _ru2="$_ru2 [${want}≠$got]"; }
 trcase result-not-clean "r['findings'] = [{'rule': 'preexisting-failure', 'file': 'a', 'symbol': '', 'blocking': False, 'summary': 's', 'logs': []}]"
 trcase result-not-clean "r['suites'][0]['baseline'] = {'exit': 1, 'counts': {'pass': 0, 'fail': 1}}"
 trcase engine-differs "r['engine'] = dict(r['engine'], codeSha256='0' * 64)"
@@ -163,7 +163,7 @@ trlanes(){ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["test-runne
 _ru3l=$(trlanes "$CN")
 _ru3=""
 trrcase(){ local want="$1" expr="$2" lanes="$3"; shift 3; trrestore; trpr "$TR/r" >/dev/null; [ -n "$expr" ] && trmut "$expr"
-  local got; got=$(trrec "$TR/r" "$lanes" "$@"); [ "$got" = "$want" ] || _ru3="$_ru3 [$want≠$got]"; }
+  local got; got=$(trrec "$TR/r" "$lanes" "$@"); [ "$got" = "$want" ] || _ru3="$_ru3 [${want}≠$got]"; }
 trrcase "('recorded', None, None)" "" "$_ru3l"
 # result.json 을 고치고 영수증은 그대로 — 결과 sha 불일치
 trrestore; trpr "$TR/r" >/dev/null; printf ' ' >> "$_cd2/claude-preflight.tests/$CN/result.json"
