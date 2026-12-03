@@ -103,6 +103,7 @@ preflight lane 이 아니라 `/plan` 안에서 끝난다. preflight 는 계획�
   "revision": 2,
   "designDoc": { "path": "projects/face-access/design.md", "repo": "wiki", "sha": "489b989" },
   "approval": { "by": "user", "at": 1792500000000, "digest": "<requirements·invariants 의 해시>" },
+  "supersedes": ["pay-cancel-idempotency-20261014"],
   "...": "기존 필드 그대로"
 }
 ```
@@ -111,6 +112,11 @@ preflight lane 이 아니라 `/plan` 안에서 끝난다. preflight 는 계획�
   있어야 한다(아래 4-3)
 - `approval.digest` — 승인 시점의 claim 집합. 승인 뒤 claim 이 조용히 바뀌는 것을 잡는다
 - `revision` — 계획을 고치면 올린다. ID 계약(의미를 바꾸지 말고 새 ID 를 발급)은 그대로다
+- `supersedes` — 선택. 이 계획이 이어받는 앞 계획의 planId 목록(비지 않은 서로 다른 문자열, 자기 id 제외). 계획을 새 planId 로 다시 승인하거나
+  구현 뒤 레포별로 나눌 때, 앞 계획으로 쓴 QA 기록을 이월하라는 **명시한 계보**다. PR 게이트는 기록의 planId 가 이 목록에 있을 때만 이월을 시도하고,
+  참조(`R1/qa#1`)가 아니라 (claim, what) 본문이 공백 정규화 뒤 정확히 같은 항목끼리만 짝짓는다(같은 쌍이 한쪽에 둘 이상이면 짝짓지 않는다).
+  이월된 기록은 tracer 입력에 `carried` 로 보인다. 이 값은 승인 대상이다 — **키가 있을 때만** `approval.digest` 에 들어가 승인 뒤 더하거나 바꾸면
+  `approval: CHANGED` 다(키가 없는 계획의 digest 는 그대로). 전이적이지 않다: 앞의 앞 계획도 직접 적는다. QA 기록은 여전히 커밋 tree 에 묶인다
 
 ### 4-2. 저장 위치와 결속 — 브랜치 키를 버린다
 

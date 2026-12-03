@@ -880,23 +880,83 @@ def _trace_inputs(plan):
     # 참조 목록은 plan.sh 가 만든다 — CONTRACT: qa-ref-is-one-function.
     _pq = subprocess.run([os.path.join(os.environ['SELFDIR'], 'plan.sh'), 'qa', DIR], capture_output=True, **_DEC)
     try:
-        refs = [i['ref'] for i in json.loads(_pq.stdout).get('items', [])] if _pq.returncode == 0 else []
+        cur_items = json.loads(_pq.stdout).get('items', []) if _pq.returncode == 0 else []
     except Exception:
-        refs = []
+        cur_items = []
+    refs = [i['ref'] for i in cur_items]
     status = {r: 'MISSING' for r in refs}
+    # 명시한 계보(plan.supersedes) — 승인된 계획이 "이 계획들의 QA 를 이어받는다" 고 적은 것만 이월한다.
+    try:
+        _body = json.loads(Path(plan['path']).read_text(errors='surrogateescape'))
+        _sup = _body.get('supersedes') if isinstance(_body, dict) else None
+    except Exception:
+        _sup = None
+    supersedes = [x for x in _sup if isinstance(x, str)] if isinstance(_sup, list) else []
+    def _norm(t):
+        return ' '.join(str(t if t is not None else '').split())
+    def _keymap(items):
+        # (claim, what) 정규화 쌍 → 참조. 같은 쌍이 둘 이상이면 모호하다 — 값을 None 으로 둬 매핑에서 뺀다.
+        m = {}
+        for i in items:
+            k = (_norm(i.get('claim')), _norm(i.get('what')))
+            m[k] = None if k in m else i['ref']
+        return m
+    cur_keys = _keymap(cur_items)
+    carried = []
+    old_maps = {}     # 대체된 계획 id → ref 매핑(None 이면 읽지 못함)
+    def _old_map(pid):
+        if pid in old_maps:
+            return old_maps[pid]
+        # CONTRACT: plan-resolve-is-one-function — 다른 계획 본체의 경로도 plan.sh 가 만든다.
+        _po = subprocess.run([os.path.join(os.environ['SELFDIR'], 'plan.sh'), 'qa-of', DIR, pid],
+                             capture_output=True, **_DEC)
+        m = None
+        try:
+            j = json.loads(_po.stdout) if _po.returncode == 0 else None
+            if isinstance(j, dict) and j.get('status') == 'FOUND':
+                old_keys = _keymap(j.get('items') or [])
+                m = {o: cur_keys[k] for k, o in old_keys.items()
+                     if o is not None and cur_keys.get(k) is not None}
+        except Exception:
+            m = None
+        old_maps[pid] = m
+        return m
     for rec in records:
         # 참조 문자열(R1/qa#1)은 계획마다 다시 매겨진다. 다른 계획으로 쓴 기록을 세면 지금 계획의
         # 같은 이름 항목이 남의 증거로 닫힌다 — 세지 않고 tracer 에 그 사실만 보인다.
-        if rec.get('planId') != plan.get('planId'):
-            rec['ignored'] = 'other-plan'
-            continue
+        # 예외는 supersedes 로 승인된 계보뿐이다: 참조가 아니라 (claim, what) 본문이 정확히 같은 항목만 옮긴다.
         cov = rec.get('coverage') or {}
+        rmap = None
+        if rec.get('planId') != plan.get('planId'):
+            if rec.get('planId') not in supersedes:
+                rec['ignored'] = 'other-plan'
+                continue
+            # 계보도 승인 대상이다 — 승인 뒤 supersedes 가 바뀌었거나(CHANGED) 승인된 적 없으면(NONE) 이월하지 않는다.
+            # plan['approval'] 은 plan.sh approval_status 가 낸 문자열이다.
+            if plan.get('approval') != 'APPROVED':
+                rec['ignored'] = 'superseded-unapproved'
+                continue
+            rmap = _old_map(rec['planId'])
+            if rmap is None:
+                rec['ignored'] = 'superseded-plan-unreadable'
+                continue
+            rec['carried'] = {'fromPlanId': rec['planId'], 'map': {}}
         for key, st in (('passed', 'PASS'), ('failed', 'FAIL'), ('notRun', 'NOT_RUN')):
             for r in cov.get(key) or []:
+                if rmap is not None:
+                    nr = rmap.get(r)
+                    if nr is None:
+                        continue      # 짝이 없거나 모호한 항목은 버린다
+                    rec['carried']['map'][r] = nr
+                    carried.append({'ref': nr, 'fromPlanId': rec['planId'], 'fromRef': r,
+                                    'commit': rec['commit'], 'status': st})
+                    r = nr
                 if r in status:
                     status[r] = st
     out['qaRecords'] = records
     out['qaCoverage'] = status
+    # 이월 적용 전부(시간순). 최종 상태가 어느 것에서 왔는지는 qaCoverage 와 이 목록의 마지막 항목을 대조한다.
+    out['qaCarried'] = carried
     out['designDoc'] = _design_drift(plan)
     return out
 

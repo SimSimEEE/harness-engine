@@ -1279,3 +1279,21 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **조치**: 실행되는 3곳(tests-reuse.sh 128·166, tests-wire.sh 395)을 `${name}` 으로 감쌌다. 주석의 `$T·` 는 실행되지 않아 그대로 둔다.
   형태 가드(engine.sh — 그 꼴 0곳, 자기시험 2곳)를 더했다. pipefail 가드와 달리 파일을 가리지 않는다(set -u 는 항상 걸린다).
   바이트 검사는 `LC_ALL=C grep` 으로 고정해 호출자 로캘과 무관하다.
+
+### QA 증거 이월 — 계획 계보(`supersedes`)
+
+- **무엇**: 계획에 선택 필드 `supersedes: ["<앞 planId>", …]` 를 둔다. `plan.sh check` 는 비지 않은 서로 다른 문자열 목록이고 자기 planId 를 담지 않는지 본다
+  (`supersedes/format`·`supersedes/duplicate`·`supersedes/self`). `claims_digest` 는 키가 **있을 때만** 이 값을 넣으므로 필드가 없는 계획의 digest 는 이전과 바이트 단위로 같고,
+  승인 뒤 더하거나 바꾸면 `approval: CHANGED` 다. PR 게이트(classify.sh `_trace_inputs`)는 QA 기록의 planId 가 현재 계획과 다를 때 지금처럼 `other-plan` 으로 세지 않되,
+  그 planId 가 `supersedes` 에 있으면 `plan.sh qa-of <repo> <planId>` 로 앞 계획 본체의 QA 항목을 읽어(경로 해석은 plan.sh 한 곳 — CONTRACT `plan-resolve-is-one-function`) 이월한다.
+  짝짓기는 참조가 아니라 (claim, what) 을 공백만 접어 정확히 비교한 쌍이다. 앞 계획이나 새 계획에 같은 쌍이 둘 이상이면 그 쌍은 짝짓지 않는다(모호). 짝 없는 참조는 버린다.
+  이월한 상태는 기존 규칙(가장 늦은 커밋의 기록이 정한다)에 따라 적용하고, 기록에 `carried: {fromPlanId, map}` 을, 출력에 `qaCarried`(적용마다 `{ref, fromPlanId, fromRef, commit, status}`, 시간순 전부)를 남긴다.
+  앞 계획 본체를 읽지 못하면 `superseded-plan-unreadable` 로 세지 않는다. tracer 입력에는 `(이월 <앞 planId>: R1/qa#1→R2/qa#1)` 또는 `(대체된 계획 <id> 을 읽지 못함 — 세지 않음)` 으로 보인다.
+- **왜 (측정)**: QA 기록은 커밋 tree 마다 `planId` 와 계획 참조(`R1/qa#1`)로 쓰이는데, 참조는 계획마다 다시 매겨져 다른 planId 의 기록은 통째로 버려진다.
+  2026-11-04..12-02 에 같은 작업의 계획이 다시 승인되며(`-r2`, `-r4` …) 또는 구현 뒤 레포별로 나뉘며 앞 계획의 QA 증거를 잃은 계획이 서로 다른 14건이었다.
+  동작이 바뀌지 않은 브랜치에서는 QA 를 다시 돌릴 수 없어(분류 `qa-skipped-no-behavior-change`) 게이트를 우회하는 것 말고 길이 없었다.
+- **하지 않는 것**: (1) 전이적 계보 — A 를 대체한 B 를 다시 C 가 대체하면 C 는 A·B 를 모두 적어야 한다. 암묵적으로 따라가면 승인되지 않은 계획의 증거가 흘러든다.
+  (2) 유사 문구 매칭 — 글자(공백 제외)가 하나라도 다르면 다른 항목이다. 문구를 고친 항목은 QA 를 다시 한다. (3) 커밋 묶음 해제 — QA 기록은 여전히 그 커밋 tree 에 묶이고,
+  이 브랜치의 커밋 범위 밖 기록은 읽지 않는다. (4) 계보의 자동 생성 — 사용자가 승인한 계획이 적은 것만 효력이 있다: 계획의 approval 이 APPROVED 가 아니면(승인 전·승인 뒤 supersedes 변경) 기록은 `superseded-unapproved` 로 세지 않는다.
+- **어디**: `skills/preflight/plan.sh`(`supersedes` 검사·digest·`qa-of`), `skills/preflight/classify.sh`(`_trace_inputs`), `skills/preflight/preflight.js`(tracer 입력 표시),
+  `docs/cycle-trace.md` § 4-1, `agents/change-planner.md`, `skills/plan/SKILL.md`, `skills/preflight/meta-test/plan-tests.sh`(QL1~QL7, 변이 10종으로 확인).

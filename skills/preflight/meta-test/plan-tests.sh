@@ -304,3 +304,145 @@ grep -qF '`test`' "$HOME/.claude/skills/plan/SKILL.md" || _pt9="$_pt9 plan-skill
   || ng "PT9: 문서에 빠진 것이 있다:$_pt9" "RULES·SKILL.md·DECISIONS.md·change-planner·requirements-tracer·plan SKILL"
 
 unset PF_PLANS
+
+# ── QL 계획 계보(supersedes) — 다시 승인된 계획이 앞 계획의 QA 증거를 (claim, what) 본문이 같은 항목에 한해 이어받는다.
+#  근거는 DECISIONS.md 2026-12-03 「QA 증거 이월」. 참조(R1/qa#1)는 계획마다 다시 매겨지므로 참조가 아니라 본문으로 맞춘다.
+export PF_PLANS="$PT/qlplans"
+QL="$PT/ql"; rm -rf "$QL"; mkdir -p "$QL"
+# _qlplan <파일> <planId> <supersedes JSON 또는 -> <requirements JSON: [[claim, [what…]], …]>
+_qlplan(){ python3 - "$@" <<'PY' 2>"$T/py.err"
+import json, sys
+path, pid, sup, reqs = sys.argv[1], sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+d = {"planId": pid, "requirements": [{"id": f"R{i+1}", "claim": c, "verification": [{"how": "qa", "what": w} for w in ws]}
+                                     for i, (c, ws) in enumerate(reqs)], "outOfScope": ["x"]}
+if sup != '-':
+    d["supersedes"] = json.loads(sup)
+json.dump(d, open(path, 'w'), ensure_ascii=False)
+PY
+}
+# _qlrepo <이름> — 원격·main·feat 브랜치가 있는 저장소. 앞 계획은 다른 브랜치에서 adopt 해 저장소에 넣는다.
+_qlrepo(){ local r="$QL/$1"; git init -q --bare -b main "$r.git"; git init -q -b main "$r"
+  git -C "$r" config user.email t@t; git -C "$r" config user.name t; git -C "$r" remote add origin "$r.git"
+  printf 'a\n' > "$r/a.txt"; git -C "$r" add -A; git -C "$r" "$G" -qm init; git -C "$r" push -q origin main 2>/dev/null
+  git -C "$r" remote set-head origin main 2>/dev/null; }
+# _qlold <repo> <planId> <requirements JSON> — 앞 계획을 저장소에 넣는다(결속은 버려질 브랜치에).
+_qlold(){ git -C "$QL/$1" checkout -q -b "old/$2"; _qlplan "$QL/$1-$2.json" "$2" - "$3"
+  bash "$PLT" adopt "$QL/$1" "$QL/$1-$2.json" >/dev/null 2>&1; git -C "$QL/$1" checkout -q main; }
+# _qlnew <repo> <planId> <supersedes|-> <requirements JSON> <기록 planId> <passed 쉼표목록> — 새 계획을 승인·결속하고 커밋 하나에 QA 기록을 남긴다.
+_qlnew(){ local r="$QL/$1"; git -C "$r" checkout -q -b feat/ql
+  _qlplan "$QL/$1-$2.json" "$2" "$3" "$4"; [ -n "${_QL_NOAPPROVE:-}" ] || bash "$PLT" approve "$r" "$QL/$1-$2.json" >/dev/null 2>&1; bash "$PLT" adopt "$r" "$QL/$1-$2.json" >/dev/null 2>&1
+  printf 'b\n' > "$r/b.txt"; git -C "$r" add -A; git -C "$r" "$G" -qm c1
+  mkdir -p "$r/.git/claude-preflight.qa"
+  python3 -c '
+import json, sys
+t = sys.argv[2]
+json.dump({"schema":1,"indexTree":t,"verdict":"PASS","planId":sys.argv[3],"coverage":{"passed":[x for x in sys.argv[4].split(",") if x],"failed":[],"notRun":[]}}, open(sys.argv[1],"w"))' \
+    "$r/.git/claude-preflight.qa/$(git -C "$r" rev-parse 'HEAD^{tree}').json" "$(git -C "$r" rev-parse 'HEAD^{tree}')" "$5" "$6"
+  "$CL" "$r" pr > "$r/c.json" 2>/dev/null; }
+# _qlout <repo> — 상태·이월 요약 한 줄
+_qlout(){ python3 - "$QL/$1/c.json" <<'PY' 2>"$T/py.err"
+import json, sys
+m = json.load(open(sys.argv[1]))["laneMeta"].get("requirements-tracer") or {}
+rec = m.get("qaRecords") or []
+print(json.dumps({"cov": m.get("qaCoverage"), "ign": [r.get("ignored") for r in rec],
+                  "carried": [r["carried"]["map"] if r.get("carried") else None for r in rec],
+                  "n": len(m.get("qaCarried") or [])}, sort_keys=True))
+PY
+}
+
+_qlpath(){ bash "$PLT" resolve "$QL/e" | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])'; }
+
+# QL1 이월 — 앞 계획의 기록이 본문이 같은 항목만 닫는다. 새 계획은 번호가 달라졌고(R2) 한 항목은 what 이 바뀌었다.
+_qlrepo a; _qlold a old-1 '[["c1",["w1","w2"]]]'
+_qlnew a new-1 '["old-1"]' '[["other",["x"]],["c1",["w1","w2-changed"]]]' old-1 'R1/qa#1,R1/qa#2'
+_ql1=$(_qlout a)
+[ "$_ql1" = '{"carried": [{"R1/qa#1": "R2/qa#1"}], "cov": {"R1/qa#1": "MISSING", "R2/qa#1": "PASS", "R2/qa#2": "MISSING"}, "ign": [null], "n": 1}' ] \
+  && ok "QL1: supersedes 에 적은 앞 계획의 QA 기록이 (claim, what) 이 같은 항목만 닫는다 — 번호가 밀려도 본문으로 맞추고, what 이 바뀐 항목은 MISSING" \
+  || ng "QL1: 이월 결과가 다르다 ($_ql1)$(_diag "$T/py.err")" 'R1/qa#1→R2/qa#1 만 PASS · R2/qa#2 MISSING'
+
+# QL2 계보를 안 적으면 그대로 무시 — 같은 기록이 other-plan.
+_qlrepo b; _qlold b old-1 '[["c1",["w1","w2"]]]'
+_qlnew b new-1 - '[["c1",["w1","w2"]]]' old-1 'R1/qa#1,R1/qa#2'
+_ql2=$(_qlout b)
+[ "$_ql2" = '{"carried": [null], "cov": {"R1/qa#1": "MISSING", "R1/qa#2": "MISSING"}, "ign": ["other-plan"], "n": 0}' ] \
+  && ok "QL2: supersedes 가 없으면 다른 계획의 기록은 여전히 세지 않는다 (other-plan)" \
+  || ng "QL2: 계보 없이 이월된다 ($_ql2)$(_diag "$T/py.err")" 'ignored other-plan · 전부 MISSING'
+
+# QL3 분할 — 앞 계획 하나(항목 둘)를 둘로 쪼갠 계획이 각자 자기 항목만 닫는다.
+_qlrepo c1; _qlold c1 old-1 '[["c1",["w1"]],["c2",["w2"]]]'
+_qlnew c1 new-a '["old-1"]' '[["c1",["w1"]],["c2",["w2-changed"]]]' old-1 'R1/qa#1,R2/qa#1'
+_qlrepo c2; _qlold c2 old-1 '[["c1",["w1"]],["c2",["w2"]]]'
+_qlnew c2 new-b '["old-1"]' '[["c1",["w1-changed"]],["c2",["w2"]]]' old-1 'R1/qa#1,R2/qa#1'
+_ql3a=$(_qlout c1); _ql3b=$(_qlout c2)
+[ "$_ql3a" = '{"carried": [{"R1/qa#1": "R1/qa#1"}], "cov": {"R1/qa#1": "PASS", "R2/qa#1": "MISSING"}, "ign": [null], "n": 1}' ] \
+  && [ "$_ql3b" = '{"carried": [{"R2/qa#1": "R2/qa#1"}], "cov": {"R1/qa#1": "MISSING", "R2/qa#1": "PASS"}, "ign": [null], "n": 1}' ] \
+  && ok "QL3: 분할 — 같은 앞 계획을 대체한 두 계획이 각자 본문이 같은 항목만 닫는다" \
+  || ng "QL3: 분할 이월이 다르다 ($_ql3a / $_ql3b)$(_diag "$T/py.err")" '각자 한 항목만 PASS'
+
+# QL4 모호함 — 같은 (claim, what) 이 앞 계획에 둘이거나 새 계획에 둘이면 짝을 짓지 않는다.
+_qlrepo d1; _qlold d1 old-1 '[["c1",["w1","w1"]]]'
+_qlnew d1 new-1 '["old-1"]' '[["c1",["w1"]]]' old-1 'R1/qa#1,R1/qa#2'
+_qlrepo d2; _qlold d2 old-1 '[["c1",["w1"]]]'
+_qlnew d2 new-1 '["old-1"]' '[["c1",["w1","w1"]]]' old-1 'R1/qa#1'
+_ql4a=$(_qlout d1); _ql4b=$(_qlout d2)
+[ "$_ql4a" = '{"carried": [{}], "cov": {"R1/qa#1": "MISSING"}, "ign": [null], "n": 0}' ] \
+  && [ "$_ql4b" = '{"carried": [{}], "cov": {"R1/qa#1": "MISSING", "R1/qa#2": "MISSING"}, "ign": [null], "n": 0}' ] \
+  && ok "QL4: 같은 (claim, what) 이 앞 계획이나 새 계획에 둘 이상이면 매핑하지 않는다" \
+  || ng "QL4: 모호한 키가 매핑된다 ($_ql4a / $_ql4b)$(_diag "$T/py.err")" '둘 다 MISSING · 매핑 없음'
+
+# QL5 앞 계획 본체가 저장소에 없다 — 세지 않고 사유를 남긴다.
+_qlrepo e
+_qlnew e new-1 '["gone-1"]' '[["c1",["w1"]]]' gone-1 'R1/qa#1'
+_ql5=$(_qlout e)
+[ "$_ql5" = '{"carried": [null], "cov": {"R1/qa#1": "MISSING"}, "ign": ["superseded-plan-unreadable"], "n": 0}' ] \
+  && ok "QL5: 대체된 계획 본체를 읽지 못하면 그 기록은 세지 않고 superseded-plan-unreadable 로 보인다" \
+  || ng "QL5: 앞 계획이 없을 때 처리가 다르다 ($_ql5)$(_diag "$T/py.err")" 'ignored superseded-plan-unreadable · MISSING'
+
+# QL5b 계보도 승인 대상 — 승인되지 않았거나(NONE) 승인 뒤 supersedes 가 바뀌어(CHANGED) 있으면 이월하지 않는다.
+_qlrepo f1; _qlold f1 old-1 '[["c1",["w1"]]]'
+_qlnew f1 new-1 '["old-1"]' '[["c1",["w1"]]]' old-1 'R1/qa#1'
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["supersedes"]=["old-1","old-2"]; json.dump(d,open(p,"w"))' "$(PF_PLANS="$PF_PLANS" bash "$PLT" resolve "$QL/f1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])')" 2>"$T/py.err"
+"$CL" "$QL/f1" pr > "$QL/f1/c.json" 2>/dev/null
+_ql5c=$(_qlout f1)
+_qlrepo f2; _qlold f2 old-1 '[["c1",["w1"]]]'
+_QL_NOAPPROVE=1 _qlnew f2 new-1 '["old-1"]' '[["c1",["w1"]]]' old-1 'R1/qa#1'
+_ql5n=$(_qlout f2)
+[ "$_ql5c" = '{"carried": [null], "cov": {"R1/qa#1": "MISSING"}, "ign": ["superseded-unapproved"], "n": 0}' ] \
+  && [ "$_ql5n" = "$_ql5c" ] \
+  && ok "QL5b: 계보는 승인된 계획에서만 이월한다 — 승인 뒤 supersedes 가 바뀌었거나(CHANGED) 승인 전(NONE)이면 superseded-unapproved 로 세지 않는다" \
+  || ng "QL5b: 미승인 계보가 이월된다 ($_ql5c / $_ql5n)$(_diag "$T/py.err")" 'ignored superseded-unapproved · MISSING'
+
+# QL6 supersedes 형식 검사 — 목록 아님·빈 목록·빈 문자열·자기 id·중복은 REVISE, 올바른 값은 READY.
+_ql6=""
+for _c in '"x"|supersedes/format' '[]|supersedes/format' '[""]|supersedes/format' '["ql6"]|supersedes/self' '["a","a"]|supersedes/duplicate' '["a"]|READY'; do
+  _qlplan "$QL/ql6.json" ql6 "${_c%%|*}" '[["c1",["w1"]]]'
+  _v=$(bash "$PLT" check "$QL/e" "$QL/ql6.json" 2>"$T/py.err" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["verdict"] if d["verdict"]=="READY" else ",".join(e["code"] for e in d["errors"]))' 2>>"$T/py.err")
+  [ "$_v" = "${_c#*|}" ] || _ql6="$_ql6 [${_c%%|*} → $_v]"
+done
+[ -z "$_ql6" ] && ok "QL6: plan.sh check — supersedes 가 목록 아님·빈 목록·빈 문자열·자기 id·중복이면 REVISE, 올바르면 READY" \
+  || ng "QL6: supersedes 검사가 다르다:$_ql6$(_diag "$T/py.err")" '각 사례의 코드'
+
+# QL7 승인 — supersedes 가 없는 계획의 digest 는 이 필드가 생기기 전 공식 그대로이고, 있으면 승인 대상이다.
+_qlplan "$QL/ql7.json" ql7 - '[["c1",["w1"]]]'
+_ql7d=$(bash "$PLT" approve "$QL/e" "$QL/ql7.json" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])' 2>>"$T/py.err")
+_ql7e=$(python3 - "$QL/ql7.json" <<'PY' 2>"$T/py.err"
+import hashlib, json, sys
+d = json.load(open(sys.argv[1]))
+b = {'requirements': d['requirements'], 'invariants': d.get('invariants')}
+print(hashlib.sha1(json.dumps(b, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+PY
+)
+git -C "$QL/e" checkout -q -b feat/ql7; bash "$PLT" adopt "$QL/e" "$QL/ql7.json" >/dev/null 2>&1
+_ql7a=$(bash "$PLT" resolve "$QL/e" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["approval"])' 2>>"$T/py.err")
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["supersedes"]=["old-1"]; json.dump(d,open(p,"w"))' "$(_qlpath)" 2>"$T/py.err"
+_ql7b=$(bash "$PLT" resolve "$QL/e" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["approval"])' 2>>"$T/py.err")
+# 승인된 계획의 supersedes 를 바꿔도 CHANGED — 승인 때 이미 있던 값이 달라지는 경우
+_qlplan "$QL/ql7s.json" ql7s '["old-1"]' '[["c1",["w1"]]]'; bash "$PLT" approve "$QL/e" "$QL/ql7s.json" >/dev/null 2>&1
+git -C "$QL/e" checkout -q -b feat/ql7s; bash "$PLT" adopt "$QL/e" "$QL/ql7s.json" >/dev/null 2>&1
+_ql7c=$(bash "$PLT" resolve "$QL/e" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["approval"])' 2>>"$T/py.err")
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["supersedes"]=["old-1","old-2"]; json.dump(d,open(p,"w"))' "$(_qlpath)" 2>"$T/py.err"
+_ql7f=$(bash "$PLT" resolve "$QL/e" 2>"$T/py.err" | python3 -c 'import json,sys; print(json.load(sys.stdin)["approval"])' 2>>"$T/py.err")
+[ -n "$_ql7d" ] && [ "$_ql7d" = "$_ql7e" ] && [ "$_ql7a" = APPROVED ] && [ "$_ql7b" = CHANGED ] && [ "$_ql7c" = APPROVED ] && [ "$_ql7f" = CHANGED ] \
+  && ok "QL7: supersedes 가 없으면 digest 는 이전 공식과 같고, 승인 뒤 supersedes 를 더하거나 바꾸면 approval=CHANGED" \
+  || ng "QL7: 승인 결속이 다르다 (digest $_ql7d vs $_ql7e · $_ql7a → $_ql7b · $_ql7c → $_ql7f)$(_diag "$T/py.err")" 'digest 일치 · APPROVED→CHANGED · APPROVED→CHANGED'
+unset PF_PLANS

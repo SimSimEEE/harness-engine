@@ -33,6 +33,8 @@ intent → change-planner(초안) → plan.sh check → plan-reviewer → 사용
 - 사용자의 요청 **원문** (해석하지 말고)
 - 대상 레포 경로, 초안 경로
 - 설계 문서 경로 (있으면) — 계획의 `designDoc` 필드에 경로를 넣게 한다
+- 앞 계획을 새 planId 로 대체하거나 레포별로 나누는 경우 앞 계획의 planId 를 모두 `supersedes` 에 적게 한다 — 앞 계획으로 쓴 QA 기록을
+  (claim, what) 이 글자 그대로 같은 항목에 한해 이월한다. 승인 대상이라 승인 뒤 바꾸면 `approval: CHANGED` 다
 - `how: test` 항목에는 닫을 테스트를 `test`(`<파일>::<테스트 이름>`)로 지목하게 한다 — PR 게이트가 실행 목록과 기계로 대조한다
   (형식은 agents/change-planner.md). 강제하지 않는다. 지목은 승인 대상이라 승인 뒤 바꾸면 `approval: CHANGED` 다
 - "초안 경로에만 쓰고 `plan.sh check` 까지 돌려라. `adopt` 하지 마라"

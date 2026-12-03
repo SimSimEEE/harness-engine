@@ -78,6 +78,7 @@ marker 시점         → 요청 로컬 값이 아니라 영속된 상태로 판
   "affectedArtifacts": [{ "path": "레포/파일/문서", "why": "" }],
   "risks": [{ "risk": "", "likelihood": "high|med|low", "impact": "high|med|low", "mitigation": "" }],
   "outOfScope": ["의도적으로 안 하는 것과 사유"],
+  "supersedes": ["<앞 계획 planId>"],   // 선택 — 앞 계획의 QA 증거를 이어받을 때만(아래)
   "openQuestions": ["사람이 답해야 진행 가능한 것"],
   "createdBy": "change-planner", "createdAt": "<epoch-ms>"
 }
@@ -86,6 +87,10 @@ marker 시점         → 요청 로컬 값이 아니라 영속된 상태로 판
 **ID 는 계약이다.** `R1`·`I1` 은 이후 `requirements-tracer` 가 구현·테스트·QA 를 이 ID 로 묶는
 기준점이다. 계획을 고칠 때 **기존 ID 의 의미를 바꾸지 마라** — 바뀌었으면 새 ID 를 발급하고
 옛 ID 는 `outOfScope` 로 옮겨라. ID 재사용은 추적을 조용히 망가뜨린다.
+
+**`supersedes` 는 앞 계획을 이어받을 때만 적는다.** 같은 작업을 새 planId 로 다시 승인하거나 레포별로 나누면 앞 계획으로 쓴 QA 기록은 참조 번호가
+달라 세지 않는다. 앞 계획의 planId 를 `supersedes` 에 적으면(전이적이지 않으니 대체한 계획을 모두) PR 게이트가 `claim` 과 검증 `what` 이 글자 그대로
+같은 QA 항목에 한해 그 기록을 옮긴다. 문구를 고친 항목은 다시 QA 해야 한다 — 이월하려면 두 문구를 바꾸지 마라. 이 값은 승인 대상이다.
 
 **`how: test` 항목에는 `test` 를 채워라**(강제는 아니다). 값은 `<레포 상대 파일>::<테스트 이름>` 또는 그 목록이고, 이름은 러너가 내는
 전체 이름이다 — jest 는 describe 와 제목을 공백 한 칸으로 이은 fullName, node `--test` 는 `suite > test`. describe 를 빼지 마라.
