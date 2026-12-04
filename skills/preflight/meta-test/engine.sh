@@ -4140,7 +4140,7 @@ FL="$HOME/.claude/skills/preflight/eval/flip.sh"; FE="$T/flip"
 _pl0=$(wc -l < "$PF_LOG" 2>/dev/null || echo 0)
 bash "$FL" prepare "$FE" > "$T/flip.prep" 2>&1; _frc=$?
 python3 - "$FE" <<'PY' && [ "$_frc" -eq 0 ] && ok "flip prepare: 입력마다 기대 lane 만 남기고 vault 를 면제해 인자를 남긴다" || ng "flip prepare 결과가 어긋난다 [rc=$_frc]" "rc=0, selected==expect, EXEMPT, manifest"
-import json, sys, os
+import json, sys, os, hashlib
 o = sys.argv[1]; m = json.load(open(os.path.join(o, 'manifest.json')))
 # test-runner 입력(node-*·overlay-hooks-*)은 없다 — 결정론 실행기가 판정하므로 meta-test/run-tests.sh 로 옮겼다(2026-12-02).
 # 각 입력의 기대 판정은 fixtures/<이름>.sh 가 쓰는 expect.json 이다.
@@ -4163,10 +4163,12 @@ assert set(m['agents']) == {'code-reviewer', 'pr-quality', 'vault-linter'} and a
 # 아니어야 대조가 빈 대조(설치본 대 설치본)가 되지 않는다. 설치본이 체크아웃의 그 파일이면 일치다(--overlay 로 덮인 lane 은 불일치가 맞다).
 _home = os.path.realpath(os.path.expanduser('~/.claude'))
 assert set(m['agentSources']) == set(m['agents']), m['agentSources']
-for v in m['agentSources'].values():
-    # 설치본이 엔진 체크아웃 밖(오버레이가 설치한 정의)이면 불일치가 맞다 — flip.sh 가 경고한다. 체크아웃 안이면 일치여야 한다.
-    _ext = not os.path.realpath(v['source'] or '').startswith(os.path.realpath(v['engineRepo'] or '/nonexistent') + os.sep)
-    assert v['source'] and v['engineRepo'] and not os.path.realpath(v['engineRepo']).startswith(_home) and isinstance(v['sameAsRepo'], bool) and (v['sameAsRepo'] or _ext or bool(os.environ.get('PF_OVERLAY_DIR'))), v
+for _l, v in m['agentSources'].items():
+    # sameAsRepo 는 환경(오버레이·복사 설치)에 따라 참·거짓이 갈린다 — 값이 아니라 flip.sh 의 계산을 본다:
+    # 설치본과 체크아웃 agents/<lane>.md 의 실제 해시 비교와 같아야 한다.
+    _h = lambda f: hashlib.sha1(open(f, 'rb').read()).hexdigest() if os.path.isfile(f) else None
+    assert v['source'] and v['engineRepo'] and not os.path.realpath(v['engineRepo']).startswith(_home) and isinstance(v['sameAsRepo'], bool), v
+    assert v['sameAsRepo'] == (_h(v['source']) == _h(os.path.join(v['engineRepo'], 'agents', f'{_l}.md'))), v
 # override 를 주지 않으면 args 에도 manifest 에도 없다 — 평소 측정은 에이전트 정의의 모델 그대로다.
 assert m['overrides'] is None and all(f['overrides'] is None for f in m['fixtures'].values())
 assert not any({'laneModel', 'laneEffort'} & set(json.load(open(f['args']))) for f in m['fixtures'].values())
