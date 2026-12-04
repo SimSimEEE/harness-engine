@@ -99,28 +99,6 @@ prepare 가 기록한 실경로(`agentSources[l].source`)를 다시 해시하므
 지금 고치지 않는 이유: 관찰상 로컬의 Python 테스트 레포에서 (2) 에 해당하는 디렉터리를 찾지 못했다 — 실제로 비용이 생기는 레포가 없다(2026-11-25).
 
 
-### `_nocode` 는 블록 주석을 걸러내지 않는다
-`skills/preflight/meta-test/lib.sh` 의 `_nocode` 와 `CONTRACT: structural-guards-count-occurrences`
-
-제외 패턴이 `^[[:space:]]*(#|//)` 라 `/* … */` 안의 줄과 JSDoc 의 ` * ` 줄은 그대로 세어진다.
-계약의 한계 열거에는 행말 주석과 문자열만 적혀 있어 이 갈래가 빠졌다.
-
-지금 살아 있는 사례는 없다 — 아래 첫 명령이 0 이고, 나머지 대상은 셸·python 이라 블록 주석
-문법 자체가 없다. 위험은 **fail-open 쪽**이다: `-ge N` 가드에서 과다계수는 통과시키므로,
-임계에 걸려 있는 항목이면 블록 주석 안의 언급 하나가 진짜 호출부 삭제를 되메운다.
-
-```bash
-grep -cE '^[[:space:]]*(/\*|\*)' skills/preflight/preflight.js          # 현재 0
-printf 'a\n/* json.dumps( */\n * json.dumps(\n' \
-  | grep -vE '^[[:space:]]*(#|//)' | grep -oE 'json\.dumps?\(' | wc -l   # 2 — 걸러지지 않는다
-```
-
-→ 닫는 방법: 제외 패턴에 `/\*`·`\*/`·`^[[:space:]]*\*` 를 더하거나, 최소한 한계 열거에
-"블록 주석·JSDoc 안의 줄은 세어진다" 를 적어 `preflight.js` 에 JSDoc 을 넣는 사람이 알게 한다.
-**먼저 셀 것**: `-ge N` 가드 중 실측이 임계와 같은 것의 개수 — 여유가 있으면 되메움이 닿지 않는다.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### 훅 deny 폴백이 레포 밖 파서의 관용에 기대고 있다
 `hooks/preflight-gate.sh` 의 `pf_deny`
 
@@ -1206,6 +1184,35 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 실측: 저장소 안 호출자는 전부 공백 형식(`--base`·`--title`·`--body-file`, 앞자리 `--json`·`--rules`)이라 거부로 바꿔도 깨지는 호출자가 없다.
 로컬 전사 23,378개 · Bash 호출 188,692건 중 검사기 호출 구간 1,728건, 등호 형식 3건, 모르는 플래그 2건(전사 2026-12-04 `count2.py` 로 센 값).
 → 공백·등호 두 형식을 모두 받고(`--base`·`--title` 포함), 모르는 `-` 플래그와 값 없는 플래그는 `exit 2`. 단언은 `meta-test/engine.sh`.
+
+### `_nocode` 는 블록 주석을 걸러내지 않는다 — 닫힘 (2026-12-04)
+`skills/preflight/meta-test/lib.sh` 의 `_nocode` · CONTRACT: structural-guards-count-occurrences
+
+실측: `-ge N` 가드 6개 중 `catch(() => null)` 하나를 뺀 나머지가 실측 = 임계(`gateAgent(` 7/7 · `laneScope(lane)` 3/3 · `laneMetaBlock(lane)` 3/3 · `MAPPING[lane] ?? ` 2/2 · `priorBlock(lane)` 3/3), 여유가 있는 것은 `catch(() => null)` 8/3 하나 — 되메움이 닿는 자리였다.
+`_nocode` 호출 대상은 `preflight.js`(JS) · 스위트 사본·`hooks/*.sh`·`receipt.sh`(셸) · `SKILL.md`·`agents/*.md`(md). `preflight.js` 의 줄 머리 `/*`·`*` 줄은 0(줄 중간 `/*` 1건은 템플릿 문자열의 `env/*.yml`).
+셸 `*) …;;` · `*.md` 글롭, md 목록의 줄 머리 `*` 는 실제 내용이라 줄 머리 `*` 를 일괄로 빼는 안은 쓰지 않았다.
+→ JS 계열 확장자(.js .cjs .mjs .jsx .ts .tsx)에서만 줄 머리 `/*` 부터 `*/` 까지(JSDoc 포함)를 상태를 들고 벗기고, `*/` 뒤 코드는 살린다. 줄 중간의 `/*` 는 열지 않는다. 한계는 CONTRACT 에 적었다. 경위: `skills/preflight/DECISIONS.md` 2026-12-04.
+
+```bash
+$ grep -cE 'nocc "\$PJ" .*-ge [0-9]' skills/preflight/meta-test/engine.sh
+6
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'gateAgent(' | wc -l
+7
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneScope(lane)' | wc -l
+3
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneMetaBlock(lane)' | wc -l
+3
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'MAPPING[lane] ?? ' | wc -l
+2
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'priorBlock(lane)' | wc -l
+3
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'catch(() => null)' | wc -l
+8
+$ grep -c '/\*' skills/preflight/preflight.js
+1
+$ grep -cE '^[[:space:]]*(/\*|\*)' skills/preflight/preflight.js
+0
+```
 
 ### QA 체인이 병렬 lane 을 기다린다 — 닫힘 (2026-12-04)
 `skills/preflight/preflight.js` · CONTRACT: qa-chain-alongside-gate
