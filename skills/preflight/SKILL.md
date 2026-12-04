@@ -368,6 +368,7 @@ lane 은 병렬로 돌고, QA 체인(`qa-runner` → `qa-reviewer`)은 Gate lane
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
 `how: test` 항목이 있으면 `test-runner` 도 같은 방식으로 앞에 선다 — 이때 tracer 는 기준선과 테스트 실행을
 기다리므로 게이트가 그만큼 길어진다 (나머지 lane 과는 여전히 병렬이다).
+`vault-sync` 는 다른 게이트 lane 이 모두 끝난 뒤, 그중 막는 결과(결과 없음·FAIL·blocking)가 없을 때만 돈다 — 막는 결과가 있으면 부르지 않고 SKIPPED(미룸)로 둔다 (DECISIONS.md 2026-12-04).
 
 **계획 닫힘 사전 점검.** 계획의 `how: test` 항목은 선택 필드 `test`(`<파일>::<테스트 이름>` 또는 그 목록)로 닫을 테스트를
 지목할 수 있다. PR 게이트(계획 `FOUND`)의 `after-tests` 가 이를 `result.json` 의 inventory 와 기계로 대조한다(`tests-evidence.py plan_tests` 하나):

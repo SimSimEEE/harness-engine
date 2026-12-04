@@ -1356,3 +1356,17 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **감수한 것**: Gate 가 FAIL 이어도 QA 의 dev 부수효과는 난다 — 옛 순서에서도 같았다(QA 를 건너뛰는 분기가 없었다).
 - **검증하지 못한 것**: 라이브 게이트에서의 실제 벽시계 이득은 아직 재지 않았다.
 - **어디**: `skills/preflight/preflight.js`, `skills/preflight/meta-test/engine.sh`(스텁 실행 단언 4건), `skills/preflight/SKILL.md` § 2, `docs/backlog.md`(닫힘).
+
+### vault-sync 는 다른 게이트 lane 이 모두 끝나고 막는 결과가 없을 때만 돈다
+
+- **무엇**: `preflight.js` 의 `runGateLane('vault-sync')` 가 에이전트를 부르기 전에 같은 라운드의 다른 게이트 lane 의 `gateDone[l].promise` 를 모두 기다린다
+  (증거 체인 `upstreamBlock` 과 같은 장치 — 기다리는 동안 동시 실행 슬롯을 잡지 않는다. QA 체인은 게이트 lane 과 함께 돌지만 기다리지 않는다 — QA 만 FAIL 인 라운드의 vault-sync 는 여전히 버려진다).
+  다른 lane 에 막는 결과(결과 없음 · FAIL · blocking=true · 열거 밖 verdict · WARNING 층이 없는 lane 의 WARNING)가 하나라도 있으면 에이전트를 부르지 않고
+  lane 상태를 `SKIPPED`(`미룸 — 다른 lane 이 막았다: <lane>`)로 집계한다. WARNING 은 막는 결과가 아니다(승인 뒤 기록될 수 있다). 막는 결과가 없으면 프롬프트·옵션은 그대로다.
+- **왜 (측정)**: 2026-11-17~12-01 vault-sync 는 164회·48.6M 토큰이었고 기록(`receipt.sh record`)까지 간 라운드는 84회뿐이다. 나머지 약 80회는 다른 lane 의 FAIL 로 재라운드가 된 라운드라
+  `drifts[]` 가 대기 목록에 적재되지 않고 버려졌다(적재는 기록 단계에서만 일어난다). vault-sync 는 드리프트로 게이트를 막지 않으므로(막는 것은 개인 게이트 어휘 ERROR 하나) 뒤로 미뤄도 판정이 바뀌지 않는다.
+  재현: `~/.claude/preflight-log.jsonl` 의 `event=="record"` 줄에서 `vaultQueue.written` 이 있는 것을 센다(기록된 라운드만 적재가 일어난다).
+- **상태 선택**: `SKIPPED` 다. `receipt.sh` 는 SKIPPED 를 허용 상태로 두고 적재도 건너뛰며, `lane-value-measure.py` 는 SKIPPED 를 돈 횟수에 세지 않는다 — 미룬 라운드가 vault-sync 의 "돈 횟수"를 부풀리지 않는다.
+  `NOT_APPLICABLE` 은 돈 횟수에 들어가므로 쓰지 않았다. 미룬 라운드는 막은 lane 때문에 FAIL 이라 기록되지 않는다.
+- **잃는 것**: 통과(PASS·NEEDS_CONFIRM) 라운드의 게이트 시간이 vault-sync 1회만큼 길어진다(예전엔 다른 lane 과 겹쳐 돌았다).
+- **어디**: `skills/preflight/preflight.js`(`vault-sync-defer` 구간·`runGateLane`·집계), `skills/preflight/SKILL.md`, `skills/preflight/meta-test/engine.sh`(워크플로 vault-sync 미룸 단언).
