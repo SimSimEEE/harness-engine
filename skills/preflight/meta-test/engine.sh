@@ -4164,7 +4164,9 @@ assert set(m['agents']) == {'code-reviewer', 'pr-quality', 'vault-linter'} and a
 _home = os.path.realpath(os.path.expanduser('~/.claude'))
 assert set(m['agentSources']) == set(m['agents']), m['agentSources']
 for v in m['agentSources'].values():
-    assert v['source'] and v['engineRepo'] and not os.path.realpath(v['engineRepo']).startswith(_home) and isinstance(v['sameAsRepo'], bool) and (v['sameAsRepo'] or bool(os.environ.get('PF_OVERLAY_DIR'))), v
+    # 설치본이 엔진 체크아웃 밖(오버레이가 설치한 정의)이면 불일치가 맞다 — flip.sh 가 경고한다. 체크아웃 안이면 일치여야 한다.
+    _ext = not os.path.realpath(v['source'] or '').startswith(os.path.realpath(v['engineRepo'] or '/nonexistent') + os.sep)
+    assert v['source'] and v['engineRepo'] and not os.path.realpath(v['engineRepo']).startswith(_home) and isinstance(v['sameAsRepo'], bool) and (v['sameAsRepo'] or _ext or bool(os.environ.get('PF_OVERLAY_DIR'))), v
 # override 를 주지 않으면 args 에도 manifest 에도 없다 — 평소 측정은 에이전트 정의의 모델 그대로다.
 assert m['overrides'] is None and all(f['overrides'] is None for f in m['fixtures'].values())
 assert not any({'laneModel', 'laneEffort'} & set(json.load(open(f['args']))) for f in m['fixtures'].values())
