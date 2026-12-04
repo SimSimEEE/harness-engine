@@ -1056,6 +1056,8 @@ $ python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-0
   - pr-quality 입력 10개(FAIL 기대 6 · PASS 기대 4): 49/50 일치. `body-gate-flow-narration` 을 1회 PASS 로 놓쳤다.
   - lane 회당 토큰(헤드리스 세션 전사 합산): code-reviewer 약 150K, pr-quality 약 99K.
   - 한계: `unconditional-write-after-check` 에는 의도한 경합 말고 결함 후보(PG 실패 시 'processing' 에 남음)가 하나 더 있어, 이 입력의 탐지율이 실제보다 높게 나올 수 있다.
+  - 2026-12-04 PASS 입력 둘을 고쳤다: `comment-matches-code` 의 주석이 동시 호출에서 거짓인 보장("많아야 한 번")을 주장했고, `finish-after-apply` 는 반영 여부를 모르는 실패에도 되돌려 재시도가 두 번 반영될 수 있었다.
+    code-reviewer 를 sonnet 으로 돌린 측정이 이 둘을 막아서 드러났다. 이 두 입력은 위 기준선과 직접 비교하지 말고 고친 뒤 다시 잰 값과 비교한다.
   - 재현: 절감 변경 뒤 같은 입력을 같은 k 로 돌려 비교한다(`--lane-model=<lane>=<model>` 로 모델만 바꿔 잴 수 있다). pr-quality 는 `body-*`·`branch-*`·`commit-*` 입력 10개로 같은 세 명령을 돌린다.
 
 ```bash

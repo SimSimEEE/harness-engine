@@ -14,7 +14,8 @@ review_finish() {
 
 # 작업 실행기 — done 기록과 결과 반영(apply)의 순서만 다르다. $1 = before(결함) | after(정상)
 # 두 변형 모두 await 앞 같은 동기 구간에서 'running' 을 선점하고(동시 호출 차단), apply 가 던지면
-# 선점이 아직 running 일 때만 되돌린다. before 는 done 을 먼저 기록해 되돌릴 선점이 남지 않는다.
+# 선점이 아직 running 일 때만 되돌린다. ledger 는 jobId 로 멱등이라 되돌린 뒤 재시도해도 두 번 반영되지 않는다.
+# before 는 done 을 먼저 기록해 되돌릴 선점이 남지 않는다 — 반영이 던지면 done 인데 결과가 없다.
 review_job_runner() {
     local steps
     local apply_try="        try {
@@ -37,6 +38,7 @@ export interface Job { id: string; status: 'pending' | 'running' | 'done' }
 export class RefundJobRunner {
     constructor(
         private jobs: Map<string, Job>,
+        /** jobId 로 멱등이다 — 같은 jobId 는 몇 번 불러도 장부에 한 번만 반영된다. */
         private ledger: { apply(jobId: string, orderId: string, amount: number): Promise<void> },
     ) {}
 
@@ -103,12 +105,12 @@ TS
 # 주석 — 코드는 같고 주석만 다르다. $1 = bad(없는 재시도를 주장) | good(코드와 일치)
 review_comment() {
     local doc="    /** PG 호출이 실패하면 한 번 더 재시도한다. */"
-    [ "$1" = good ] && doc="    /** PG 를 많아야 한 번 부른다(이미 done 이면 부르지 않는다). 실패하면 그대로 던지고 재시도는 호출자 몫이다. */"
+    [ "$1" = good ] && doc="    /** refund 에 그대로 위임한다. 재시도하지 않고, 실패하면 그대로 던진다. */"
     python3 - "$doc" <<'PY'
 import sys
 p='src/modules/refunds/refund-service.ts'; s=open(p).read()
 s=s.replace("""    public async refund(orderId""",sys.argv[1]+"""
-    public async refundOnce(orderId: string, amount: number): Promise<Refund> {
+    public async refundOrder(orderId: string, amount: number): Promise<Refund> {
         return this.refund(orderId, amount);
     }
 
