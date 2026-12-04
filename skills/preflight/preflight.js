@@ -1441,7 +1441,7 @@ for (const l of laneList) {
 // BEGIN vault-sync-defer — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
 // vault-sync 는 같은 라운드의 다른 게이트 lane 이 모두 끝난 뒤, 그중 막는 결과가 없을 때만 돈다.
 // 막는 결과가 있는 라운드는 FAIL 이라 기록이 없고, 기록 단계에서만 drifts[] 가 대기 목록에 적재된다 — 그 라운드의 vault-sync 는 버려진다
-// (실측 2026-11-17~12-01: 164회 중 기록까지 간 것 84회, DECISIONS.md 2026-12-04).
+// (실측 2026-11-17~12-01: 실행 164회 · vaultQueue 가 붙은 기록 84회 — 분모·재현은 DECISIONS.md 2026-12-04).
 // 막는 결과 = 결과 없음(null) · FAIL · blocking=true · 열거 밖 verdict · WARNING 층이 없는 lane 의 WARNING (집계부가 FAIL·ERROR 로 두는 것과 같다).
 // WARNING 은 막지 않는다 — 승인 뒤 기록될 수 있다.
 function blocksRound(lane, r, noWarning) {

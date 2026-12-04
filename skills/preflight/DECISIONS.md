@@ -1365,8 +1365,11 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   lane 상태를 `SKIPPED`(`미룸 — 다른 lane 이 막았다: <lane>`)로 집계한다. WARNING 은 막는 결과가 아니다(승인 뒤 기록될 수 있다). 막는 결과가 없으면 프롬프트·옵션은 그대로다.
 - **왜 (측정)**: 2026-11-17~12-01 vault-sync 는 164회·48.6M 토큰이었고 기록(`receipt.sh record`)까지 간 라운드는 84회뿐이다. 나머지 약 80회는 다른 lane 의 FAIL 로 재라운드가 된 라운드라
   `drifts[]` 가 대기 목록에 적재되지 않고 버려졌다(적재는 기록 단계에서만 일어난다). vault-sync 는 드리프트로 게이트를 막지 않으므로(막는 것은 개인 게이트 어휘 ERROR 하나) 뒤로 미뤄도 판정이 바뀌지 않는다.
-  재현: `~/.claude/preflight-log.jsonl` 의 `event=="record"` 줄에서 `vaultQueue.written` 이 있는 것을 센다(기록된 라운드만 적재가 일어난다).
+  재현(KST, 레포 필터 없음, 이 머신의 기록): 164 회·48.6M = `lane-value-measure.py --window A:2026-11-17:2026-12-02 --tokens` 의 vault-sync `ran`·토큰 합.
+  84 회 = 같은 기간 `~/.claude/preflight-log.jsonl` 의 `event=="record"` 줄 중 `vaultQueue` 객체가 있는 줄 수(그중 `written>0` 은 74줄, 적재 합 198건).
+  두 수의 분모가 다르다 — 앞은 워크플로 실행, 뒤는 기록 — 그래서 차이(약 80)는 기록되지 않은 라운드의 실행 수로 읽는다.
 - **상태 선택**: `SKIPPED` 다. `receipt.sh` 는 SKIPPED 를 허용 상태로 두고 적재도 건너뛰며, `lane-value-measure.py` 는 SKIPPED 를 돈 횟수에 세지 않는다 — 미룬 라운드가 vault-sync 의 "돈 횟수"를 부풀리지 않는다.
   `NOT_APPLICABLE` 은 돈 횟수에 들어가므로 쓰지 않았다. 미룬 라운드는 막은 lane 때문에 FAIL 이라 기록되지 않는다.
 - **잃는 것**: 통과(PASS·NEEDS_CONFIRM) 라운드의 게이트 시간이 vault-sync 1회만큼 길어진다(예전엔 다른 lane 과 겹쳐 돌았다).
+  vault-sync 의 막는 판정(vault 문서의 개인 게이트 어휘)도 다른 lane 이 막은 라운드에서는 나오지 않고, 그 lane 들을 고친 다음 라운드에서 나온다.
 - **어디**: `skills/preflight/preflight.js`(`vault-sync-defer` 구간·`runGateLane`·집계), `skills/preflight/SKILL.md`, `skills/preflight/meta-test/engine.sh`(워크플로 vault-sync 미룸 단언).
