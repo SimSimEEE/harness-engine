@@ -1086,6 +1086,19 @@ echo "$O" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d
 "$PC" "$PR" --body-file "$T/no-such-body.md" >/dev/null 2>&1 \
   && ng "없는 본문 파일을 통과시켰다" "body/unreadable exit 1" \
   || ok "넘긴 본문 파일을 못 읽으면 막는다"
+# 플래그 형식 — `--x=<값>` 도 받고, 모르는 플래그는 조용히 버리지 않고 exit 2 로 거부한다.
+printf '## 요약\n환불 금액 검증\n\n## 검증\n- secret-scanner PASS\n' > "$T/pf-lane.md"
+O1=$("$PC" --json "$PR" --body-file "$T/pf-lane.md" 2>/dev/null); _r1=$?
+O2=$("$PC" --json "$PR" --body-file="$T/pf-lane.md" 2>/dev/null); _r2=$?
+[ "$_r1" -eq 1 ] && [ "$_r2" -eq "$_r1" ] && [ "$O1" = "$O2" ] && case "$O2" in *body/gate-terms*) true;; *) false;; esac \
+  && ok "--body-file=<경로> 도 공백 형식과 같은 본문 검사를 한다" || ng "등호 형식이 본문을 검사하지 않는다 [rc=$_r1/$_r2]" "같은 body/gate-terms · exit 1"
+O=$("$PC" --json "$PR" --title="feat: add a thing" 2>/dev/null)
+case "$O" in *title/language*) ok "--title=<값> 도 받는다";; *) ng "--title= 를 버렸다" "title/language";; esac
+"$PC" "$PR" --body-flie "$T/pf-lane.md" >"$T/pf.out" 2>"$T/pf.err"; _r=$?
+[ "$_r" -eq 2 ] && grep -qF -- '--body-flie' "$T/pf.err" \
+  && ok "모르는 플래그는 exit 2 로 거부하고 이름을 알린다" || ng "모르는 플래그를 통과시켰다 [rc=$_r]" "exit 2 · stderr 에 플래그 이름"
+"$PC" "$PR" --body-file >/dev/null 2>&1; _r=$?
+[ "$_r" -eq 2 ] && ok "값 없는 --body-file 은 exit 2 다 (무한 루프 아님)" || ng "값 없는 플래그 처리 [rc=$_r]" "exit 2"
 # 배관 — 워크플로가 초안을 검사기·에이전트에 넘기고, 없을 때의 고정 결과를 말한다
 PJ="$HOME/.claude/skills/preflight/preflight.js"
 grep -qF -- '--body-file ${shq(prBodyFile)}' "$PJ" \

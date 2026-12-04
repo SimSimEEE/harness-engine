@@ -19,11 +19,18 @@ RULES_ONLY=0; [ "${1:-}" = "--rules" ] && { RULES_ONLY=1; set -- /; }
 REPO="${1:-}"; shift || true
 [ -z "$REPO" ] && { echo "usage: pr-format-check.sh [--json] <repo> [--base <ref>] [--title <t>] [--body-file <f>]" >&2; exit 2; }
 BASE=""; TITLE=""; BODYF=""
+# 플래그는 `--x <값>` 과 `--x=<값>` 을 모두 받는다. 모르는 `-` 플래그는 exit 2 — 조용히 버리면
+# `--body-file=<경로>` 가 본문 미검사(body/not-provided)로 통과한다 (classify.sh 와 같은 거부 방식).
+_need() { [ $# -ge 2 ] || { echo "플래그 '$1' 에 값이 없다" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base) BASE="${2:-}"; shift 2;;
-    --title) TITLE="${2:-}"; shift 2;;
-    --body-file) BODYF="${2:-}"; shift 2;;
+    --base=*) BASE="${1#--base=}"; shift;;
+    --title=*) TITLE="${1#--title=}"; shift;;
+    --body-file=*) BODYF="${1#--body-file=}"; shift;;
+    --base) _need "$@"; BASE="$2"; shift 2;;
+    --title) _need "$@"; TITLE="$2"; shift 2;;
+    --body-file) _need "$@"; BODYF="$2"; shift 2;;
+    -*) echo "알 수 없는 플래그: '$1' (쓸 수 있는 것: --base, --title, --body-file, 앞자리 --json·--rules; 값은 '--x <값>' 또는 '--x=<값>')" >&2; exit 2;;
     *) shift;;
   esac
 done
