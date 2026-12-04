@@ -443,16 +443,40 @@ code_files  = [f for f in changed if is_code(f)]
 test_files  = [f for f in code_files if f.endswith(TESTABLE_EXT)]
 # vault 문서 판정은 카테고리 규칙이다 — 소속 카테고리에 없으면 vault-linter 대상도 없다.
 vault_files = list(_rule('vault_docs')(ctx, changed)) if _rule('vault_docs') else []
-types_files = [f for f in changed if f.startswith('@types/')]
+types_files = [f for f in changed if f.startswith('@types/') and not f.endswith('/package.json')]
 
 # package.json 은 version/dependencies 가 바뀐 경우에만 타입/의존성 lane 이다. 카테고리가 줄 패턴을 더할 수 있다.
-DEP_KEY = re.compile('|'.join([r'^[+-]\s*"(version|dependencies|devDependencies|peerDependencies)"',
-                               *(_rule('DEP_KEY_EXTRA') or ())]))
+# 하류 타입 영향이 없는 두 경우는 뺀다(2026-11-17~12-01 crossrepo-impact 85회 중 이 둘이 11회, 전부 지적 0 — 분모·재현은 DECISIONS.md 2026-12-04):
+#  (1) 변경 줄이 전부 "version" 줄 — 새 파일·삭제 파일이면 적용하지 않는다.
+#  (2) "private": true 패키지(스냅숏 기준) — 카테고리 DEP_KEY_EXTRA 줄이 바뀐 경우만 본다. 파싱 실패면 보는 쪽이다.
+# 빠진 파일은 pkg_skipped 에 사유와 함께 남아 notSelected 사유가 된다.
+_DEP_BASE = r'^[+-]\s*"(version|dependencies|devDependencies|peerDependencies)"'
+_DEP_EXTRA = [re.compile(x) for x in (_rule('DEP_KEY_EXTRA') or ())]
+DEP_KEY = re.compile('|'.join([_DEP_BASE, *(_rule('DEP_KEY_EXTRA') or ())]))
+_VERSION_LINE = re.compile(r'^[+-]\s*"version"\s*:')
+pkg_skipped = {}
+def _is_private_pkg(f):
+    try:
+        j = json.loads(snap_read(f) or '')
+    except ValueError:
+        return False
+    return isinstance(j, dict) and j.get('private') is True
 for f in changed:
     if f == 'package.json' or f.endswith('/package.json'):
         d = git('diff', *DIFF, '--no-renames', '-U0', '--', f) if has_head else ''
-        if not has_head or any(DEP_KEY.search(l) for l in d.splitlines()):
-            types_files.append(f)
+        if not has_head:
+            types_files.append(f); continue
+        dl = d.splitlines()
+        body = [l for l in dl if l[:1] in '+-' and not l.startswith(('+++', '---'))]
+        is_types = f.startswith('@types/')
+        if not is_types and not any(DEP_KEY.search(l) for l in dl):
+            continue
+        if not is_types and _is_private_pkg(f) and not any(r.search(l) for l in dl for r in _DEP_EXTRA):
+            pkg_skipped[f] = 'private-package-no-shared-dep-change'; continue
+        created_or_deleted = any(l.startswith(('--- /dev/null', '+++ /dev/null')) for l in dl)
+        if body and not created_or_deleted and all(_VERSION_LINE.search(l) for l in body):
+            pkg_skipped[f] = 'version-only-package-json'; continue
+        types_files.append(f)
 
 # ── 코드 변경이 실제 로직인가 (휴리스틱, 판단 불가면 true)
 _C_LIKE = ('//', '/*', '*', '*/')
@@ -834,7 +858,7 @@ if xr:
     meta['crossrepo-impact'] = {'publicTypeSurfaceHits': surface_hits,
                                 'declaredTypeFiles': sorted(set(types_files))}
 else:
-    notSelected['crossrepo-impact'] = surface_err or 'no-public-type-surface-change'
+    notSelected['crossrepo-impact'] = '+'.join([*sorted(set(pkg_skipped.values())), surface_err or 'no-public-type-surface-change'])
 
 # vault 문서가 무엇인지는 카테고리 규칙이 정한다. 규칙이 없는 카테고리에서는 vault 문서가 없는 것이다 — 사유는 같다.
 if vault_files:

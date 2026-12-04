@@ -594,7 +594,7 @@ lane 의 **보고**가 아니라 **실행 사실**을 본다 — 각 lane 이 �
 | **커밋 게이트 + PR 생성 이후** | `code-reviewer` (**플래그 없이도 돈다** — 영수증의 PR 기록으로 판정, 만료 없음) |
 | **PR 게이트 + code 변경** | `code-reviewer` (**플래그 없이도 돈다** — PR 생성 시점까지를 합쳐서 본다) |
 | `wiki/ projects/ outputs/ areas/` 의 `.md` (`vault` 카테고리) | `vault-linter` |
-| `@types/**`, `package.json` 의 version·의존성 | `crossrepo-impact` |
+| `@types/**`, `package.json` 의 version·의존성 (version 줄만 바뀐 package.json, `"private": true` 패키지의 일반 의존성 변경은 제외 — 카테고리 `DEP_KEY_EXTRA` 줄 변경은 유지) | `crossrepo-impact` |
 | `@types/tsconfig.build.json` 이 전이적으로 닿는 소스 | `crossrepo-impact` |
 | 무엇이 바뀌든 | `secret-scanner` — 카테고리가 `SECRET_SCAN = 'auto'` 면 결정론 스캔(`secret-scan.sh`, 패턴 정본 `secret-patterns.json`)이 `HITS`·`SENSITIVE_PATH`·`SCAN_ERROR` 일 때만 돈다(`CLEAN` 이면 `secret-scan-clean` 사유). 상수가 없거나 `'always'`, 또는 `all` 모드면 **항상**. 기록이 같은 대상을 다시 스캔해 분류와 다르면 `secret-scan-mismatch` 로 거부한다(PR 모드에서 분류 뒤 base 가 움직였으면 `secret-scan-base-moved`). 기록은 선언 카테고리의 `rules.py` 로 모드를 다시 구해, always 인데 `secret-scanner` 결과가 없거나 선언 모드와 다르면 `secret-scan-mode-mismatch` 로 거부한다. 그 앞에서 같은 대상으로 카테고리 소속을 다시 판정해 선언과 다르면 `category-mismatch` 로 거부한다 |
 | PR 게이트 | `pr-quality`, (등록 조회 규칙이 있는 카테고리이고 vault 등록 레포면) `vault-sync` — **미등록이면 lane 이 아니라 기록 자체가 거부된다** (다른 카테고리는 등록 조회를 하지 않는다 — `vaultLink.status = NOT_APPLICABLE`) |
