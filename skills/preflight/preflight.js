@@ -320,8 +320,9 @@ const selected = cls.selected ?? {};
 const notSelected = cls.notSelected ?? {};
 const laneMeta = cls.laneMeta ?? {};
 const seqPairs = cls.sequential ?? [];
-// 체인은 두 종류다. QA 체인은 dev 에 부수효과를 내므로 Gate 뒤 QA 단계에서 따로 돈다. 나머지는
-// **증거 체인**이다 — 뒤 lane 이 앞 lane 의 보고를 판정 재료로 쓴다(code-reviewer → requirements-tracer).
+// 체인은 두 종류다. QA 체인은 Gate 배치와 같은 시각에 시작한다(runner → reviewer 는 체인 안에서 순차).
+// qa-runner 는 같은 라운드 Gate 결과를 쓰지 않고, Gate 결과로 QA 를 건너뛰는 분기도 없다(직렬 실측 29m25, 겹치면 약 20m 예상·미실측).
+// 나머지는 **증거 체인**이다 — 뒤 lane 이 앞 lane 의 보고를 판정 재료로 쓴다(code-reviewer → requirements-tracer).
 // 증거 체인은 Gate 배치 안에서 돌고, 뒤 lane 만 앞 lane 의 결과를 기다린다. 체인 전체를 Gate 뒤로
 // 미루면 code-reviewer 가 나머지 lane 과 겹치지 못해 그 시간만큼 게이트가 길어진다.
 // CONTRACT: tracer-after-reviewer
@@ -1535,17 +1536,11 @@ try {
 phase('Gate');
 // ③ 은 lane 과 겹쳐 돈다 — 기다리는 것은 이 try 의 끝이다. 대상이 0건이면 부르지 않는다.
 rmPromise = runRemeasure().catch(() => { rmOut = null; });
-results = await parallel(
-    laneList.map(lane => async () => {
-        let res = null;
-        try { res = await runGateLane(lane); } finally { gateDone[lane].resolve(res); }
-        return res;
-    }),
-);
-
-// ── QA: 순차. runner 의 결과를 reviewer 가 심사하는 구조라 병렬로 띄우면 의미가 없다.
-for (const chain of qaChains) {
-    phase('QA');
+// ── QA: 체인끼리는 동시, 체인 안은 순차(runner 의 결과를 reviewer 가 심사한다). Gate 배치와 같은 시각에 시작한다.
+// 전역 phase('QA') 는 부르지 않는다 — Gate 와 동시에 돌므로 QA 에이전트가 phase: 'QA' 옵션을 직접 가진다.
+// CONTRACT: qa-chain-alongside-gate
+const runQaChain = async chain => {
+    const out = [];
     let prior = null;
     for (const lane of chain) {
         const r = await gateAgent(
@@ -1580,13 +1575,29 @@ for (const chain of qaChains) {
         // (break 하면 selected 에 있던 lane 이 통째로 빠져 영수증의 lane 완전성 검사에 걸린다)
         // CONTRACT: qa-chain-breaks-on-death
         if (!r) {
-            for (const rest of chain.slice(chain.indexOf(lane))) seqResults.push([rest, null]);
+            for (const rest of chain.slice(chain.indexOf(lane))) out.push([rest, null]);
             break;
         }
-        seqResults.push([lane, r]);
+        out.push([lane, r]);
         prior = r;
     }
-}
+    return out;
+};
+
+// QA 체인 promise 는 거부하지 않는다 — 예외가 나면 그 체인 전체를 결과 없이 채운다(집계에서 ERROR).
+const qaPromise = Promise.all(qaChains.map(chain => runQaChain(chain).catch(() => chain.map(l => [l, null]))));
+const gatePromise = parallel(
+    laneList.map(lane => async () => {
+        let res = null;
+        try { res = await runGateLane(lane); } finally { gateDone[lane].resolve(res); }
+        return res;
+    }),
+);
+// 둘 다 기다린 뒤에 나간다 — 한쪽이 던져도 다른 쪽이 안 끝난 채 finally 정리로 가지 않는다.
+const [gateSettled, qaSettled] = await Promise.allSettled([gatePromise, qaPromise]);
+if (gateSettled.status === 'rejected') throw gateSettled.reason;
+results = gateSettled.value;
+for (const out of qaSettled.status === 'fulfilled' ? qaSettled.value : []) seqResults.push(...out);
 
 await rmPromise;
 } finally {

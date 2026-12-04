@@ -434,27 +434,6 @@ grep -n 'ERROR 가 그 자리였다' skills/preflight/receipt.sh
 
 이관: 2026-11-26 오버레이 백로그에서.
 
-### QA 체인이 병렬 lane 을 기다린다 — 벽시계 31%
-`skills/preflight/preflight.js` · `results = await parallel(…)` 뒤의 `for (const chain of qaChains)`
-
-병렬 배치가 **전부** 끝나야 QA 체인 루프가 시작한다. 그런데 `qa-runner` 프롬프트는
-`laneScope`·`snapFor`·`laneMetaBlock`·`priorBlock`(직전 **라운드**)·`qaFocus` 뿐이라 **같은 라운드의 다른
-lane 결과를 받지 않는다.** `prior` 는 체인 안(`chain[0]`)에서만 채워진다.
-
-지금 코드는 이 순서에 이유를 하나 적는다 — "QA 체인은 dev 에 부수효과를 내므로 Gate 뒤 QA 단계에서
-따로 돈다". Gate 결과로 QA 를 건너뛰는 분기는 없으므로, 그 이유가 실제로 무엇을 막는지(예: Gate 가
-죽었을 때 부수효과를 피하는가)는 코드에 드러나 있지 않다.
-
-실측(2026-09-10, 한 백엔드 서비스 레포): 전체 29m25 가 `code-reviewer 9m07 → qa-runner 9m44 →
-qa-reviewer 10m30` 직렬 체인 그대로였다. `qa-runner` 시작이 `code-reviewer` 종료 **2초 뒤**다.
-배리어만 없애면 `qa-runner → qa-reviewer` 20m14 가 되고 code-reviewer 는 그 안에 들어간다.
-
-→ QA 체인을 병렬 배치와 **함께** 띄운다. `qa-runner → qa-reviewer` 의존만 유지하면 된다. 먼저 위 주석의
-"Gate 뒤" 가 지키려는 것을 확인해 적는다 — 그것이 있으면 이 항목은 그 비용과 맞바꾸는 결정이다.
-`qa-reviewer` 를 둘로 쪼개는 것(소스 감사 / 러너 심사)은 별건 — 심사 맥락이 갈릴 위험이 있다.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### 문구 회귀 가드가 `_deny` 11곳 중 1곳만 고정한다
 `skills/preflight/meta-test/engine.sh` · 「verify 거부 문구가 무엇을 하라고 말하는가」
 
@@ -1239,6 +1218,13 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### QA 체인이 병렬 lane 을 기다린다 — 닫힘 (2026-12-04)
+`skills/preflight/preflight.js` · CONTRACT: qa-chain-alongside-gate
+
+`qa-runner` 프롬프트는 같은 라운드 Gate 결과를 받지 않고, Gate 결과로 QA 를 건너뛰는 분기도 없어 "Gate 뒤" 순서가 지키는 것이 없었다.
+실측(2026-09-10): 직렬 `code-reviewer 9m07 → qa-runner 9m44 → qa-reviewer 10m30` 로 29m25.
+→ QA 체인을 Gate 배치와 함께 시작한다(체인 안은 순차). 실제 벽시계 이득은 라이브 게이트에서 아직 재지 않았다. 경위: `skills/preflight/DECISIONS.md` 2026-12-04.
 
 ### 회귀 명령 실행 확인이 오류로 끝난 호출도 센다 — 닫힘 (2026-12-01)
 `skills/preflight/receipt.sh` 의 `_scan_transcripts` · CONTRACT: suites-run-is-counted · 2026-10-27 커밋 게이트 참고
