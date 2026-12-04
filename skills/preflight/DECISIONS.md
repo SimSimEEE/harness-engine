@@ -1394,3 +1394,35 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **왜 (측정)**: 종전 `*) shift;;` 는 `--body-file=<경로>` 를 버려 본문 미검사로 통과시켰다. 저장소 안 호출자(preflight.js 프롬프트, pr-quality.md, meta-test)는 모두 공백 형식과 알려진 플래그만 쓴다 — 거부로 깨지는 곳 0. 전사 Bash 호출 188,692건 중 검사기 호출 구간 1,728건, 그중 등호 형식 3건·모르는 플래그 2건.
 - **하지 않는 것**: 플래그가 아닌 여분의 위치 인자는 종전대로 무시한다.
 - **어디**: `skills/preflight/pr-format-check.sh`, `skills/preflight/meta-test/engine.sh`, `docs/backlog.md`(닫힘).
+
+### `_nocode` 가 JS 계열의 줄 머리 블록 주석을 센다
+
+- **무엇**: `meta-test/lib.sh` 의 `_nocode` 가 확장자가 `.js .cjs .mjs .jsx .ts .tsx` 인 파일에서 줄 머리의 `/*` 부터 `*/` 까지(JSDoc 포함)를 `#`·`//` 줄 제외 앞에서 벗긴다.
+  `*/` 뒤에 남은 코드는 센다. 그 밖의 파일(셸·md·python)은 옛 규칙 그대로다. CONTRACT `structural-guards-count-occurrences` 의 한계 열거에 줄 중간 `/* … */`·JS 아닌 파일의 블록 주석을 더했다.
+- **왜 (측정)**: `-ge N` 가드 6개 중 `catch(() => null)` 하나를 뺀 나머지가 실측 = 임계라 블록 주석 안의 언급 하나가 호출부 삭제를 되메울 수 있었다(fail-open). 현재 `preflight.js` 의 줄 머리 `/*`·`*` 줄은 0 이라 지금 깨진 것은 없다.
+  전 스위트 통과(새 단언 추가), 기존 가드 개수 변화 없음.
+  ```bash
+  $ grep -cE 'nocc "\$PJ" .*-ge [0-9]' skills/preflight/meta-test/engine.sh
+  6
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'gateAgent(' | wc -l
+  7
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneScope(lane)' | wc -l
+  3
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneMetaBlock(lane)' | wc -l
+  3
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'MAPPING[lane] ?? ' | wc -l
+  2
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'priorBlock(lane)' | wc -l
+  3
+  $ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'catch(() => null)' | wc -l
+  8
+  $ grep -c '/\*' skills/preflight/preflight.js
+  1
+  $ grep -cE '^[[:space:]]*(/\*|\*)' skills/preflight/preflight.js
+  0
+  ```
+- **하지 않은 것**: (1) 줄 머리 `*` 를 파일 형식 없이 빼기 — 셸의 `*) …;;`·`*.md` 와 md 목록이 사라진다(변이로 확인: 셸 단언이 실패). (2) 줄 중간의 `/*` 에서 블록을 열기 —
+  템플릿 문자열의 `env/*.yml` 이 파일 끝까지 지워 버린다(변이로 확인). (3) 문자열 리터럴을 파싱하는 완전한 JS 토크나이저 — 지금 사례가 없어 두지 않았다.
+- **변이 확인**: 블록 벗김 제거 → JSDoc 단언 실패(4 대 1). 셸 규칙에 `*` 줄 제거 추가 → 셸 단언 실패. 블록 규칙을 전 파일에 적용 → 셸 단언 실패. 줄 중간 `/*` 에서도 열기 → 닫힘 뒤 코드 단언 실패.
+  `*/` 뒤 코드 버리기 → 같은 단언 실패. JS 의 `#`·`//` 제외 제거 → 해당 단언 실패.
+- **어디**: `skills/preflight/meta-test/lib.sh`, `skills/preflight/meta-test/engine.sh`(새 단언), `docs/backlog.md`(닫힘).

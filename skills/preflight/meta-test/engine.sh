@@ -117,6 +117,19 @@ grep -q upstream-died "$T/py.err" && grep -q JSONDecodeError "$T/py.err" \
 # 형태 가드 — 출현 횟수로 센다 (structural-guards-count-occurrences).
 _pn=$(_nocode "$MT_ALL" | grep -E 'python3 (-c|-)' | grep -oE '2>/dev/null' | wc -l | tr -d ' ')
 [ "$_pn" = 0 ] && ok "python 프로브 줄에서 stderr 를 버리는 자리 0" || ng "python 프로브 줄의 2>/dev/null 이 ${_pn}곳 남았다" "0 — \"\$T/py.err\" 로 받아라"
+# _nocode — 줄 주석(`#`·`//`)은 모든 파일에서, 줄 머리 블록 주석(`/* … */`·JSDoc)은 JS 계열에서만 뺀다 (structural-guards-count-occurrences).
+printf 'a\n/* json.dumps( */\n/**\n * json.dumps( 두 줄째\n * json.dumps(\n */\nx = json.dumps(a)\n' > "$T/nc1.js"
+[ "$(nocc "$T/nc1.js" 'json.dumps(')" = 1 ] \
+  && ok "_nocode: JS 의 한 줄 블록 주석·여러 줄 JSDoc 안의 언급은 세지 않고 실제 호출 1곳만 센다" || ng "JS 블록 주석 안의 언급이 세어진다 ($(nocc "$T/nc1.js" 'json.dumps('))" "1"
+printf '/* a */ json.dumps(b)\n/* c\n*/ json.dumps(d)\n  // json.dumps(\n`env/*.yml`\njson.dumps(e)\n' > "$T/nc2.js"
+[ "$(nocc "$T/nc2.js" 'json.dumps(')" = 3 ] \
+  && ok "_nocode: 블록 주석 닫힘 뒤의 코드는 세고, 줄 중간의 /* (글롭 문자열)는 블록을 열지 않아 뒤 줄을 지우지 않는다" || ng "블록 주석 뒤 코드·글롭 문자열 처리가 어긋난다 ($(nocc "$T/nc2.js" 'json.dumps('))" "3"
+printf '  *) shift;;\n*.md\n * json.dumps(\n/* json.dumps( */\n# json.dumps(\n// json.dumps(\njson.dumps(\n' > "$T/nc1.sh"
+[ "$(_nocode "$T/nc1.sh" | wc -l | tr -d ' ')" = 5 ] && [ "$(nocc "$T/nc1.sh" 'json.dumps(')" = 3 ] \
+  && ok "_nocode: 셸은 줄 머리 * 줄(case 패턴·글롭)·/* 줄을 지우지 않고 # · // 줄만 뺀다" || ng "셸 파일에서 줄 머리 * 가 지워지거나 # · // 가 남는다 ($(_nocode "$T/nc1.sh" | wc -l | tr -d ' ')줄 · $(nocc "$T/nc1.sh" 'json.dumps('))" "5줄 · 3"
+printf '# json.dumps(\n// json.dumps(\n  # json.dumps(\njson.dumps(\n' > "$T/nc3.js"
+[ "$(nocc "$T/nc3.js" 'json.dumps(')" = 1 ] \
+  && ok "_nocode: JS 에서도 # · // 줄 제외는 그대로다" || ng "JS 의 # · // 줄 제외가 깨졌다 ($(nocc "$T/nc3.js" 'json.dumps('))" "1"
 # 형태 가드 — pipefail 아래 `printf|echo … | grep -q` 0곳. grep -q 는 첫 일치에서 끝나므로 출력이 파이프 버퍼보다 큰 printf 가
 #  SIGPIPE 로 죽고(141) pipefail 이 조건을 거짓으로 만든다(`!` 이 붙으면 거꾸로 참). 변수는 here-string(`grep -q … <<<"$x"`)으로 넘긴다.
 #  대상은 pipefail 을 거는 파일 — 이 스위트 전체(MT_ALL)·skills/preflight/*.sh·hooks/*.sh. 출현 횟수로 센다. 자기시험 줄은 행말 표식으로 뺀다.
