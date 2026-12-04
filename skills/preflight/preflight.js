@@ -1438,6 +1438,32 @@ for (const l of laneList) {
     let resolve;
     gateDone[l] = { promise: new Promise(r => { resolve = r; }), resolve };
 }
+// BEGIN vault-sync-defer — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
+// vault-sync 는 같은 라운드의 다른 게이트 lane 이 모두 끝난 뒤, 그중 막는 결과가 없을 때만 돈다.
+// 막는 결과가 있는 라운드는 FAIL 이라 기록이 없고, 기록 단계에서만 drifts[] 가 대기 목록에 적재된다 — 그 라운드의 vault-sync 는 버려진다
+// (실측 2026-11-17~12-01: 실행 164회 · vaultQueue 가 붙은 기록 84회 — 분모·재현은 DECISIONS.md 2026-12-04).
+// 막는 결과 = 결과 없음(null) · FAIL · blocking=true · 열거 밖 verdict · WARNING 층이 없는 lane 의 WARNING (집계부가 FAIL·ERROR 로 두는 것과 같다).
+// WARNING 은 막지 않는다 — 승인 뒤 기록될 수 있다.
+function blocksRound(lane, r, noWarning) {
+    if (!r) return true;
+    if ((r.findings ?? []).some(f => f.blocking)) return true;
+    if (r.verdict === 'PASS' || r.verdict === 'NOT_APPLICABLE') return false;
+    if (r.verdict === 'WARNING') return noWarning.has(lane);
+    return true;
+}
+// 다른 게이트 lane 이 모두 끝나길 기다린다(agent() 를 부르기 전이라 동시 실행 슬롯을 잡지 않는다). QA 체인은 gateDone 에 없어 기다리지 않는다(QA 는 길다).
+// 돌려주는 값: 돌아도 되면 null, 미뤄야 하면 막은 lane 목록.
+async function vaultSyncBlockers(lane, laneList, gateDone, noWarning) {
+    if (lane !== 'vault-sync') return null;
+    const others = laneList.filter(l => l !== lane && gateDone[l]);
+    const rs = await Promise.all(others.map(l => gateDone[l].promise));
+    const blockers = others.filter((l, i) => blocksRound(l, rs[i], noWarning));
+    return blockers.length ? blockers : null;
+}
+// END vault-sync-defer
+
+const laneDeferred = {};   // lane → 미룬 사유. 결과 없음이어도 ERROR 가 아니라 SKIPPED 로 집계된다
+
 async function upstreamBlock(lane) {
     let out = '';
     for (const a of needsOf[lane] ?? []) {
@@ -1477,6 +1503,12 @@ async function runGateLane(lane) {
     }
     if (lane === 'test-runner' && args?.testsFallback)
         log(`test-runner: 결정론 실행이 러너를 정하지 못했다(FALLBACK, nonce ${args.testsFallback.nonce}) — 에이전트로 돈다`);
+    const blockers = await vaultSyncBlockers(lane, laneList, gateDone, NO_WARNING);
+    if (blockers) {
+        log(`vault-sync 를 부르지 않는다 — 다른 lane 이 막았다: ${blockers.join(', ')}`);
+        laneDeferred[lane] = `미룸 — 다른 lane 이 막았다: ${blockers.join(', ')}`;
+        return null;
+    }
     const upstream = await upstreamBlock(lane);
     // 기준선을 기다리는 것은 이 lane 하나다. 나머지는 즉시 시작한다.
     // CONTRACT: baseline-awaited-by-test-runner-only
@@ -1620,6 +1652,10 @@ for (const [lane, r] of pairs) {
     // thunk 가 스스로 null 을 돌려주므로(위 Gate·QA 의 `.catch(() => null)`) 이 분기는 도달한다.
     // 런타임의 거부 전파 규약에 기대지 않는다 — 규약이 무엇이든 lane 하나의 사망이
     // 집계·report 를 막지 못한다.
+    if (!r && laneDeferred[lane]) {
+        lanes[lane] = { status: 'SKIPPED', reason: laneDeferred[lane] };
+        continue;
+    }
     if (!r) {
         lanes[lane] = { status: 'ERROR', reason: laneNotRun[lane] ?? '에이전트가 결과를 내지 못했다 (사망/타임아웃)' };
         continue;

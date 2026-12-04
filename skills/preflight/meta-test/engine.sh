@@ -4454,6 +4454,54 @@ node "$T/lo.js" 2>"$T/py.err" && ok "워크플로 override: 측정 전용이면 
 grep -qF "...(LANE_MODEL[lane] ? { model: LANE_MODEL[lane] } : {})," "$_PJO" && grep -qF "...(LANE_EFFORT[lane] ? { effort: LANE_EFFORT[lane] } : {}) }," "$_PJO" \
   && [ "$(grep -c 'markMeasurementOnly(lanes);' "$_PJO")" = 1 ] && grep -qF "verdict: MEASURE_ONLY ? 'MEASUREMENT_ONLY' : verdict," "$_PJO" \
   && ok "override 는 게이트 lane 호출에만 실리고, 결과의 verdict·lane 상태가 측정 전용 꼴로 나간다" || ng "override 배관이 어긋난다" "opts · markMeasurementOnly · verdict"
+# vault-sync 미룸 — 다른 게이트 lane 이 모두 끝난 뒤, 막는 결과가 없을 때만 돈다(DECISIONS.md 2026-12-04)
+{ sed -n '/BEGIN vault-sync-defer/,/END vault-sync-defer/p' "$_PJO"
+  cat <<'JS'
+const NW = new Set(['code-reviewer', 'pr-quality', 'vault-sync']);
+const mk = (rs) => { const g = {}; for (const [l, r] of Object.entries(rs)) { let res; const promise = new Promise(x => { res = x; }); g[l] = { promise, resolve: () => res(r) }; } return g; };
+const run = async (rs) => { const g = mk(rs); for (const l in g) g[l].resolve(); return vaultSyncBlockers('vault-sync', Object.keys(rs).concat('vault-sync'), g, NW); };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+(async () => {
+  const P = { verdict: 'PASS', findings: [] };
+  const checks = [];
+  // (a) 막는 결과 → 막은 lane 이 이름으로 돌아온다
+  checks.push(['null', eq(await run({ 'code-reviewer': null, 'test-runner': P }), ['code-reviewer'])]);
+  checks.push(['FAIL', eq(await run({ 'code-reviewer': P, 'test-runner': { verdict: 'FAIL', findings: [] } }), ['test-runner'])]);
+  checks.push(['blocking', eq(await run({ 'code-reviewer': { verdict: 'PASS', findings: [{ blocking: true }] } }), ['code-reviewer'])]);
+  checks.push(['unknown verdict', eq(await run({ 'test-runner': { verdict: 'MAYBE' } }), ['test-runner'])]);
+  checks.push(['verdict 누락', eq(await run({ 'test-runner': {} }), ['test-runner'])]);
+  checks.push(['WARNING 층 없는 lane 의 WARNING', eq(await run({ 'pr-quality': { verdict: 'WARNING' } }), ['pr-quality'])]);
+  checks.push(['여럿', eq(await run({ 'a': null, 'b': P, 'c': { verdict: 'FAIL' } }), ['a', 'c'])]);
+  // (b) 막지 않는 결과 → 돈다(null)
+  checks.push(['PASS', (await run({ 'code-reviewer': P, 'test-runner': P })) === null]);
+  checks.push(['WARNING 은 막지 않는다', (await run({ 'test-runner': { verdict: 'WARNING', findings: [{ blocking: false }] } })) === null]);
+  checks.push(['NOT_APPLICABLE', (await run({ 'requirements-tracer': { verdict: 'NOT_APPLICABLE' } })) === null]);
+  checks.push(['다른 lane 없음', (await run({})) === null]);
+  // 다른 lane 이 아니면 기다리지 않는다 — vault-sync 가 아닌 lane 은 즉시 null, gateDone 에 없는 lane(QA 체인)은 기다리지 않는다
+  checks.push(['다른 lane 은 즉시', (await vaultSyncBlockers('test-runner', ['test-runner', 'code-reviewer'], mk({ 'code-reviewer': null }), NW)) === null]);
+  checks.push(['QA 체인은 기다리지 않는다', (await vaultSyncBlockers('vault-sync', ['vault-sync', 'qa-runner', 'qa-reviewer'], mk({}), NW)) === null]);
+  // 순서 — 다른 lane 이 모두 끝나기 전에는 결정되지 않는다
+  const g = mk({ 'code-reviewer': P, 'test-runner': P });
+  let settled = false; const pr = vaultSyncBlockers('vault-sync', ['code-reviewer', 'test-runner', 'vault-sync'], g, NW).then(v => { settled = true; return v; });
+  g['code-reviewer'].resolve(); await new Promise(r => setTimeout(r, 20));
+  const early = settled;
+  g['test-runner'].resolve(); const v = await pr;
+  checks.push(['마지막 lane 이 끝나야 결정된다', early === false && settled === true && v === null]);
+  const bad = checks.filter(([, ok]) => !ok).map(([n]) => n);
+  if (bad.length) { console.error('실패: ' + bad.join(', ')); process.exit(1); }
+})();
+JS
+} > "$T/vsd.js"
+node "$T/vsd.js" 2>"$T/py.err" && ok "워크플로 vault-sync 미룸: 결과 없음·FAIL·blocking·열거 밖 verdict 이면 막은 lane 을 돌려주고, PASS·WARNING·대상 아님이면 null, 다른 lane 이 모두 끝나야 결정된다" \
+  || ng "vault-sync 미룸 판정이 어긋난다$(_diag "$T/py.err")" "막은 lane 목록 · 막지 않으면 null · 전 lane 종료 뒤 결정"
+# 배관 — 에이전트 호출(gateAgent) 앞에서 판정하고, 미룬 lane 은 ERROR 가 아니라 SKIPPED(사유에 막은 lane)로 집계된다
+_vsw_call=$(grep -n 'await vaultSyncBlockers(lane, laneList, gateDone, NO_WARNING)' "$_PJO" | cut -d: -f1)
+_vsw_agent=$(awk -v s="$_vsw_call" 'NR>s && /return gateAgent\(/ {print NR; exit}' "$_PJO")
+[ "$(grep -c 'await vaultSyncBlockers(lane, laneList, gateDone, NO_WARNING)' "$_PJO")" = 1 ] && [ -n "$_vsw_call" ] && [ -n "$_vsw_agent" ] && [ "$_vsw_call" -lt "$_vsw_agent" ] \
+  && grep -qF '미룸 — 다른 lane 이 막았다: ${blockers.join(' "$_PJO" \
+  && grep -qF "if (!r && laneDeferred[lane]) {" "$_PJO" && grep -qF "lanes[lane] = { status: 'SKIPPED', reason: laneDeferred[lane] };" "$_PJO" \
+  && ok "vault-sync 판정은 에이전트 호출 앞이고, 미룬 lane 은 SKIPPED(미룸 — 막은 lane)로 집계된다" \
+  || ng "vault-sync 미룸 배관이 어긋난다" "판정 → gateAgent 순서 · SKIPPED 집계 · 사유"
 IX="$T/mo"; rm -rf "$IX"; mkdir -p "$IX"; git init -q -b main "$IX"
 PF_LOG="$T/mo.jsonl" "$R" record commit "$IX" '{"vault-linter":{"status":"MEASUREMENT_ONLY"}}' '{}' >/dev/null 2>&1; _frc=$?
 [ "$_frc" -ne 0 ] && grep -q '"reason": *"lane-status"' "$T/mo.jsonl" \
