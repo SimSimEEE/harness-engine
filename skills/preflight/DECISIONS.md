@@ -1387,3 +1387,10 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   (발동 당시 분류 결과는 기록에 남지 않는다).
 - **잃는 것**: private 패키지의 일반 의존성 변경은 더 이상 보지 않는다. 그 패키지를 하류가 소비하지 않는다는 `"private": true` 선언을 믿는 결정이다. "추가만 있으면 생략" 같은 표면 규칙은 넣지 않았다.
 - **어디**: `skills/preflight/classify.sh`(`pkg_skipped`), `skills/preflight/meta-test/engine.sh`(CH-xr), SKILL.md.
+
+### pr-format-check.sh 는 모르는 플래그를 거부하고 등호 형식도 받는다
+
+- **무엇**: `--base`·`--title`·`--body-file` 을 `--x <값>` 과 `--x=<값>` 로 모두 받는다. 모르는 `-` 플래그와 값 없는 플래그는 stderr 에 이름을 적고 `exit 2`(classify.sh 와 같은 방식). 값 없는 플래그는 종전엔 `shift 2` 실패로 무한 루프였다.
+- **왜 (측정)**: 종전 `*) shift;;` 는 `--body-file=<경로>` 를 버려 본문 미검사로 통과시켰다. 저장소 안 호출자(preflight.js 프롬프트, pr-quality.md, meta-test)는 모두 공백 형식과 알려진 플래그만 쓴다 — 거부로 깨지는 곳 0. 전사 Bash 호출 188,692건 중 검사기 호출 구간 1,728건, 그중 등호 형식 3건·모르는 플래그 2건.
+- **하지 않는 것**: 플래그가 아닌 여분의 위치 인자는 종전대로 무시한다.
+- **어디**: `skills/preflight/pr-format-check.sh`, `skills/preflight/meta-test/engine.sh`, `docs/backlog.md`(닫힘).

@@ -723,26 +723,6 @@ $ bash make-harness-view.sh --bogus >/dev/null 2>&1; echo $?
 
 이관: 2026-11-26 오버레이 백로그에서.
 
-### `--body-file` 플래그 형식이 두 스크립트에서 다르고, 한쪽은 조용히 버린다
-`skills/preflight/classify.sh` 와 `skills/preflight/pr-format-check.sh` · 2026-11-12
-
-같은 이름의 플래그를 한쪽은 등호로, 한쪽은 공백으로 받는다. 그리고 `pr-format-check.sh` 는
-모르는 플래그를 `*) shift;;` 로 버리므로, 등호 형식으로 부르면 **본문이 검사되지 않은 채
-`body/not-provided` 로 통과한다.** `classify.sh` 가 내부에서 공백 형식으로 올바르게 넘기므로
-정상 경로는 무사하지만, 사람이 직접 부를 때 걸린다. `classify.sh` 는 모르는 플래그를 `exit 2` 로
-거부하는데, 이쪽은 막혀 있지 않다.
-
-```bash
-grep -n -- '--body-file=?\*' skills/preflight/classify.sh
-grep -n -- '--body-file)\|\*) shift;;' skills/preflight/pr-format-check.sh
-```
-
-→ 닫는 방법: `pr-format-check.sh` 도 등호 형식을 받게 하거나, `*) shift;;` 를 `classify.sh` 처럼
-`exit 2` 로 바꾼다. 후자가 이 레포의 기존 판단과 맞는다. **먼저 셀 것**: 사람이 이 검사기를 직접
-부르는 빈도 — 게이트를 통해서만 부른다면 정상 경로는 이미 맞다.
-
-이관: 2026-11-26 오버레이 백로그에서.
-
 ### 카테고리 판정 중에 `ctx.vault_dir` 를 부르면 이름 오류로 죽는다
 `skills/preflight/classify.sh` 의 카테고리 적재 · 2026-11-12
 
@@ -1218,6 +1198,14 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### `--body-file` 플래그 형식이 두 스크립트에서 다르고, 한쪽은 조용히 버린다 — 닫힘 (2026-12-04)
+`skills/preflight/pr-format-check.sh` · `classify.sh`
+
+`pr-format-check.sh` 가 `--body-file=<경로>` 를 `*) shift;;` 로 버려 본문이 검사되지 않은 채 `body/not-provided` 로 통과했다.
+실측: 저장소 안 호출자는 전부 공백 형식(`--base`·`--title`·`--body-file`, 앞자리 `--json`·`--rules`)이라 거부로 바꿔도 깨지는 호출자가 없다.
+로컬 전사 23,378개 · Bash 호출 188,692건 중 검사기 호출 구간 1,728건, 등호 형식 3건, 모르는 플래그 2건(전사 2026-12-04 `count2.py` 로 센 값).
+→ 공백·등호 두 형식을 모두 받고(`--base`·`--title` 포함), 모르는 `-` 플래그와 값 없는 플래그는 `exit 2`. 단언은 `meta-test/engine.sh`.
 
 ### QA 체인이 병렬 lane 을 기다린다 — 닫힘 (2026-12-04)
 `skills/preflight/preflight.js` · CONTRACT: qa-chain-alongside-gate
