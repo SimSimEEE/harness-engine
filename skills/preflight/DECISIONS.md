@@ -1343,3 +1343,16 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   이 브랜치의 커밋 범위 밖 기록은 읽지 않는다. (4) 계보의 자동 생성 — 사용자가 승인한 계획이 적은 것만 효력이 있다: 계획의 approval 이 APPROVED 가 아니면(승인 전·승인 뒤 supersedes 변경) 기록은 `superseded-unapproved` 로 세지 않는다.
 - **어디**: `skills/preflight/plan.sh`(`supersedes` 검사·digest·`qa-of`), `skills/preflight/classify.sh`(`_trace_inputs`), `skills/preflight/preflight.js`(tracer 입력 표시),
   `docs/cycle-trace.md` § 4-1, `agents/change-planner.md`, `skills/plan/SKILL.md`, `skills/preflight/meta-test/plan-tests.sh`(QL1~QL7, 변이 10종으로 확인).
+
+## 2026-12-04
+
+### QA 체인을 Gate 배치와 같은 시각에 시작한다
+
+- **무엇**: `qaChains`(qa-runner → qa-reviewer)를 `await parallel(…)` 뒤가 아니라 Gate 배치와 함께 띄운다. 체인 안 순차·체인 사망 계약(`qa-chain-breaks-on-death`)·`seqResults` 순서는 그대로다.
+  QA 체인 promise 는 거부하지 않고(예외는 그 체인 전체를 결과 없음으로 채운다), 두 쪽을 `Promise.allSettled` 로 모두 기다린 뒤 try 를 나가므로 finally 의 스냅숏 정리가 어느 쪽도 앞지르지 않는다.
+  전역 `phase('QA')` 는 부르지 않고 QA 에이전트가 `phase: 'QA'` 옵션을 직접 가진다(Gate 에이전트도 `phase: 'Gate'` 를 직접 가진다). CONTRACT: `qa-chain-alongside-gate`.
+- **왜 (측정)**: 옛 순서의 이유("QA 는 dev 에 부수효과를 내므로 Gate 뒤")는 아무것도 막지 않았다. `qa-runner` 프롬프트는 같은 라운드 Gate 결과를 쓰지 않고, Gate 결과로 QA 를 건너뛰는 코드 경로가 없다.
+  2026-09-10 한 백엔드 레포 실측: 전체 29m25 가 `code-reviewer 9m07 → qa-runner 9m44 → qa-reviewer 10m30` 직렬 그대로였고 `qa-runner` 는 `code-reviewer` 종료 2초 뒤에 시작했다.
+- **감수한 것**: Gate 가 FAIL 이어도 QA 의 dev 부수효과는 난다 — 옛 순서에서도 같았다(QA 를 건너뛰는 분기가 없었다).
+- **검증하지 못한 것**: 라이브 게이트에서의 실제 벽시계 이득은 아직 재지 않았다.
+- **어디**: `skills/preflight/preflight.js`, `skills/preflight/meta-test/engine.sh`(스텁 실행 단언 4건), `skills/preflight/SKILL.md` § 2, `docs/backlog.md`(닫힘).

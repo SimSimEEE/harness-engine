@@ -1529,7 +1529,7 @@ grep -q 'CONTRACT: unknown-verdict-fail-closed' "$PJ" && grep -q "else if (r.ver
 # 앞 lane 이 죽었는데 계속하면 심사자가 두 번째 실행자가 되어 dev 로 라이브 요청이 두 번 난다
 grep -qF '두 번째 실행자' "$PJ" \
   && ok "QA 체인은 앞 lane 사망 시 끊는다" || ng "심사자가 실행자로 바뀐다 (부수효과 2회)" "체인 차단"
-grep -q 'CONTRACT: qa-chain-breaks-on-death' "$PJ" && grep -q 'seqResults.push(\[rest, null\])' "$PJ" \
+grep -q 'CONTRACT: qa-chain-breaks-on-death' "$PJ" && grep -q 'out.push(\[rest, null\])' "$PJ" \
   && ok "끊을 때 남은 lane 을 결과 없이 채운다 (영수증 완전성)" || ng "lane 이 통째로 빠져 record 가 거부한다" "빈 결과 채움"
 # Gate 에는 있고 QA 에만 없던 폴백
 [ "$(nocc "$PJ" "MAPPING[lane] ?? ")" -ge 2 ] \
@@ -2657,10 +2657,11 @@ let seq = 0; const calls = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function agent(prompt, opts) {
     const c = { lane: opts.label, start: ++seq, prompt, schema: opts.schema }; calls.push(c);
-    await sleep(opts.label === 'test-runner' ? 150 : opts.label === 'code-reviewer' ? 80 : 10);
+    await sleep(opts.label === 'test-runner' ? 150 : opts.label === 'code-reviewer' ? 80 : opts.label === 'qa-runner' ? 100 : 10);
     c.end = ++seq;
     if (opts.label === 'code-reviewer' && mode === 'reviewerDies') throw new Error('died');
     if (opts.label === 'test-runner' && mode === 'testRunnerDies') throw new Error('died');
+    if (opts.label === 'qa-runner' && mode === 'qaRunnerDies') throw new Error('died');
     const out = { lane: opts.label, verdict: 'PASS', findings: [] };
     if (opts.label === 'baseline') out.metrics = 'tsc 0 / jest 0';
     if (opts.label === 'code-reviewer' && opts.schema.properties.reviewed)
@@ -2674,10 +2675,11 @@ async function agent(prompt, opts) {
 }
 const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)));
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', src);
-fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...(body ? { prBodyFile: body } : {}) }, agent, parallel, () => {}, () => {}).then(() => {
+fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...(body ? { prBodyFile: body } : {}) }, agent, parallel, () => {}, () => {}).then(res => {
     if (mode === 'dumpPrompts') { console.log(calls.map(c => `### ${c.lane}\n${c.prompt}`).join('\n')); return; }
     const by = l => calls.find(c => c.lane === l);
     const cr = by('code-reviewer'), tr = by('requirements-tracer'), ss = by('secret-scanner'), tt = by('test-runner');
+    const qr = by('qa-runner'), qv = by('qa-reviewer'), st = l => (res.lanes[l] || {}).status;
     console.log(JSON.stringify({
         tracerAfterReviewer: !!(cr && tr && tr.start > cr.end),
         reviewerInGateBatch: !!(cr && ss && cr.start < ss.end),
@@ -2696,6 +2698,11 @@ fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...
         testRunnerSchemaRequiresTested: !!(tt && (tt.schema.required || []).includes('tested')),
         tracerToldTestRule: !!(tr && tr.prompt.includes('테스트 축(how: test)은 test-runner 보고의 `tested[]` 로만 판정한다')
             && tr.prompt.includes('R1/test#1')),
+        qaRunnerAlongsideGate: !!(qr && tt && cr && qr.start < tt.end && qr.start < cr.end),
+        qaReviewerAfterRunner: !!(qr && qv && qv.start > qr.end),
+        qaReviewerGotReport: !!(qv && qv.prompt.includes('이 보고 자체를 심사해라')),
+        qaReviewerCalled: !!qv,
+        qaStatus: [st('qa-runner'), st('qa-reviewer'), st('test-runner')].join(','),
         tracerToldTestRunnerNotSelected: !!(tr && tr.prompt.includes('test-runner 는 이번 게이트에서 돌지 않았다')),
     }));
 }).catch(e => { console.error('RUN-FAILED', e && e.message); process.exit(1); });
@@ -2727,6 +2734,26 @@ _sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/c.json" 2>&1)
 _sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/c.json" testRunnerDies 2>&1)
 [ "$(_srk tracerToldTestRunnerMissing)" = True ] && [ "$(_srk tracerAfterTestRunner)" = True ] \
   && ok "test-runner 가 죽어도 tracer 는 끝난 뒤 돌고, 보고가 없다는 사실을 받는다 (교착 없음)" || ng "test-runner 사망 시 tracer 가 멈추거나 사실을 모른다" "tracerToldTestRunnerMissing ($_sr)"
+# QA 체인은 Gate 배치와 같은 시각에 시작한다 — CONTRACT: qa-chain-alongside-gate
+python3 - "$RV/c.json" "$RV/cq.json" <<'ZQ' 2>"$T/py.err"
+import json, sys
+c = json.load(open(sys.argv[1]))
+for l in ("qa-runner", "qa-reviewer"): c["selected"][l] = c["selected"].get("code-reviewer", []); c["notSelected"].pop(l, None)
+c["sequential"] = c["sequential"] + [["qa-runner", "qa-reviewer"]]
+json.dump(c, open(sys.argv[2], "w"))
+ZQ
+grep -q 'CONTRACT: qa-chain-alongside-gate' "$PJ" && grep -q "phase: 'QA'" "$PJ" \
+  && ok "QA 체인 계약 표지가 있고 에이전트가 phase: 'QA' 를 직접 가진다" || ng "qa-chain-alongside-gate 표지·phase 옵션이 없다" "CONTRACT + phase: 'QA'"
+_sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/cq.json" 2>&1)
+[ "$(_srk qaRunnerAlongsideGate)" = True ] && ok "qa-runner 는 Gate lane 이 끝나기 전에 시작한다 (QA 체인이 Gate 배치와 함께 돈다)" || ng "QA 체인이 Gate 뒤로 밀렸다" "qaRunnerAlongsideGate ($_sr)"
+[ "$(_srk qaReviewerAfterRunner)" = True ] && [ "$(_srk qaReviewerGotReport)" = True ] \
+  && ok "qa-reviewer 는 qa-runner 가 끝난 뒤 시작하고 runner 보고를 심사 지시와 함께 받는다" || ng "qa-reviewer 가 runner 를 기다리지 않거나 보고를 못 받는다" "qaReviewerAfterRunner ($_sr)"
+_sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/cq.json" qaRunnerDies 2>&1)
+[ "$(_srk qaReviewerCalled)" = False ] && [ "$(_srk qaStatus)" = ERROR,ERROR,PASS ] \
+  && ok "qa-runner 가 죽으면 qa-reviewer 는 호출되지 않고 둘 다 ERROR 로 집계된다 (체인 사망 계약)" || ng "qa-runner 사망 시 reviewer 가 호출되거나 lane 이 빠진다" "qaStatus ($_sr)"
+_sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/cq.json" testRunnerDies 2>&1)
+[ "$(_srk qaStatus)" = PASS,PASS,ERROR ] \
+  && ok "Gate lane 이 죽어도 QA 체인 결과는 집계된다 (교착·유실 없음)" || ng "Gate lane 사망이 QA 집계를 막는다" "qaStatus ($_sr)"
 # 영수증: 앞 lane 의 **보고 시각**이 뒤 lane 시작보다 앞서야 한다. 도구호출 끝만 보면,
 # reviewer 가 판정을 쓰는 동안 출발한 tracer 가 통과한다.
 RVL=$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); L=list(c["selected"]); [L.extend(ch) for ch in c.get("sequential") or []]; print(json.dumps({l:{"status":"PASS"} for l in dict.fromkeys(L)}))' "$RV/c.json")

@@ -364,7 +364,7 @@ pf_gate_args() { "$P/preflight-run.sh" gate-args "$@"; }
 지우는 것은 기록 성공(`receipt.sh record` — 그 분류의 것만)과 다음 prepare 의 정리(등록 뒤 24시간, 또는 만든 워크트리가 사라진 것)다.
 등록 파일은 공통 gitdir(`git rev-parse --git-common-dir`)의 `claude-preflight.snapshots` 다 — 작업 워크트리를 지워도 그 스냅숏은 다른 워크트리의 prepare 가 거둔다.
 
-lane 은 병렬로, qa 는 순차로 돈다. 결정론 실행이면 기준선 차집합은 run-tests 가 이미 냈고, FALLBACK(에이전트 경로)이면 merge-base 기준선을 먼저 잡는다.
+lane 은 병렬로 돌고, QA 체인(`qa-runner` → `qa-reviewer`)은 Gate lane 과 같은 시각에 시작하되 체인 안에서는 순차다. 결정론 실행이면 기준선 차집합은 run-tests 가 이미 냈고, FALLBACK(에이전트 경로)이면 merge-base 기준선을 먼저 잡는다.
 계획에 `how: review` 항목이 있으면 `requirements-tracer` 는 `code-reviewer` 가 끝난 뒤 그 보고를 받아 돈다.
 `how: test` 항목이 있으면 `test-runner` 도 같은 방식으로 앞에 선다 — 이때 tracer 는 기준선과 테스트 실행을
 기다리므로 게이트가 그만큼 길어진다 (나머지 lane 과는 여전히 병렬이다).
