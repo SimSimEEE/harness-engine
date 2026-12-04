@@ -1373,3 +1373,14 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **잃는 것**: 통과(PASS·NEEDS_CONFIRM) 라운드의 게이트 시간이 vault-sync 1회만큼 길어진다(예전엔 다른 lane 과 겹쳐 돌았다).
   vault-sync 의 막는 판정(vault 문서의 개인 게이트 어휘)도 다른 lane 이 막은 라운드에서는 나오지 않고, 그 lane 들을 고친 다음 라운드에서 나온다.
 - **어디**: `skills/preflight/preflight.js`(`vault-sync-defer` 구간·`runGateLane`·집계), `skills/preflight/SKILL.md`, `skills/preflight/meta-test/engine.sh`(워크플로 vault-sync 미룸 단언).
+
+### crossrepo-impact — version 줄만 바뀐 package.json·private 패키지의 일반 의존성 변경은 뺀다 (2026-12-04)
+
+- **무엇**: `classify.sh` 가 package.json 변경을 두 경우 `crossrepo-impact` 트리거에서 뺀다. (1) `-U0` 변경 줄이 전부 `"version"` 줄(루트·하위·`@types/package.json` 모두,
+  새 파일·삭제 파일은 적용 안 함). (2) 스냅숏의 package.json 이 `"private": true` 이면 카테고리 `DEP_KEY_EXTRA` 줄이 바뀐 경우만 트리거(새 파일 포함, JSON 파싱 실패면 트리거).
+  빠져서 lane 이 안 골라지면 `notSelected['crossrepo-impact']` 가 `version-only-package-json` / `private-package-no-shared-dep-change` 를 말한다(둘이면 `+` 로 잇는다).
+  공개 타입 표면(`public_surface`) 판정과 `meta['crossrepo-impact']` 형식은 그대로다.
+- **왜 (측정)**: 2026-11-17~12-01 crossrepo-impact 85회·blocking 0·WARNING 3·28.1M 토큰. version 줄만 바뀐 9회와 private 로컬 package.json 신규 2회는 11회 전부 PASS·지적 0.
+  WARNING 3건은 모두 공개 타입 표면 변경에서 나왔다. 재현: 그 기간 preflight 워크플로 기록(`~/.claude/projects/*/*/workflows/wf_*.json`)의 `lanes['crossrepo-impact'].reason` 분류.
+- **잃는 것**: private 패키지의 일반 의존성 변경은 더 이상 보지 않는다. 그 패키지를 하류가 소비하지 않는다는 `"private": true` 선언을 믿는 결정이다. "추가만 있으면 생략" 같은 표면 규칙은 넣지 않았다.
+- **어디**: `skills/preflight/classify.sh`(`pkg_skipped`), `skills/preflight/meta-test/engine.sh`(CH-e), SKILL.md.

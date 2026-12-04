@@ -7402,6 +7402,31 @@ _chc="$(fhj "$FH/c-hooks.json" 'd["files"]["all"], d["files"]["types"]' $LINENO)
   && ok "CH-c: DEP_KEY_EXTRA 줄 패턴이 맞는 package.json 변경은 files.types 에 들고, 규칙이 없으면 같은 변경이 빠진다" \
   || ng "CH-c: DEP_KEY_EXTRA 가 의존성 판정에 안 더해진다 ($_chc)$(_diag "$T/fh-cl.err")" "['package.json'] ['package.json'] / ['package.json'] []"
 
+# CH-xr crossrepo-impact — 하류 타입 영향이 없는 package.json 변경은 lane 을 고르지 않는다(version 줄만 · private 의 일반 의존성).
+# xrpkg <이름> <카테고리> <경로> <기존 내용> <새 내용> — 기존 내용을 커밋한 뒤 새 내용을 인덱스에 올려 commit 모드로 분류한다.
+xrpkg(){ local d="$FH/e-$1"; fhrepo "$d" "$2"; mkdir -p "$d/$(dirname "$3")"; [ -z "$4" ] || printf '%s\n' "$4" > "$d/$3"
+  git -C "$d" add -A; git -C "$d" "$G" -qm base >/dev/null 2>&1 || :; printf '%s\n' "$5" > "$d/$3"; git -C "$d" add -A; fhcl "$d" commit
+  fhj "$d.json" '"crossrepo-impact" in d["selected"], d["notSelected"].get("crossrepo-impact")' $LINENO; }
+_V1=$'{\n  "name": "x",\n  "version": "1.0.0",\n  "dependencies": {}\n}'; _V2=${_V1/1.0.0/1.0.1}
+_D2=$'{\n  "name": "x",\n  "version": "1.0.0",\n  "dependencies": {\n    "a": "1"\n  }\n}'
+_VD2=$'{\n  "name": "x",\n  "version": "1.0.1",\n  "dependencies": {\n    "a": "1"\n  }\n}'
+_P1=$'{\n  "name": "x",\n  "private": true,\n  "dependencies": {},\n  "fh-dep-marker": "1"\n}'
+_P2=$'{\n  "name": "x",\n  "private": true,\n  "dependencies": {\n    "a": "1"\n  },\n  "fh-dep-marker": "1"\n}'
+_P3=${_P1/'"fh-dep-marker": "1"'/'"fh-dep-marker": "2"'}
+_chx(){ [ "$2" = "$3" ] && ok "CH-xr: $1" || ng "CH-xr: $1 ($2)$(_diag "$T/fh-cl.err")" "$3"; }
+_chx "version 줄만 바뀐 루트 package.json 은 crossrepo-impact 를 고르지 않는다" "$(xrpkg v1 hooks package.json "$_V1" "$_V2")" "False version-only-package-json+no-@types-build-config"
+_chx "version 줄만 바뀐 하위 package.json 도 같다" "$(xrpkg v2 hooks sub/package.json "$_V1" "$_V2")" "False version-only-package-json+no-@types-build-config"
+_chx "version 줄만 바뀐 @types/package.json 도 같다" "$(xrpkg v3 hooks @types/package.json "$_V1" "$_V2")" "False version-only-package-json+no-@types-build-config"
+_chx "@types/package.json 의 version 밖 줄이 바뀌면 고른다" "$(xrpkg v4 hooks @types/package.json "$_V1" "${_V1/\"x\"/\"y\"}")" "True None"
+_chx "version 과 dependencies 가 함께 바뀌면 고른다" "$(xrpkg v5 hooks package.json "$_V1" "$_VD2")" "True None"
+_chx "private 패키지의 dependencies 변경은 카테고리 패턴이 없으면 고르지 않는다" "$(xrpkg p1 bare package.json "$_P1" "$_P2")" "False private-package-no-shared-dep-change+no-@types-build-config"
+_chx "private 패키지의 dependencies 변경은 카테고리 패턴 줄이 안 바뀌면 고르지 않는다" "$(xrpkg p2 hooks package.json "$_P1" "$_P2")" "False private-package-no-shared-dep-change+no-@types-build-config"
+_chx "private 패키지의 카테고리 패턴 줄(DEP_KEY_EXTRA) 변경은 고른다" "$(xrpkg p3 hooks package.json "$_P1" "$_P3")" "True None"
+_chx "private 이 아닌 패키지의 dependencies 변경은 고른다" "$(xrpkg p4 hooks package.json "$_V1" "$_D2")" "True None"
+_chx "새로 생긴 private package.json 은 패턴 줄이 없으면 고르지 않는다" "$(xrpkg p5 bare package.json "" "$_P2")" "False private-package-no-shared-dep-change+no-@types-build-config"
+_chx "private 판단 불가(JSON 깨짐)면 고른다" "$(xrpkg p6 bare package.json "$_V1" "${_P2%\}}")" "True None"
+_chx "공개 타입 표면 파일 변경은 지금처럼 고른다" "$(xrpkg s1 hooks @types/index.d.ts 'export declare const a: number;' 'export declare const a: string;')" "True None"
+
 # CH-d convention — code-reviewer·test-runner 가 같은 규칙 값을 받고, 규칙이 없으면 conventionScope 사유가 남는다.
 for _k in hooks bare; do fhrepo "$FH/d-$_k" "$_k"; printf 'module.exports = 1;\n' > "$FH/d-$_k/x.js"; git -C "$FH/d-$_k" add -A; fhcl "$FH/d-$_k" commit --review; done
 _chd=$(fhj "$FH/d-hooks.json" '[(l, m.get("fhConvention"), "conventionScope" in m) for l in ("code-reviewer", "test-runner") for m in [d["laneMeta"].get(l, {})]]' $LINENO)
