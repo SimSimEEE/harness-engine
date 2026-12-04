@@ -1381,6 +1381,9 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   빠져서 lane 이 안 골라지면 `notSelected['crossrepo-impact']` 가 `version-only-package-json` / `private-package-no-shared-dep-change` 를 말한다(둘이면 `+` 로 잇는다).
   공개 타입 표면(`public_surface`) 판정과 `meta['crossrepo-impact']` 형식은 그대로다.
 - **왜 (측정)**: 2026-11-17~12-01 crossrepo-impact 85회·blocking 0·WARNING 3·28.1M 토큰. version 줄만 바뀐 9회와 private 로컬 package.json 신규 2회는 11회 전부 PASS·지적 0.
-  WARNING 3건은 모두 공개 타입 표면 변경에서 나왔다. 재현: 그 기간 preflight 워크플로 기록(`~/.claude/projects/*/*/workflows/wf_*.json`)의 `lanes['crossrepo-impact'].reason` 분류.
+  WARNING 3건은 모두 공개 타입 표면 변경에서 나왔다.
+  재현(KST, 이 머신의 기록): 85회·blocking·WARNING·토큰 = `lane-value-measure.py --window A:2026-11-17:2026-12-02 --tokens` 의 crossrepo-impact 행.
+  9·2·WARNING 출처는 재현 명령이 없다 — 그 기간 워크플로 기록(`~/.claude/projects/*/*/workflows/wf_*.json`)의 `lanes['crossrepo-impact'].reason` 문구 85개를 사람이 읽어 나눈 값이다
+  (발동 당시 분류 결과는 기록에 남지 않는다).
 - **잃는 것**: private 패키지의 일반 의존성 변경은 더 이상 보지 않는다. 그 패키지를 하류가 소비하지 않는다는 `"private": true` 선언을 믿는 결정이다. "추가만 있으면 생략" 같은 표면 규칙은 넣지 않았다.
-- **어디**: `skills/preflight/classify.sh`(`pkg_skipped`), `skills/preflight/meta-test/engine.sh`(CH-e), SKILL.md.
+- **어디**: `skills/preflight/classify.sh`(`pkg_skipped`), `skills/preflight/meta-test/engine.sh`(CH-xr), SKILL.md.

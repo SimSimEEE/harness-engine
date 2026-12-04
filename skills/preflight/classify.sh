@@ -446,7 +446,7 @@ vault_files = list(_rule('vault_docs')(ctx, changed)) if _rule('vault_docs') els
 types_files = [f for f in changed if f.startswith('@types/') and not f.endswith('/package.json')]
 
 # package.json 은 version/dependencies 가 바뀐 경우에만 타입/의존성 lane 이다. 카테고리가 줄 패턴을 더할 수 있다.
-# 하류 타입 영향이 없는 두 경우는 뺀다(2026-11-17~12-01 crossrepo-impact 85회 중 version 줄만 9회·private 신규 2회, 11회 전부 지적 0):
+# 하류 타입 영향이 없는 두 경우는 뺀다(2026-11-17~12-01 crossrepo-impact 85회 중 이 둘이 11회, 전부 지적 0 — 분모·재현은 DECISIONS.md 2026-12-04):
 #  (1) 변경 줄이 전부 "version" 줄 — 새 파일·삭제 파일이면 적용하지 않는다.
 #  (2) "private": true 패키지(스냅숏 기준) — 카테고리 DEP_KEY_EXTRA 줄이 바뀐 경우만 본다. 파싱 실패면 보는 쪽이다.
 # 빠진 파일은 pkg_skipped 에 사유와 함께 남아 notSelected 사유가 된다.
