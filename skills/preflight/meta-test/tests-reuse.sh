@@ -215,7 +215,7 @@ _ru5l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])
 
 # ── RU6 문서 — 흐름(SKILL.md)·결정(DECISIONS.md)·백로그에 새 계약이 있다
 _ru6=""
-for _w in testsReuse PF_TESTS_REUSE run-tests-reuse tests-reuse-invalid; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _ru6="$_ru6 SKILL:$_w"; done
+for _w in testsReuse PF_TESTS_REUSE run-tests-reuse tests-reuse-invalid; do grep -qF -- "$_w" "$(skill_docs)" || _ru6="$_ru6 SKILL:$_w"; done
 for _w in '커밋 게이트 테스트 결과를 PR 게이트가 재사용' tests-reuse-is-one-function PF_TESTS_REUSE 'lane-cache-measure.py --since 2026-12-01'; do
   grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _ru6="$_ru6 DEC:$_w"; done
 [ -z "$_ru6" ] && ok "RU6: 재사용 흐름·스위치·사유·결정 근거가 SKILL.md·DECISIONS.md 에 있다" \

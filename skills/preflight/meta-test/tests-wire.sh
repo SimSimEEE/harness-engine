@@ -544,10 +544,10 @@ bash "$SNW" reap "$TW/r19" --older-than=0 2>/dev/null
 # ── TW15 문서 — 새 사유가 receipt.sh usage·SKILL.md·DECISIONS.md 에, 새 흐름이 SKILL.md 에 있다
 _tw15=1
 for _r in tests-marker-missing tests-not-fallback non-canonical-cmd; do
-  grep -qF "$_r" "$HOME/.claude/skills/preflight/SKILL.md" && grep -qF "$_r" "$HOME/.claude/skills/preflight/DECISIONS.md" || _tw15=0
+  grep -qF "$_r" "$(skill_docs)" && grep -qF "$_r" "$HOME/.claude/skills/preflight/DECISIONS.md" || _tw15=0
 done
 grep -qF 'tests-marker-missing' "$R" || _tw15=0
-for _w in 'action=run-tests' 'after-tests' 'tests-failed' 'args.testsFallback'; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _tw15=0; done
+for _w in 'action=run-tests' 'after-tests' 'tests-failed' 'args.testsFallback'; do grep -qF -- "$_w" "$(skill_docs)" || _tw15=0; done
 grep -qF '에이전트 모드 스위치 제거' "$HOME/.claude/skills/preflight/DECISIONS.md" || _tw15=0
 [ "$_tw15" = 1 ] && ok "TW15: 새 거부 사유·흐름(run-tests·after-tests·tests-failed·FALLBACK 의 args.testsFallback)과 스위치 제거 결정이 문서에 있다" \
   || ng "TW15: 문서에 새 사유·흐름이 빠졌다" "SKILL.md·DECISIONS.md·receipt.sh"

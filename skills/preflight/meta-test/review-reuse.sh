@@ -252,7 +252,7 @@ _rr5l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])
 
 # ── RR6 문서 — 흐름(SKILL.md)·결정(DECISIONS.md)에 새 계약이 있다
 _rr6=""
-for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings later-review-round no-round-ledger review-rounds.jsonl; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _rr6="$_rr6 SKILL:$_w"; done
+for _w in reviewReuse PF_REVIEW_REUSE review-reuse review-reuse-invalid has-notes prior-findings later-review-round no-round-ledger review-rounds.jsonl; do grep -qF -- "$_w" "$(skill_docs)" || _rr6="$_rr6 SKILL:$_w"; done
 for _w in '커밋 게이트 리뷰 결과를 PR 게이트가 재사용' review-reuse-is-one-function PF_REVIEW_REUSE '→ 뒤집힘' '기록 단계의 직전 라운드 출처' later-review-round review-mark-after-record; do
   grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _rr6="$_rr6 DEC:$_w"; done
 [ -z "$_rr6" ] && ok "RR6: 리뷰 재사용 흐름·스위치·사유(라운드 원장 포함)·결정 근거(뒤집은 결정 표시·직전 라운드 출처)가 SKILL.md·DECISIONS.md 에 있다" \

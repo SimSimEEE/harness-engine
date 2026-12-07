@@ -295,7 +295,7 @@ _pt8ok=0; case "$_pt8r" in *"테스트 항목 2개는 결정론으로 닫힘"*"(
 # ── PT9 문서 — 지적 어휘(워크플로 RULES)·흐름(SKILL.md)·결정(DECISIONS.md)·계획 작성 안내(change-planner)·tracer 계약에 새 계약이 있다
 _pt9=""
 grep -qF "'plan-test-not-run':" "$HOME/.claude/skills/preflight/preflight.js" || _pt9="$_pt9 RULES"
-for _w in plan-test-not-run planNotRun '계획 닫힘 사전 점검' inventoryGaps; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/SKILL.md" || _pt9="$_pt9 SKILL:$_w"; done
+for _w in plan-test-not-run planNotRun '계획 닫힘 사전 점검' inventoryGaps; do grep -qF -- "$_w" "$(skill_docs)" || _pt9="$_pt9 SKILL:$_w"; done
 for _w in plan-test-not-run plan-test-match-is-one-function '커밋 게이트는 점검하지 않는다'; do grep -qF -- "$_w" "$HOME/.claude/skills/preflight/DECISIONS.md" || _pt9="$_pt9 DEC:$_w"; done
 grep -qF '"test": "src/refund.spec.ts::' "$HOME/.claude/agents/change-planner.md" || _pt9="$_pt9 planner"
 grep -qF 'deterministic: true' "$HOME/.claude/agents/requirements-tracer.md" || _pt9="$_pt9 tracer"

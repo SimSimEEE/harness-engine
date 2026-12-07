@@ -127,9 +127,9 @@ _pc10s=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["clsArg
 
 # ── PC9 문서 — SKILL.md 에 action 과 플래그, DECISIONS.md 에 결정 항목이 있다.
 _pc9=""
-grep -qF 'precheck-failed' "$HOME/.claude/skills/preflight/SKILL.md" || _pc9="$_pc9 SKILL(action)"
-grep -qF -- '--no-precheck=' "$HOME/.claude/skills/preflight/SKILL.md" || _pc9="$_pc9 SKILL(flag)"
-grep -qF 'PF_PRECHECK' "$HOME/.claude/skills/preflight/SKILL.md" || _pc9="$_pc9 SKILL(env)"
+grep -qF 'precheck-failed' "$(skill_docs)" || _pc9="$_pc9 SKILL(action)"
+grep -qF -- '--no-precheck=' "$(skill_docs)" || _pc9="$_pc9 SKILL(flag)"
+grep -qF 'PF_PRECHECK' "$(skill_docs)" || _pc9="$_pc9 SKILL(env)"
 grep -qF 'PR 게이트 사전 검사' "$HOME/.claude/skills/preflight/DECISIONS.md" || _pc9="$_pc9 DECISIONS"
 [ -z "$_pc9" ] && ok "PC9: SKILL.md 에 precheck-failed·--no-precheck·PF_PRECHECK, DECISIONS.md 에 결정 항목이 있다" \
   || ng "PC9: 문서에 빠진 것이 있다:$_pc9" "SKILL.md · DECISIONS.md"

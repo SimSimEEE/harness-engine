@@ -3,7 +3,7 @@
 #
 # 근거: 메인 세션이 게이트마다 classify.sh 를 단독으로 돌린 뒤 같은 인자로 다시 분류(pf_gate_args)하는 턴이 많았다
 #   (DECISIONS.md 「분류 한 번 — preflight-run.sh prepare」). 분류를 한 번만 돌리고 그 결과로 다음 행동까지 정한다.
-# 절차는 SKILL.md gate-args 블록과 같다 — 그 블록의 pf_gate_args 는 이 스크립트의 gate-args 를 부른다(한 벌).
+# 절차는 reference/workflow-args.md 의 gate-args 블록과 같다 — 그 블록의 pf_gate_args 는 이 스크립트의 gate-args 를 부른다(한 벌).
 #   classify.sh 실패면 그 종료코드로 끝나고 stdout 은 비어 있다. classify-sha256 이 없으면 실패(1).
 #   데이터 스크립트 폴더는 PF_CLS_DIR, 없으면 대상 레포 gitdir — 작업 트리 안 거부는 cls-data-script.py 가 한다.
 # 단축 경로의 대상 조건·판정·기록은 lib.sh 의 pf_fast_* 다(preflight-fast.sh 와 같은 함수).
@@ -41,7 +41,7 @@
 #                통과한 지목 항목은 PASS 의 데이터 스크립트에 planTests 로 실린다 — tracer 가 다시 판정하지 않는다.
 #   결과가 아직 없거나 prepare 가 시작한 nonce 가 아니거나 분류가 그 뒤 바뀌었으면 stdout 없이 exit 2.
 # usage: preflight-run.sh gate-args <repo> <classify.sh 인자…>
-#   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — SKILL.md pf_gate_args 와 같은 출력.
+#   stdout: {classificationScript, classificationSha256, snapshots?, snapshotError?} — reference/workflow-args.md 의 pf_gate_args 와 같은 출력.
 #   test-runner 를 고른 분류면 exit 2 — 그 분류는 run-tests 를 거쳐야 하므로 prepare 로 돌린다.
 # usage: preflight-run.sh snapshots <repo> <분류 JSON 파일>
 #   분류의 snapshot 이 요구하는 체크아웃(target · baseline · mutation)을 snapshot.sh create 로 만들고 등록한다.

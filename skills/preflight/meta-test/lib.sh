@@ -37,6 +37,14 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # 파일 전체를 세는 형태 가드(출력 유무 판정·py.err 짝 등)는 이 사본을 센다 — 테스트가 여러 파일로 나뉘어도
 # 한 파일만 세고 나머지를 놓치지 않게. 목록은 드라이버가 실제로 source 하는 파일 그대로다.
 MT_ALL="$T/meta-test.all.sh"; cat "${MT_FILES[@]}" > "$MT_ALL"
+# 스킬 문서 검사는 SKILL.md 한 파일이 아니라 SKILL.md + reference/*.md 를 본다 — 조건 목록·사유 코드·측정 도구 같은 상세는 reference/ 로 옮겨 있다
+#  (SKILL.md 의 절차 줄은 그대로 SKILL.md 에 있어야 하는 검사 — 역할 분담 절·§ 3 — 는 SKILL.md 를 직접 본다).
+#  skill_docs: 두 종류를 이은 임시 파일 경로를 낸다. 절을 잘라 보는 검사는 그 절이 있는 reference 파일을 직접 가리킨다
+#  ($SKILL_REF/observability.md · workflow-args.md …).
+SKILL_DIR="$HOME/.claude/skills/preflight"; SKILL_REF="$SKILL_DIR/reference"
+SKILL_DOCS="$T/skill-docs.md"
+{ cat "$SKILL_DIR/SKILL.md"; for _rf in "$SKILL_REF"/*.md; do [ -e "$_rf" ] && { echo; cat "$_rf"; }; done; } > "$SKILL_DOCS" 2>/dev/null
+skill_docs() { printf '%s' "$SKILL_DOCS"; }
 # CONTRACT: suite-log-isolated
 # 스위트 **전체**를 실 로그에서 격리한다. 개별 단언이 자기 PF_LOG 를 지정하는 것은 그대로 동작한다.
 # 줄마다 붙이는 방식은 절 안에서 절반만 적용돼 fixture 이벤트가 실 로그에 쌓였다 (실측 47/436).
