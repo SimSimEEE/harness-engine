@@ -1477,7 +1477,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
     ```
     출력: 30 — used 5 · receipt-not-pass 18 · inputs-differ 4 · no-receipt 2 · has-notes 1. 로그 사유만으로는 "커밋 리뷰 없음"과 "중간 커밋만 리뷰"를 가르지 못한다(둘 다 receipt-not-pass 로 갈 수 있다).
   - 수동 분류 — 위 집계를 영수증·커밋 이력과 대조해 가른 숫자는 수동이다: PR 게이트 33건 중 used 5, 커밋 리뷰 없음 12, 중간 커밋만 리뷰·마지막 커밋 미리뷰(receipt-not-pass) 6,
-    inputs-differ 4, plan-review 3, has-notes 1. 33 은 자동 집계 30 과 다르다(집계 범위·로그 위치 차이로 이 머신에서 재현하지 못했다).
+    inputs-differ 4, plan-review 3, has-notes 1, 커밋 게이트 기록 없음(no-receipt) 2. 33 은 날짜를 거르지 않고 12-07 까지 센 값이라 12-06 까지인 자동 집계 30 과 다르다.
   - 11-17~12-06 전체 — 커밋 게이트 리뷰 PASS 뒤 PR 게이트가 다시 리뷰한 117회 중 PR 리뷰가 새로 막은 것이 6회(수동 집계, 재현 명령 없음). 리뷰 1회 약 1M 토큰.
 - **하지 않은 것**: 재사용 조건(`review_reuse_check`)과 `--review` 선택 규칙은 바꾸지 않는다. 안내를 무시하고 붙인 `--review` 를 막지 않는다. 집계 스크립트는 아직 `review-outlook` 을 세지 않는다 —
   `event=review-outlook` 의 `outcome` 별 건수와 같은 branch 의 이후 `review-reuse` used 를 대조하면 안내의 적중을 잴 수 있다.
