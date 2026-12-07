@@ -419,6 +419,7 @@ if sub == 'plan':
     out({'action': 'run-tests', 'nonce': nonce, 'startCmd': c['start'], 'waitCmd': c['wait'], 'afterCmd': c['after'],
          'selected': wfo['selected'], 'summary': wfo['summary'], 'testsReuse': reuse_line(rc),
          **({'reviewReuse': wfo['reviewReuse']} if 'reviewReuse' in wfo else {}),
+         **({'reviewReuseOutlook': wfo['reviewReuseOutlook']} if 'reviewReuseOutlook' in wfo else {}),
          'next': 'startCmd 를 한 번 실행하고, waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 같은 글자로 반복해라 — 호출마다 별도 Bash 호출로, '
                  'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고 결과 디렉터리를 셸로 '
                  '만지지 마라(기록 단계가 전사에서 글자 그대로 대조한다).'})
@@ -555,6 +556,9 @@ else:
         out['reviewReuse'] = ({'used': True, 'fromNonce': rv['nonce']} if rv.get('used')
                               else {'used': False, 'reason': rv.get('reason'), 'detail': rv.get('detail')})
     out['args'] = args
+    _ol = os.environ.get('PF_OUTLOOK_FILE')
+    if _ol and os.path.isfile(_ol):
+        out['reviewReuseOutlook'] = json.load(open(_ol))
 out['selected'] = plan['selected']
 out['summary'] = plan['summary']
 if kv['action'] == 'recorded':
@@ -776,6 +780,35 @@ PY
 }
 review_gate "$top" "$tmp/cls.json" "$tmp/review.json" "$tmp/prior.json" \
     || echo '{"used":false,"reason":"checker-failed","detail":"review_gate 실패"}' > "$tmp/review.json"
+
+# 커밋 게이트에서 --review 로 고른 code-reviewer 가 PR 게이트에 재사용될 수 있는가 — 안내만 한다(출력 reviewReuseOutlook · 로그 event review-outlook).
+#  판정은 tests-evidence.py review_outlook 하나다. 선택·판정·기록에 쓰지 않고, 못 돌리거나 로그를 못 써도 넘어간다. 근거는 DECISIONS.md 2026-12-07.
+review_outlook() {
+    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" <<'PY'
+import json, os, subprocess, sys, time
+top, clsf, outf = sys.argv[1:4]
+cls = json.load(open(clsf))
+p = subprocess.run(['python3', '-B', os.environ['TEV'], 'review-outlook', top], input=json.dumps(cls), capture_output=True, text=True)
+try:
+    ol = json.loads(p.stdout) if p.returncode == 0 else None
+except ValueError:
+    ol = None
+if isinstance(ol, dict):
+    try:
+        rec = {'ts': int(time.time()), 'event': 'review-outlook', 'outcome': {True: 'reusable', False: 'not-reusable'}.get(ol.get('reusable'), 'unknown'),
+               'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
+               'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
+               'runNonce': cls.get('runNonce'), 'reason': ol.get('reason')}
+        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+    json.dump(ol, open(outf, 'w'), ensure_ascii=False)
+PY
+}
+if [ "$mode" = commit ]; then
+    review_outlook "$top" "$tmp/cls.json" "$tmp/outlook.json" 2>/dev/null && [ -s "$tmp/outlook.json" ] && export PF_OUTLOOK_FILE="$tmp/outlook.json"
+fi
 
 dir="${PF_CLS_DIR:-$gd}"
 python3 "$P/cls-data-script.py" "$top" "$gd/claude-preflight.classify.json" "$sha" "$dir" > "$tmp/keys.json" || exit $?

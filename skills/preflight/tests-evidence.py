@@ -780,6 +780,41 @@ def review_stamp(repo, cls, output):
     return st
 
 
+def _plan_review(cls):
+    """결속된 계획에 how: review 항목이 있는가 — review_reuse_check ② 와 review_outlook 이 같이 쓴다."""
+    lm = cls.get('laneMeta') or {}
+    return bool(((lm.get(REVIEW_LANE) or {}).get('planReview') or {}).get('items')
+                or ((lm.get('requirements-tracer') or {}).get('planReview') or {}).get('items'))
+
+
+def review_outlook(repo, cls):
+    """commit 모드에서 --review 로 고른 code-reviewer 가 PR 게이트에 재사용될 수 있는가 — 안내만 한다(선택·판정·기록에 쓰지 않는다).
+    None = 해당 없음(commit 아님 · 리뷰어 미선택 · 강제 선택 · --review 아님). 그 밖은 {reusable: true|false|null, reason, detail}.
+    false: 계획에 how: review 항목(plan-review) · base..HEAD 의 앞선 커밋이 code 파일을 바꿨다(branch-has-earlier-commits, 분류의 reviewBase.earlierCode) — PR 범위 d 가 달라진다."""
+    cls = cls if isinstance(cls, dict) else {}
+    files = (cls.get('selected') or {}).get(REVIEW_LANE)
+    meta = (cls.get('laneMeta') or {}).get(REVIEW_LANE) or {}
+    if cls.get('mode') != 'commit' or not isinstance(files, list) or not files or meta.get('forcedBy'):
+        return None
+
+    def out(reusable, reason, detail):
+        return {'reusable': reusable, 'reason': reason, 'detail': detail}
+
+    if _plan_review(cls):
+        return out(False, 'plan-review', '결속된 계획에 how: review 항목이 있다 — PR 게이트가 리뷰어를 다시 부른다')
+    rb = cls.get('reviewBase') if isinstance(cls.get('reviewBase'), dict) else {}
+    mb = rb.get('mergeBase')
+    if not mb:
+        return out(None, 'no-base', f"PR 범위의 기준을 해석하지 못했다 (ref {rb.get('ref') or '없음'})")
+    early = rb.get('earlierCode')
+    if not isinstance(early, list):
+        return out(None, 'no-earlier-list', '분류가 앞선 커밋의 code 파일 목록(reviewBase.earlierCode)을 내지 않았다')
+    if early:
+        return out(False, 'branch-has-earlier-commits',
+                   f"{rb.get('ref')} 와 HEAD 사이의 앞선 커밋이 code 파일 {len(early)}개({', '.join(early[:5])})를 바꿨다 — PR 범위 리뷰 대상이 이 커밋과 달라 재사용되지 않는다")
+    return out(True, 'single-commit-scope', '앞선 커밋이 code 파일을 바꾸지 않았다 — PR 범위 리뷰 대상이 이 커밋과 같다')
+
+
 def review_reuse_check(repo, cls, env=None):
     env = os.environ if env is None else env
     cls = cls if isinstance(cls, dict) else {}
@@ -792,7 +827,7 @@ def review_reuse_check(repo, cls, env=None):
         return no(*g)
     lm = cls.get('laneMeta') or {}
     m = lm.get(REVIEW_LANE) or {}
-    if ((m.get('planReview') or {}).get('items') or ((lm.get('requirements-tracer') or {}).get('planReview') or {}).get('items')):
+    if _plan_review(cls):
         return no('plan-review', '결속된 계획에 how: review 항목이 있다 — requirements-tracer 가 리뷰 보고(reviewed[])로 닫으므로 리뷰어를 부른다')
     if not m.get('diffRange'):
         return no('no-base', f"PR 범위의 기준을 해석하지 못했다 ({m.get('reason') or 'diffRange 없음'})")
@@ -1048,7 +1083,7 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == 'engine-code':
         print(json.dumps(engine_code(), ensure_ascii=False))
         return 0
-    if len(sys.argv) == 3 and sys.argv[1] in ('review-reuse-check', 'review-verify', 'review-stamp'):
+    if len(sys.argv) == 3 and sys.argv[1] in ('review-reuse-check', 'review-verify', 'review-stamp', 'review-outlook'):
         try:
             payload = json.load(sys.stdin)
         except Exception as e:
@@ -1057,6 +1092,8 @@ def main():
         payload = payload if isinstance(payload, dict) else {}
         if sys.argv[1] == 'review-reuse-check':
             out = review_reuse_check(sys.argv[2], payload)
+        elif sys.argv[1] == 'review-outlook':
+            out = review_outlook(sys.argv[2], payload)
         else:
             cls = payload.get('classify') if isinstance(payload.get('classify'), dict) else {}
             out = (verify_review_reuse(sys.argv[2], cls, payload.get('lane') if isinstance(payload.get('lane'), dict) else {},
@@ -1066,7 +1103,7 @@ def main():
         return 0
     print('usage: tests-evidence.py cmds <repo> <nonce> | verify <repo> < payload.json | plan-tests < {classify,result}'
           ' | reuse-check <repo> < classify.json | engine-code'
-          ' | review-reuse-check <repo> < classify.json | review-verify <repo> < {classify,lane,agentRan} | review-stamp <repo> < {classify,output}'
+          ' | review-reuse-check <repo> < classify.json | review-outlook <repo> < classify.json | review-verify <repo> < {classify,lane,agentRan} | review-stamp <repo> < {classify,output}'
           ' | review-mark <repo> < {runNonce}',
           file=sys.stderr)
     return 2

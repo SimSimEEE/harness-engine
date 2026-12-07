@@ -1413,6 +1413,21 @@ def _baseline_commit():
     _b = resolve_base()
     return (git('merge-base', _b, 'HEAD').strip() if _b else '') or head_sha or None
 _baseline_ref = _baseline_commit() if _needs_checkout and snap_has('package.json') else None
+# 커밋 게이트의 --review 가 PR 게이트에 재사용될 수 있는지 보는 안내(tests-evidence.py review_outlook)용 기준. PR 모드와 같은 resolve_base 다.
+#  판정·선택에 쓰지 않는다. --review 로 고른 경우(forcedBy 없음)에만 싣는다.
+def _review_base():
+    if MODE != 'commit' or not has_head or 'code-reviewer' not in selected or (meta.get('code-reviewer') or {}).get('forcedBy'):
+        return None
+    _b = resolve_base()
+    _mb = git('merge-base', _b, 'HEAD').strip() if _b else ''
+    # 앞선 커밋(merge 포함 -m)이 바꾼 code 파일 — PR 범위 리뷰 대상에 들어가 재사용 키 d 를 바꾼다. 판정은 is_code 한 벌.
+    # git 실패는 빈 목록(=재사용 가능)이 아니라 None(모름)으로 넘긴다 — git() 은 실패를 '' 로 돌려준다.
+    _early = None
+    if _mb:
+        _p = subprocess.run(['git', '-C', DIR, 'log', '-m', '--name-only', '-z', '--format=', f'{_mb}..HEAD'], capture_output=True, **_DEC)
+        if _p.returncode == 0:
+            _early = sorted({f for f in _p.stdout.split('\0') if f and is_code(f)})
+    return {'ref': _b, 'mergeBase': _mb, 'earlierCode': _early}
 snapshot_info = {
     'tree': snap_tree,
     'checkout': _needs_checkout,
@@ -1698,6 +1713,7 @@ _payload_obj = {
     'laneMeta': meta,
     # PR 모드가 무엇을 기준으로 diff 했는가. 폴백했으면 그 사유가 baseError 에 남는다.
     'base': {'ref': base_ref, 'mergeBase': base_merge, 'diffFrom': diff_from, 'error': base_err},
+    'reviewBase': _review_base(),
     'risk': risk,
     'planAdvisory': plan_advisory,
     'claimCheck': claim_check,   # 판정에 개입하지 않는다 — preflight.js 가 참고로 보고한다
