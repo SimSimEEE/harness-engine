@@ -1421,7 +1421,12 @@ def _review_base():
     _b = resolve_base()
     _mb = git('merge-base', _b, 'HEAD').strip() if _b else ''
     # 앞선 커밋(merge 포함 -m)이 바꾼 code 파일 — PR 범위 리뷰 대상에 들어가 재사용 키 d 를 바꾼다. 판정은 is_code 한 벌.
-    _early = sorted({f for f in git_z('log', '-m', '--name-only', '-z', '--format=', f'{_mb}..HEAD') if is_code(f)}) if _mb else None
+    # git 실패는 빈 목록(=재사용 가능)이 아니라 None(모름)으로 넘긴다 — git() 은 실패를 '' 로 돌려준다.
+    _early = None
+    if _mb:
+        _p = subprocess.run(['git', '-C', DIR, 'log', '-m', '--name-only', '-z', '--format=', f'{_mb}..HEAD'], capture_output=True, **_DEC)
+        if _p.returncode == 0:
+            _early = sorted({f for f in _p.stdout.split('\0') if f and is_code(f)})
     return {'ref': _b, 'mergeBase': _mb, 'earlierCode': _early}
 snapshot_info = {
     'tree': snap_tree,

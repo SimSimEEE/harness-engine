@@ -1464,9 +1464,9 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **무엇**: commit 모드 prepare 가 `--review` 로 code-reviewer 를 골랐을 때(`laneMeta['code-reviewer'].forcedBy` 가 있는 `pr-gate-recorded` 강제 선택은 제외) 출력에
   `reviewReuseOutlook {reusable: true|false|null, reason, detail}` 을 더하고 관측 로그에 `event: review-outlook` 을 남긴다. 선택·판정·기록에는 쓰지 않는다.
   판정 함수는 `tests-evidence.py review_outlook` 하나이고 `plan-review` 조건은 `review_reuse_check` 와 같은 `_plan_review` 를 쓴다.
-  - false: `plan-review`(결속된 계획에 how: review 항목) · `branch-has-earlier-commits`(base..HEAD 의 앞선 커밋이 리뷰 대상 파일을 바꿨다 — PR 범위 d 가 이번 d 와 달라진다).
-  - null: base 를 해석하지 못함(`no-base`) · git 실패(`git-failed`). 그 밖은 true(`single-commit-scope`).
-  - base 는 PR 모드와 같은 `classify.sh resolve_base` 로 구하고, 분류 출력에 키 `reviewBase {ref, mergeBase}` 를 더해 넘긴다(`--review` 로 고른 commit 분류에만 값이 있고 나머지는 null).
+  - false: `plan-review`(결속된 계획에 how: review 항목) · `branch-has-earlier-commits`(base..HEAD 의 앞선 커밋이 code 파일을 바꿨다 — PR 범위 리뷰 대상이 이 커밋과 달라 d 가 달라질 수 있다. 주석·포맷만 바꾼 경우도 false 라 보수적인 쪽으로만 틀린다).
+  - null: base 를 해석하지 못함(`no-base`) · 앞선 커밋 목록을 구하지 못함(`no-earlier-list` — `git log` 실패면 분류가 목록 대신 null 을 싣는다). 그 밖은 true(`single-commit-scope`).
+  - base 는 PR 모드와 같은 `classify.sh resolve_base` 로 구하고, 분류 출력에 키 `reviewBase {ref, mergeBase, earlierCode}` 를 더해 넘긴다(`--review` 로 고른 commit 분류에만 값이 있고 나머지는 null).
   `SKILL.md` § 1 의 `--review` 목록을 고쳤다 — PR 전 커밋 게이트 리뷰는 브랜치의 첫(유일한) 커밋에만 붙이고, 중간 커밋·쌓인 브랜치의 마지막 커밋에는 붙이지 않는다.
 - **왜**: 재사용 키 d 는 커밋 게이트(HEAD→인덱스)와 PR 게이트(merge-base→HEAD)에서 브랜치에 그 커밋 하나만 있거나 대상 파일이 그 커밋에서만 바뀌었을 때만 같다.
   그 밖의 커밋 게이트 리뷰는 PR 게이트가 어차피 다시 본다. 규칙을 문서에만 두면 지켜지지 않아 prepare 출력으로 기계화했다.
