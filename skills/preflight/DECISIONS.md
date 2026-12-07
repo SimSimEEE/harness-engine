@@ -1542,3 +1542,37 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **어디**: `skills/preflight/SKILL.md`, `skills/preflight/reference/*.md`, `meta-test/lib.sh`(`skill_docs`)·`engine.sh`·`edit-observe.sh`·`gate-token-measure.sh`·`lane-value-measure.sh`·`plan-tests.sh`·`pr-precheck.sh`·`review-reuse.sh`·`tests-evidence.sh`·`tests-reuse.sh`·`tests-wire.sh`,
   gate-args 블록을 가리키던 주석(`preflight-run.sh`·`preflight.js`·`classify.sh`·`cls-data-script.py`)과 `docs/design.md`·`docs/backlog.md` 의 SKILL.md 지목.
   이 항목 앞의 「SKILL.md § n」 서술은 그 시점의 기록이라 고치지 않았다.
+
+### 하위 에이전트 보고 길이 상한
+
+- **무엇**: `agents/implementer.md`·`change-planner.md` 는 보고를 2,500자 안쪽으로, `plan-reviewer.md` 는 3,000자 안쪽으로 쓰게 했다. 형식 밖의 서술(경위·시행착오·통과 항목 나열·총평)을 금지하고, 긴 출력은 파일 경로로 넘긴다. 형식(절·표)은 바꾸지 않았다.
+- **왜(측정)**: 서브에이전트 보고(hand-back)는 메인 세션에 사용자 메시지로 들어가 compact 될 때까지 이후 호출마다 다시 읽힌다. 11-17~12-07 메인 세션 전사에서 세 에이전트의 보고 건수·평균·중앙값(자)은 아래와 같다. 하위 세션이 보낸 메시지(211건, 평균 1.2K자)는 작아서 대상에서 뺐다.
+
+  ```
+  $ python3 - 2026-11-17 2026-12-07 <<'EOF'
+import json,glob,os,collections,re,sys
+a,b=sys.argv[1],sys.argv[2]
+T={}
+for m in glob.glob(os.path.expanduser('~/.claude/projects/*/*/subagents/*.meta.json')):
+    try: T[os.path.basename(m).split('.')[0].replace('agent-','')]=json.load(open(m)).get('agentType')
+    except: pass
+c=collections.defaultdict(list)
+for f in glob.glob(os.path.expanduser('~/.claude/projects/*/*.jsonl')):
+    if 'flip' in f: continue
+    for l in open(f):
+        if '[Subagent hand-back]' not in l: continue
+        d=json.loads(l)
+        if d.get('type')!='user' or not(a<=d.get('timestamp','')[:10]<=b): continue
+        m=(d.get('message') or {}).get('content'); s=m if isinstance(m,str) else ' '.join(x.get('text','') for x in m if isinstance(x,dict))
+        if not s.lstrip().startswith('Another Claude session'): continue
+        r=re.search(r'from="([^"]+)"',s); c[T.get(r.group(1) if r else '','?')].append(len(s))
+for k in ('implementer','change-planner','plan-reviewer'):
+    v=sorted(c[k]); print(k,len(v),sum(v)//max(len(v),1),v[len(v)//2] if v else 0)
+  EOF
+  implementer 525 5923 5633
+  change-planner 199 4024 3980
+  plan-reviewer 147 5436 5301
+  ```
+- **한계**: 길이는 지시일 뿐 강제하지 않는다. 메인의 위임 지시가 항목을 많이 요구하면 그만큼 길어진다.
+- **재측정**: 같은 명령을 적용일 뒤 기간으로 돌려 평균이 줄었는지 본다. 게이트 FAIL 비율이 늘지 않았는지도 함께 본다(보고가 짧아져 메인이 검증할 거리를 잃는지).
+- **어디**: `agents/implementer.md` 「보고」, `agents/change-planner.md` 「보고 형식」, `agents/plan-reviewer.md` 「보고 형식」.
