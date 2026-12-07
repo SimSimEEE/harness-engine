@@ -1458,3 +1458,28 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   prepare 가 원장에 "리뷰어가 돌지 않았다" 를 적는 것은 재사용 쪽으로 여는 길이라 하지 않았다.
 - **어디**: `skills/preflight/preflight-run.sh`(`precheck_gate`·플래그 처리), `skills/preflight/SKILL.md`(§ 1 기본 경로 · § 2 「PR 사전 검사」),
   `skills/preflight/meta-test/pr-precheck.sh`(PC1~PC11), `skills/preflight/meta-test.sh`(목록).
+
+### 커밋 게이트 `--review` 의 재사용 전망을 안내한다
+
+- **무엇**: commit 모드 prepare 가 `--review` 로 code-reviewer 를 골랐을 때(`laneMeta['code-reviewer'].forcedBy` 가 있는 `pr-gate-recorded` 강제 선택은 제외) 출력에
+  `reviewReuseOutlook {reusable: true|false|null, reason, detail}` 을 더하고 관측 로그에 `event: review-outlook` 을 남긴다. 선택·판정·기록에는 쓰지 않는다.
+  판정 함수는 `tests-evidence.py review_outlook` 하나이고 `plan-review` 조건은 `review_reuse_check` 와 같은 `_plan_review` 를 쓴다.
+  - false: `plan-review`(결속된 계획에 how: review 항목) · `branch-has-earlier-commits`(base..HEAD 의 앞선 커밋이 리뷰 대상 파일을 바꿨다 — PR 범위 d 가 이번 d 와 달라진다).
+  - null: base 를 해석하지 못함(`no-base`) · git 실패(`git-failed`). 그 밖은 true(`single-commit-scope`).
+  - base 는 PR 모드와 같은 `classify.sh resolve_base` 로 구하고, 분류 출력에 키 `reviewBase {ref, mergeBase}` 를 더해 넘긴다(`--review` 로 고른 commit 분류에만 값이 있고 나머지는 null).
+  `SKILL.md` § 1 의 `--review` 목록을 고쳤다 — PR 전 커밋 게이트 리뷰는 브랜치의 첫(유일한) 커밋에만 붙이고, 중간 커밋·쌓인 브랜치의 마지막 커밋에는 붙이지 않는다.
+- **왜**: 재사용 키 d 는 커밋 게이트(HEAD→인덱스)와 PR 게이트(merge-base→HEAD)에서 브랜치에 그 커밋 하나만 있거나 대상 파일이 그 커밋에서만 바뀌었을 때만 같다.
+  그 밖의 커밋 게이트 리뷰는 PR 게이트가 어차피 다시 본다. 규칙을 문서에만 두면 지켜지지 않아 prepare 출력으로 기계화했다.
+- **측정(모집단·분모)**:
+  - 자동 집계 — 이 머신의 `preflight-log.jsonl` 에서 `event=review-reuse`·`kind=pr`·ts 가 2026-12-03~12-06(로컬 날짜)인 30건. 재현:
+    ```bash
+    python3 -c 'import json,os,collections,datetime as D; c=collections.Counter(); [c.update([(e["outcome"],e.get("reason"))]) for e in (json.loads(l) for l in open(os.path.expanduser("~/.claude/preflight-log.jsonl")) if l.strip()) if e.get("event")=="review-reuse" and e.get("kind")=="pr" and "2026-12-03"<=D.date.fromtimestamp(e["ts"]).isoformat()<="2026-12-06"]; print(sum(c.values()), c)'
+    ```
+    출력: 30 — used 5 · receipt-not-pass 18 · inputs-differ 4 · no-receipt 2 · has-notes 1. 로그 사유만으로는 "커밋 리뷰 없음"과 "중간 커밋만 리뷰"를 가르지 못한다(둘 다 receipt-not-pass 로 갈 수 있다).
+  - 수동 분류 — 위 집계를 영수증·커밋 이력과 대조해 가른 숫자는 수동이다: PR 게이트 33건 중 used 5, 커밋 리뷰 없음 12, 중간 커밋만 리뷰·마지막 커밋 미리뷰(receipt-not-pass) 6,
+    inputs-differ 4, plan-review 3, has-notes 1. 33 은 자동 집계 30 과 다르다(집계 범위·로그 위치 차이로 이 머신에서 재현하지 못했다).
+  - 11-17~12-06 전체 — 커밋 게이트 리뷰 PASS 뒤 PR 게이트가 다시 리뷰한 117회 중 PR 리뷰가 새로 막은 것이 6회(수동 집계, 재현 명령 없음). 리뷰 1회 약 1M 토큰.
+- **하지 않은 것**: 재사용 조건(`review_reuse_check`)과 `--review` 선택 규칙은 바꾸지 않는다. 안내를 무시하고 붙인 `--review` 를 막지 않는다. 집계 스크립트는 아직 `review-outlook` 을 세지 않는다 —
+  `event=review-outlook` 의 `outcome` 별 건수와 같은 branch 의 이후 `review-reuse` used 를 대조하면 안내의 적중을 잴 수 있다.
+- **어디**: `skills/preflight/tests-evidence.py`(`review_outlook`·`_plan_review`·`review-outlook` 서브커맨드), `classify.sh`(`reviewBase`), `preflight-run.sh`(commit 모드 `review_outlook`·emit),
+  `SKILL.md` § 1·§ 로그 이벤트, `meta-test/review-reuse.sh` RR9.

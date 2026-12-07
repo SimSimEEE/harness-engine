@@ -408,3 +408,65 @@ PY
   && ok "RR8: append 뒤 줄이기·fsync 가 실패해도 그 줄은 남고 예외를 올리지 않는다(임시 파일도 지운다) — 원장과 쓰는 쪽 판단이 갈리지 않는다" \
   || ng "RR8: 원장 append 뒤 실패 처리가 다르다 ($_rr8tf)$(_diag "$T/py.err")" "False 1001 last [] False ['r1']"
 rrrestore
+
+# ── RR9 재사용 전망 안내 — 커밋 게이트가 --review 로 code-reviewer 를 골랐을 때 prepare 출력에 reviewReuseOutlook {reusable, reason, detail} 을 더한다.
+#  안내일 뿐이라 선택·판정·기록에 쓰지 않는다(selected 는 그대로). 관측 로그 event review-outlook 에도 남는다. 근거는 DECISIONS.md 2026-12-07.
+rrol(){ local d="$1"; shift; env PF_LOG="$RR/ol.jsonl" TMPDIR="$TW/tmp" bash "$PFR" prepare "$d" commit "$@" > "$RR/ol.json" 2>"$RR/ol.err"; echo $?; }
+rrolq(){ _twq "$RR/ol.json" '(d.get("reviewReuseOutlook") or {}).get("reusable", "absent"), (d.get("reviewReuseOutlook") or {}).get("reason"), "code-reviewer" in d["selected"]'; }
+rm -f "$RR/ol.jsonl"
+# (a) 브랜치의 유일한 커밋 — 앞선 커밋이 없다
+rrrepo "$RR/o1"; _rr9ar=$(rrol "$RR/o1" --review); _rr9a=$(rrolq)
+# (b) 앞선 커밋이 리뷰 대상 파일을 바꿨다
+rrrepo "$RR/o2"; git -C "$RR/o2" "$G" -qm early; echo 'echo z' >> "$RR/o2/skills/preflight/y.sh"; git -C "$RR/o2" add -A
+_rr9br=$(rrol "$RR/o2" --review); _rr9b=$(rrolq)
+cp "$RR/ol.json" "$RR/ol-b.json"
+# (c) 앞선 커밋이 다른 파일만 바꿨다
+rrrepo "$RR/o3"; git -C "$RR/o3" reset -q; echo n > "$RR/o3/notes.txt"; git -C "$RR/o3" add notes.txt; git -C "$RR/o3" "$G" -qm early
+git -C "$RR/o3" add skills/preflight/y.sh; _rr9cr=$(rrol "$RR/o3" --review); _rr9c=$(rrolq)
+# (d) --review 없음 — code-reviewer 가 선택되지 않으니 안내 없음
+rrrepo "$RR/o4"; _rr9dr=$(rrol "$RR/o4"); _rr9d=$(rrolq)
+# (e) 강제 선택(pr-gate-recorded) — 앞선 커밋이 있어도 안내 없음
+rrrepo "$RR/o5"; git -C "$RR/o5" "$G" -qm early; echo 'echo z' >> "$RR/o5/skills/preflight/y.sh"; git -C "$RR/o5" add -A
+printf '{"branches":{"feat/rr":{"pr":{"ts":1}}}}' > "$(rrgd "$RR/o5")/claude-preflight.json"
+_rr9er=$(rrol "$RR/o5"); _rr9e=$(rrolq)
+# (f) 결속된 계획에 how: review 항목 — 같은 판정 함수(_plan_review). 분류 JSON 에 항목을 실어 직접 부른다
+python3 - "$RR/ol-b.json" "$RR/o2" "$TEVW" "$CL" "$G" <<'PY' > "$RR/ol-f.txt" 2>"$T/py.err"
+import json, subprocess, sys
+_, _, repo, tev, cl, g = sys.argv
+cls = json.loads(subprocess.run([cl, repo, g, '--review'], capture_output=True, text=True).stdout)
+def run(c):
+    return json.loads(subprocess.run(['python3', '-B', tev, 'review-outlook', repo], input=json.dumps(c), capture_output=True, text=True).stdout)
+a = run(cls)
+cls['laneMeta'].setdefault('requirements-tracer', {})['planReview'] = {'items': ['x']}
+b = run(cls)
+cls['laneMeta']['code-reviewer'] = dict(cls['laneMeta'].get('code-reviewer') or {}, forcedBy='pr-gate-recorded')
+c = run(cls)
+print(a['reason'], b['reason'], b['reusable'], c)
+PY
+_rr9l=$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip() and "review-outlook" in l]
+print([(e["outcome"], e["reason"], e["kind"]) for e in L])' "$RR/ol.jsonl" 2>"$T/py.err")
+# (g) 앞선 커밋이 이 커밋이 안 건드린 다른 code 파일을 바꿨다 — PR 범위 리뷰 대상이 늘어 d 가 달라진다(로그 셈 뒤에 둔다)
+rrrepo "$RR/o6"; git -C "$RR/o6" reset -q; echo 'echo w' > "$RR/o6/skills/preflight/w.sh"; git -C "$RR/o6" add skills/preflight/w.sh; git -C "$RR/o6" "$G" -qm early
+git -C "$RR/o6" add skills/preflight/y.sh; _rr9gr=$(rrol "$RR/o6" --review); _rr9g=$(rrolq)
+[ "$_rr9ar$_rr9br$_rr9cr$_rr9dr$_rr9er" = 00000 ] \
+  && [ "$_rr9a" = "True single-commit-scope True" ] \
+  && ok "RR9: 브랜치의 유일한 커밋 + --review → reviewReuseOutlook.reusable true" \
+  || ng "RR9: 단일 커밋 전망이 다르다 ($_rr9a rc=$_rr9ar)$(_diag "$RR/ol.err")$(_diag "$T/py.err")" "True single-commit-scope True"
+[ "$_rr9b" = "False branch-has-earlier-commits True" ] \
+  && ok "RR9: 앞선 커밋이 리뷰 대상 파일을 바꾼 브랜치 → reusable false · branch-has-earlier-commits (code-reviewer 선택은 그대로)" \
+  || ng "RR9: 앞선 커밋이 있는 브랜치의 전망이 다르다 ($_rr9b)$(_diag "$T/py.err")" "False branch-has-earlier-commits True"
+[ "$_rr9c" = "True single-commit-scope True" ] \
+  && ok "RR9: 앞선 커밋이 다른 파일만 바꿨으면 reusable true" \
+  || ng "RR9: 다른 파일만 바꾼 앞선 커밋의 전망이 다르다 ($_rr9c)" "True single-commit-scope True"
+[ "$_rr9d" = "absent None False" ] && [ "$_rr9e" = "absent None True" ] \
+  && ok "RR9: --review 없음(리뷰어 미선택)과 강제 선택(pr-gate-recorded)은 reviewReuseOutlook 키가 없다" \
+  || ng "RR9: 안내가 없어야 하는 경우에 있다 (--review 없음 $_rr9d · 강제 $_rr9e)" "absent None False · absent None True"
+[ "$(cat "$RR/ol-f.txt")" = "branch-has-earlier-commits plan-review False None" ] \
+  && ok "RR9: 결속된 계획에 how: review 항목이 있으면 false · plan-review (review_reuse_check 와 같은 _plan_review) · forcedBy 가 있으면 None" \
+  || ng "RR9: plan-review·forcedBy 처리가 다르다 ($(cat "$RR/ol-f.txt"))$(_diag "$T/py.err")" "branch-has-earlier-commits plan-review False None"
+[ "$_rr9l" = "[('reusable', 'single-commit-scope', 'commit'), ('not-reusable', 'branch-has-earlier-commits', 'commit'), ('reusable', 'single-commit-scope', 'commit')]" ] \
+  && ok "RR9: 관측 로그에 event review-outlook 이 안내가 있던 prepare 만큼(3건) 남는다" \
+  || ng "RR9: review-outlook 로그가 다르다 ($_rr9l)$(_diag "$T/py.err")" "reusable · not-reusable · reusable"
+[ "$_rr9gr" = 0 ] && [ "$_rr9g" = "False branch-has-earlier-commits True" ] \
+  && ok "RR9: 앞선 커밋이 다른 code 파일만 바꿨어도 reusable false (PR 범위 리뷰 대상이 다르다)" \
+  || ng "RR9: 다른 code 파일을 바꾼 앞선 커밋의 전망이 다르다 ($_rr9g rc=$_rr9gr)$(_diag "$RR/ol.err")" "False branch-has-earlier-commits True"

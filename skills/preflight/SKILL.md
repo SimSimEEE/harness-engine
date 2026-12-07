@@ -192,9 +192,12 @@ $P/profile.sh init <repo> [--category <이름>] [--adjustments <파일>]   # →
 그 기록에 **만료는 두지 않는다.** PR 은 며칠씩 열려 있고, 낡았다는 이유로 리뷰를 멈추면
 오래된 PR 일수록 안 보게 된다 — 판단이 안 서면 더 도는 쪽으로 기우는 이 파일의 원칙 그대로다.
 
-- **붙인다**: 설계가 바뀌는 커밋, 영속·재시도·부수효과를 건드린 커밋, PR 직전 마지막 커밋
-- **안 붙여도 된다**: PR 생성 **전에** 쌓아 올리는 중간 커밋 — PR 게이트가 합쳐서 본다.
-  PR 생성 **이후** 커밋은 자동으로 붙으므로 신경 쓸 필요 없다
+- **붙인다**: PR 직전의 **유일한 커밋**(브랜치 첫 커밋) — PR 게이트가 이 리뷰를 재사용할 수 있는 경우가 이때뿐이다(리뷰 입력 d 가 같아야 한다)
+- **붙이지 않는다**: 중간 커밋, 이미 커밋이 쌓인 브랜치의 마지막 커밋 — PR 게이트가 어차피 브랜치 전체를 다시 본다. PR 생성 **이후** 커밋은 자동으로 붙으므로 신경 쓸 필요 없다
+- **예외로 붙여도 된다**: 설계가 바뀌거나 영속·재시도·부수효과를 건드린 커밋 — 이후 작업이 그 위에 쌓이기 전에 리뷰받는 가치가 있다
+
+prepare 출력의 `reviewReuseOutlook.reusable` 이 `false` 이면(`branch-has-earlier-commits`·`plan-review`) PR 게이트가 이 리뷰를 재사용하지 못한다. 위 예외가 아니면
+`--review` 없이 다시 prepare 해도 된다. 이 안내는 선택·판정·기록에 영향이 없다(`--review` 를 막지 않는다). 근거는 DECISIONS.md 2026-12-07.
 
 모르는 플래그는 **거부한다**(exit 2). `--reveiw` 오타가 조용히 무시되면 리뷰를 붙였다고
 믿는데 안 도는 것이 이 플래그의 최악의 실패 모드다.
@@ -759,6 +762,7 @@ PR 시점에는 마일스톤 완료가 아직 참이 아니다. 그때 노트 �
 - `event: review-reuse` / `outcome: used|not-used` — prepare 의 커밋 게이트 리뷰 재사용 판정(code-reviewer 를 고른 분류만). 같은 필드.
   재사용 기록은 recorded 이벤트의 `reviewVia: review-reuse`·`reviewReusedFrom` 이고, 라운드 원장 reused 표시 결과가 `reviewMark: written|failed` 다. 표시가 맞지 않으면 `review-reuse-invalid`(detail 은 § 2 「커밋 게이트 리뷰 결과 재사용」의
   사유, 그리고 `lane-status`·`agent-ran`·`nonce-differs`)
+- `event: review-outlook` / `outcome: reusable|not-reusable|unknown` — commit 모드 prepare 가 `--review` 로 고른 code-reviewer 의 PR 게이트 재사용 전망(안내만, `reason`). 출력의 `reviewReuseOutlook` 과 같은 값
 - `event: verify` / `outcome: allowed|denied` — 훅이 실제로 무엇을 통과·차단했는가
 - `event: hook` / `outcome: bypassed` — **`PREFLIGHT_SKIP="<사유>"` 로 게이트를 우회한 사건**
   (사유가 함께 남는다. `=1` 같은 형식적 값은 우회가 아니라 `denied` 다)
