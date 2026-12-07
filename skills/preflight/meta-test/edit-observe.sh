@@ -86,12 +86,12 @@ if [ ! -f "$IM" ]; then ng "EO7: implementer 정의가 없다" "$IM"; else
   done
   [ -z "$_miss" ] && ok "EO7: 입력 셋(claim·대상 파일·작업 위치)과 보고 셋(diff·검증·미검증)이 있다" || ng "EO7: 빠진 항목:$_miss" "입력 3 · 보고 3"
 fi
-# EO8 — 역할 분담 절: 표의 네 행과 예외 둘
+# EO8 — 역할 분담 절: 표의 네 행과 예외 둘 (이 절은 SKILL.md 에 있어야 한다 — 옮기지 않는다). event: edit 설명은 reference/observability.md 에 있어 SKILL.md + reference 를 본다
 SK="$HOME/.claude/skills/preflight/SKILL.md"
 _sec=$(sed -n '/^## 역할 분담 — 메인은 분해·승인·판정, 구현은 위임$/,/^## /p' "$SK")
 _rows=$(printf '%s\n' "$_sec" | grep -c '^| [^-|]')
 _exc=$(printf '%s\n' "$_sec" | grep -cE '^- \*\*(한두 줄 수정|메인이 방금 진단한 결함)\*\*')
 [ "$_rows" = 5 ] && [ "$_exc" = 2 ] \
   && ok "EO8: SKILL.md 역할 분담 절 — 표(머리+4행)와 예외 둘" || ng "EO8: 역할 분담 절이 어긋난다 [표 ${_rows}줄 · 예외 $_exc]" "표 5줄 · 예외 2"
-grep -qF '`event: edit` / `outcome: main|subagent`' "$SK" \
+grep -qF '`event: edit` / `outcome: main|subagent`' "$(skill_docs)" \
   && ok "EO8: 관측 로그 절에 event: edit 가 있다" || ng "EO8: 관측 로그 절에 edit 이벤트 설명이 없다" "event: edit"

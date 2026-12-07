@@ -273,7 +273,7 @@ LLM 판단에서 결정론으로 내린 검사 셋. 셋 다 **전수 실측으�
 
 | 파일 | 무엇이 있나 |
 |---|---|
-| `skills/preflight/SKILL.md` | 진입점 · 순서 · 규칙을 넣는 기준 |
+| `skills/preflight/SKILL.md` · `skills/preflight/reference/*.md` | 진입점 · 순서 · 하드 규칙 (SKILL.md) / 조건 목록 · 규칙을 넣는 기준 · 관측 로그 · 근거 (reference) |
 | `skills/preflight/classify.sh` | 무엇을 검사할지 정하는 곳 — 판단이 여기 다 있다 |
 | `skills/preflight/receipt.sh` | 절차 검증 — 이 하네스의 특징적인 부분 |
 | `skills/preflight/preflight.js` | lane 병렬 실행과 집계 |

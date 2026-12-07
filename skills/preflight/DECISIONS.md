@@ -1502,3 +1502,43 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `gate-token-measure.py` 는 전사(subagents)를, `lane-cache-measure.py` 는 관측 로그(`preflight-log.jsonl`)를 읽어 `result.lanes` 를 쓰지 않으므로 바꾸지 않았다.
 - **재측정**: 변경 뒤 PASS+RECORDED 알림의 평균 크기를 같은 모집단 정의로 다시 잰다(wf json `result` 를 JSON 직렬화한 길이의 평균 — 압축 run 은 `compact: true` 가 있다). 9.5K자 대비 줄었는지, 줄이 못 찾아져 lanes 없는 run 으로 빠진 수(`noResult`)가 늘지 않았는지 본다.
 - **어디**: `skills/preflight/preflight.js`(반환부 · 머리 주석), `lane-value-measure.py`(`merge_compact`), `SKILL.md` § 4, `meta-test/engine.sh` WR-i, `meta-test/lane-value-measure.sh` LV10.
+
+### SKILL.md 의 조건·근거·운영자용 참조를 reference/ 로 옮긴다
+
+- **무엇**: `skills/preflight/SKILL.md` 에서 게이트를 돌리는 동안 따를 절차·규칙·명령·action 별 할 일·§ 3 판정 처리·커밋 전 보고·하드 규칙·역할 분담 절(표와 예외 둘 — edit-observe EO8)만 남기고,
+  조건 목록·내부 동작·근거·운영자용 참조를 `skills/preflight/reference/` 의 여섯 파일로 **글자 그대로** 옮겼다. 옮긴 자리마다 SKILL.md 에 `→ 자세히: reference/<파일>.md § <절>` 한 줄(필요하면 요약 한두 줄)을 두고, 제목 아래에 파일 목록 표를 뒀다. frontmatter 는 그대로다(스킬 트리거 불변).
+  - `categories-profiles.md` — 카테고리·조회 명령·요청 시점 표시 훅·프로필·처음 보는 레포(`profile.sh init`)
+  - `reuse.md` — 커밋 게이트 결과 재사용·리뷰 재사용의 조건 목록과 사유 코드, `--review` 의 비용 근거·PR 생성 이후 구간
+  - `workflow-args.md` — PR 사전 검사의 두 검사, `runId`·분류 JSON·데이터 스크립트·gate-args 블록, 사실 주장 검사·재측정(③), 스냅숏, lane 실행 순서·계획 닫힘 사전 점검·변이 명세
+  - `record-checks.md` — § 4 의 표시(`via`)·재사용 검증, 기록 단계 검사 표와 결속 설명, vault 대기 목록 전문
+  - `observability.md` — 관측 로그 절 전체, 엔진 버전·프로필 결속, 참고(측정 도구·eval)
+  - `design-notes.md` — lane 요약, 규칙을 넣을 때(4축), 수치를 쓸 때, 알려진 한계, § 0·§ 3·하드 규칙의 근거 문단
+- **왜**: SKILL.md 는 스킬을 부를 때마다 통째로 메인 세션 컨텍스트에 들어간다. 11-17~12-04 메인 세션 전사에서 preflight 스킬 본문이 88회 들어갔고 회당 평균 38.8K자다(측정용 flip 세션 제외).
+
+  ```
+  $ python3 -c 'import json,glob,os,datetime as D;t=D.datetime(2026,11,17).timestamp();n=0;c=0
+  for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
+    if os.path.getmtime(f)<t or "flip" in f: continue
+    for l in open(f):
+      if "Base directory for this skill" not in l or "skills/preflight" not in l: continue
+      d=json.loads(l)
+      if d.get("type")!="user" or not("2026-11-17"<=d.get("timestamp","")[:10]<="2026-12-04"): continue
+      m=(d.get("message") or {}).get("content"); s=m if isinstance(m,str) else " ".join(x.get("text","") for x in m if isinstance(x,dict))
+      if s.lstrip().startswith("Base directory for this skill: ") and "/skills/preflight" in s.split("\n")[0]: n+=1;c+=len(s)
+  print(n,c//max(n,1))'
+  88 38811
+  ```
+  게이트를 돌릴 때마다 필요한 것은 절차와 규칙이고 조건 목록·사유 코드·근거는 필요할 때만 읽으면 된다.
+  전/후 `wc -c`: SKILL.md 90990 → 34933 바이트(852줄 → 439줄), reference 여섯 파일 합계 67802 바이트.
+- **불변식**: 옮기기만 한다 — 고쳐 쓰지 않는다. 원본의 비어 있지 않은 줄은 전부 새 SKILL.md 또는 `reference/*.md` 에 같은 글자로 있다(예외로 새로 쓴 것은 포인터 줄·요약 한두 줄·절 제목뿐).
+  누락 0 을 이 명령으로 확인한다(출력 0 이어야 한다):
+
+  ```
+  $ git show <옮기기 전 커밋>:skills/preflight/SKILL.md | python3 -c 'import sys,glob;h=set();[h.update(open(f,encoding="utf-8").read().split("\n")) for f in ["skills/preflight/SKILL.md"]+glob.glob("skills/preflight/reference/*.md")];m=[l for l in sys.stdin.read().split("\n") if l.strip() and l not in h];print(len(m))'
+  ```
+
+  meta-test 의 문서 검사는 `meta-test/lib.sh` 의 `skill_docs`(SKILL.md + reference/*.md 를 이은 사본)를 보고, 절을 잘라 보는 검사(관측 로그 사유 목록 SS-n·SS-o·CR, gate-args 블록 RUN-g)는 그 절이 옮겨 간 reference 파일을 직접 본다.
+  역할 분담 절(EO8)과 § 3(「라운드를 다시 열지 마라」 등)은 SKILL.md 에 있어야 하므로 SKILL.md 를 직접 본다. 검사 내용은 약해지지 않았다.
+- **어디**: `skills/preflight/SKILL.md`, `skills/preflight/reference/*.md`, `meta-test/lib.sh`(`skill_docs`)·`engine.sh`·`edit-observe.sh`·`gate-token-measure.sh`·`lane-value-measure.sh`·`plan-tests.sh`·`pr-precheck.sh`·`review-reuse.sh`·`tests-evidence.sh`·`tests-reuse.sh`·`tests-wire.sh`,
+  gate-args 블록을 가리키던 주석(`preflight-run.sh`·`preflight.js`·`classify.sh`·`cls-data-script.py`)과 `docs/design.md`·`docs/backlog.md` 의 SKILL.md 지목.
+  이 항목 앞의 「SKILL.md § n」 서술은 그 시점의 기록이라 고치지 않았다.

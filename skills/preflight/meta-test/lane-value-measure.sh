@@ -122,7 +122,7 @@ _lv8a=$(python3 "$LVM" --root "$LVR/root" >/dev/null 2>&1; echo -n $?)$(python3 
 
 # ── LV9 문서 — SKILL.md 관측 절·백로그 기준선 항목에 도구가 있다
 _lv9=""
-grep -qF 'lane-value-measure.py' "$HOME/.claude/skills/preflight/SKILL.md" || _lv9="$_lv9 SKILL"
+grep -qF 'lane-value-measure.py' "$(skill_docs)" || _lv9="$_lv9 SKILL"
 grep -qF 'python3 skills/preflight/lane-value-measure.py --window' "$_mt_repo/docs/backlog.md" 2>/dev/null || _lv9="$_lv9 backlog"
 [ -z "$_lv9" ] && ok "LV9: SKILL.md 관측 절·docs/backlog.md 기준선 항목에 lane 실적 측정 명령이 있다" \
   || ng "LV9: 문서에 빠진 것이 있다:$_lv9" "SKILL.md · docs/backlog.md"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""classify.json 을 Workflow 데이터 스크립트로 옮긴다 (SKILL.md pf_gate_args 가 부른다).
+"""classify.json 을 Workflow 데이터 스크립트로 옮긴다 (reference/workflow-args.md 의 pf_gate_args 가 부른다).
 
 usage: cls-data-script.py <repo> <classify.json> <classify-sha256> <dir>
   stdout: {"classificationScript": <dir>/claude-preflight.classify.wf.js 의 절대경로, "classificationSha256": <hex>}

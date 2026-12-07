@@ -190,7 +190,7 @@ print(len({r.get('repo') for r in rs}), 'repos', len(rs), 'events')"
 
 ### 라운드 집계 규칙의 산문이 세 곳에 있다
 `skills/preflight/classify.sh` 의 `CONTRACT: round-logged-at-classify` 주석 ·
-`skills/preflight/SKILL.md` § 관측 로그 · 이 파일의 「기준을 고치는 비용」 항목(닫힘 절)
+`skills/preflight/reference/observability.md` § 관측 로그 · 이 파일의 「기준을 고치는 비용」 항목(닫힘 절)
 
 집계 규칙의 **설명**이 세 곳에 따로 적혀 있다 — 묶음 키가 `repo`+`branch`+`head` 인 것,
 라운드를 다이제스트의 가짓수로 세는 것, `paths` 상한과 `files` 의 관계. "두 곳에 같은 글을 두면

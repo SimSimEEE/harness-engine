@@ -129,7 +129,7 @@ PY
 
 # ── GT10 문서 — SKILL.md 측정 절·백로그 재측정 항목에 도구가 있다
 _gt10=""
-grep -qF 'gate-token-measure.py' "$HOME/.claude/skills/preflight/SKILL.md" || _gt10="$_gt10 SKILL"
+grep -qF 'gate-token-measure.py' "$(skill_docs)" || _gt10="$_gt10 SKILL"
 grep -qF 'python3 skills/preflight/gate-token-measure.py --window' "$_mt_repo/docs/backlog.md" 2>/dev/null || _gt10="$_gt10 backlog"
 [ -z "$_gt10" ] && ok "GT10: SKILL.md 관측 절·docs/backlog.md 재측정 항목에 토큰 측정 명령이 있다" \
   || ng "GT10: 문서에 빠진 것이 있다:$_gt10" "SKILL.md · docs/backlog.md"

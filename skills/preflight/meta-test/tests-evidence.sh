@@ -246,7 +246,7 @@ _ten2=$(terec "$TE/c-n2" "$(telanes "$TEN")")
 # 문서 — 새 사유가 usage·SKILL.md 관측 로그·DECISIONS.md 에 있다
 _ted_ok=1
 for _r in tests-no-evidence tests-digest-mismatch tests-stale tests-tampered tests-evidence-elsewhere; do
-  grep -qF "$_r" "$HOME/.claude/skills/preflight/receipt.sh" && grep -qF "$_r" "$HOME/.claude/skills/preflight/SKILL.md" \
+  grep -qF "$_r" "$HOME/.claude/skills/preflight/receipt.sh" && grep -qF "$_r" "$(skill_docs)" \
     && grep -qF "$_r" "$HOME/.claude/skills/preflight/DECISIONS.md" || _ted_ok=0
 done
 [ "$_ted_ok" = 1 ] && ok "TE-doc: 새 거부 사유 다섯이 receipt.sh usage·SKILL.md 관측 로그·DECISIONS.md 에 있다" \

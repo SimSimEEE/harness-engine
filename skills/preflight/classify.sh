@@ -9,7 +9,7 @@
 #   stdout : 분류 JSON
 #   또한 <gitdir>/claude-preflight.classify.json 에 같은 내용을 쓴다 (receipt 가 자동으로 읽는다).
 #   쓰기를 마치면 쓴 바이트(stdout 과 같다)의 sha256 을 stderr 에 `classify-sha256: <hex>` 한 줄로 낸다 —
-#   큰 분류를 데이터 스크립트로 넘길 때(SKILL.md pf_gate_args → preflight.js classification-load) 이 값으로 내용을 대조한다.
+#   큰 분류를 데이터 스크립트로 넘길 때(reference/workflow-args.md pf_gate_args → preflight.js classification-load) 이 값으로 내용을 대조한다.
 # usage: classify.sh <dir> category [--of=commit|pr]
 #   카테고리 조회(category.sh 가 부른다). 읽기 전용. 기본은 commit 모드 입력(인덱스 스냅숏).
 #   `--of=pr` 은 pr 모드 입력(HEAD 스냅숏)으로 판정한다 — receipt.sh record 가 PR 분류의 소속을 다시 판정할 때 쓴다

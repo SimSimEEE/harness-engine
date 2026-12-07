@@ -1363,7 +1363,8 @@ case "$O" in *recorded:*) ok "lane 식별을 구조화 출력으로 한다 (본�
   *) ng "본문의 lane 이름에 오인됐다" "recorded";; esac
 
 echo "== 규칙을 넣는 기준 =="
-S="$HOME/.claude/skills/preflight/SKILL.md"
+# 4축·수치 규칙은 reference/design-notes.md 로 옮겼다 — SKILL.md + reference/*.md 를 본다
+S="$(skill_docs)"
 grep -qF '강제 비용' "$S" && ok "위반율은 강제 비용의 축으로 규정됐다" || ng "위반율 단일 기준이 남아 있다" "4축"
 grep -qF '영향도' "$S" && grep -qF '복구 비용' "$S" && grep -qF '자동 수정 가능성' "$S" \
   && ok "영향도·복구 비용·자동 수정이 축으로 있다" || ng "축이 빠졌다" "4축 전부"
@@ -1415,7 +1416,7 @@ echo "== 참고는 라운드를 열지 않는다 =="
 # SKILL.md § 3 이고 거기엔 PASS/FAIL/NEEDS_CONFIRM 세 갈래뿐이라, 참고를 고칠 것인가에 대한
 # 지침이 없었다 — 2026-09-16 세션에서 그 공백으로 두 라운드가 낭비됐다.
 # **글이 있는지가 아니라 닿는 자리에 있는지**를 본다. § 3 밖으로 밀려나면 공백이 돌아온다.
-_s3(){ python3 - "$S" <<'ZS3'
+_s3(){ python3 - "$HOME/.claude/skills/preflight/SKILL.md" <<'ZS3'
 import io, sys
 t = io.open(sys.argv[1], encoding='utf-8').read()
 i = t.index('## 3. 판정 처리')
@@ -1650,9 +1651,9 @@ grep -q 'CONTRACT: prior-ids-lane-scoped' "$PJ" && grep -q "k.slice(k.indexOf(':
 [ "$(nocc "$PJ" 'priorBlock(lane)')" -ge 3 ] \
   && ok "Gate·QA 양쪽에 직전 지적이 주입된다" || ng "QA lane 은 자기 직전 지적을 못 본다" "두 호출부"
 # lane 귀속이 거절된 출력에 근거하면 남의 lane 에 증거가 합산된다
-grep -qF 'concealed-promotion' "$HOME/.claude/skills/preflight/SKILL.md" \
-  && grep -qF 'transcripts-unreadable' "$HOME/.claude/skills/preflight/SKILL.md" \
-  && ok "새 거부 사유가 SKILL.md 표에 있다" || ng "운영자가 읽는 곳에 거부 사유가 없다" "표 2행"
+grep -qF 'concealed-promotion' "$(skill_docs)" \
+  && grep -qF 'transcripts-unreadable' "$(skill_docs)" \
+  && ok "새 거부 사유가 SKILL.md·reference 표에 있다" || ng "운영자가 읽는 곳에 거부 사유가 없다" "표 2행"
 grep -q "if tdir else" "$R" \
   && ok "영수증 limits 가 **전사 인자** 유무로 갈린다" || ng "evidence 진리값으로 갈라 거짓 서술이 박힌다" "if tdir"
 # "통과가 아닌 것" 의 정의가 두 곳에 있으면 갈린다 — 오늘 같은 부류가 네 번 재발했다
@@ -1717,7 +1718,8 @@ grep -qF '안 넘기면 규약일 뿐 강제되지 않는다' "$HOME/.claude/ski
 echo "== 재발을 만들지·놓치지 않는 장치 =="
 # 2026-09-10 하루에 같은 부류가 네 번 재발했다. 게이트는 diff 만 보고 라운드 간 기억이 없어
 # "이번 것이 저번과 같은 부류인가" 를 아무도 묻지 않았고, 고치는 쪽에는 집합을 세는 단계가 없었다.
-S="$HOME/.claude/skills/preflight/SKILL.md"
+# 규칙(지목된 사례를 고치지 마라)과 되먹임(priorFindings:)은 SKILL.md 에, 재발 사례 표는 reference/design-notes.md 에 있다
+S="$(skill_docs)"
 PJ="$HOME/.claude/skills/preflight/preflight.js"
 grep -qF '지목된 사례를 고치지 마라' "$S" \
   && ok "FAIL 처리에 집합 열거 단계가 있다" || ng "지적된 한 갈래만 고치게 된다" "열거 단계"
@@ -5141,7 +5143,7 @@ printf 'export const a=3;\n' > "$_np"; git -C "$IX" add -A
   && ok "특수 경로의 스테이징 내용이 바뀌면 contentDigest 가 바뀐다" || ng "특수 경로의 스테이징 변경을 contentDigest 가 놓친다" "다른 값"
 
 # R14 — 절차 안내가 '고친다 → git add → classify → … → record' 와 '분류 뒤 인덱스가 바뀌면 재분류' 를 말한다.
-_SK="$HOME/.claude/skills/preflight/SKILL.md"; _PJ="$HOME/.claude/skills/preflight/preflight.js"
+_SK="$(skill_docs)"; _PJ="$HOME/.claude/skills/preflight/preflight.js"
 _old=0; for _p in 'git add` 는 분류를 무효화하지 않는다' '# 반드시 먼저' '스테이징(git add) 후 receipt.sh record'; do
   _n=$(( $(nocc "$_SK" "$_p") + $(nocc "$_PJ" "$_p") )); _old=$((_old + _n)); done
 [ "$_old" = 0 ] && ok "옛 절차 문구(분류 뒤 git add)가 SKILL.md·preflight.js 에 없다" || ng "옛 절차 문구가 ${_old}곳 남았다" "0"
@@ -6404,8 +6406,8 @@ git -C "$SSD/n" update-ref refs/remotes/origin/main "$_ssn_s"
 grep -qF '분류 이후 base 브랜치가 움직였다 — 분류부터 다시 돌려라' "$T/ss-rec.out" \
   && ok "SS-n: base 이동 거부 메시지가 분류부터 다시 돌리라고 한다" || ng "SS-n: base 이동 메시지가 없다 ($(cat "$T/ss-rec.out"))" "분류 이후 base 브랜치가 움직였다"
 # 관측 로그 절의 `outcome: refused` 사유 나열(다음 `- `event:` 항목 전까지)만 본다 — 라우팅 표의 언급은 세지 않는다
-python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if all(r in seg for r in ("`secret-scan-mismatch`", "`secret-scan-base-moved`")) else 1)' "$HOME/.claude/skills/preflight/SKILL.md" 2>"$T/py.err" \
-  && ok "SS-n: 두 거부 사유가 SKILL.md 관측 로그 사유 목록에 있다" || ng "SS-n: 운영자가 읽는 곳에 시크릿 스캔 거부 사유가 없다" "secret-scan-mismatch · secret-scan-base-moved"
+python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if all(r in seg for r in ("`secret-scan-mismatch`", "`secret-scan-base-moved`")) else 1)' "$SKILL_REF/observability.md" 2>"$T/py.err" \
+  && ok "SS-n: 두 거부 사유가 관측 로그 사유 목록(reference/observability.md)에 있다" || ng "SS-n: 운영자가 읽는 곳에 시크릿 스캔 거부 사유가 없다" "secret-scan-mismatch · secret-scan-base-moved"
 
 # (h) 헤더 경로 표기 — 공백(헤더 끝 TAB)·한글+공백(quotePath 기본값이면 C 인용 \ooo)·quotePath 끔. 다른 파일에 줄이 있어도 놓치지 않는다
 for _qp in true false; do
@@ -6525,9 +6527,9 @@ ssmforge "$SSD/a.all2.json" "$SSD/a.all2.m2.json" drop+auto
 [ "$(ssrec "$SSD/a" commit "$(sslanes "$SSD/a.all2.json" secret-scanner)" "$SSD/a.all2.m2.json")" = "('refused', 'secret-scan-mode-mismatch')" ] \
   && ok "SS-o: all 분류의 secretScan.mode 를 카테고리 값(auto)으로 바꾸고 secret-scanner 를 빼도 거부" \
   || ng "SS-o: all 분류의 모드 위조가 기록됐다 ($(cat "$T/ss-rec.out"))" "refused secret-scan-mode-mismatch"
-# 운영자가 읽는 곳 — 새 거부 사유가 SKILL.md 관측 로그 사유 목록에 있다
-python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if "`secret-scan-mode-mismatch`" in seg else 1)' "$HOME/.claude/skills/preflight/SKILL.md" 2>"$T/py.err" \
-  && ok "SS-o: secret-scan-mode-mismatch 가 SKILL.md 관측 로그 사유 목록에 있다" || ng "SS-o: 새 거부 사유가 SKILL.md 에 없다" "secret-scan-mode-mismatch"
+# 운영자가 읽는 곳 — 새 거부 사유가 관측 로그 사유 목록(reference/observability.md)에 있다
+python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if "`secret-scan-mode-mismatch`" in seg else 1)' "$SKILL_REF/observability.md" 2>"$T/py.err" \
+  && ok "SS-o: secret-scan-mode-mismatch 가 관측 로그 사유 목록(reference/observability.md)에 있다" || ng "SS-o: 새 거부 사유가 SKILL.md 에 없다" "secret-scan-mode-mismatch"
 
 # (o-f) 모드 거부 문구·로그 detail 은 원인별이다(사유 코드는 secret-scan-mode-mismatch 그대로) — 원인마다 할 일 한 줄
 ssmdetail(){ python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[e for e in L if e.get("event")=="record"]; print(r[-1].get("detail") if r else None)' "$T/ss-rec.jsonl" 2>"$T/py.err"; }
@@ -6656,8 +6658,8 @@ bash "$CL" "$SSD/a" category --qa > /dev/null 2>&1; _cr2=$?
 bash "$CL" "$SSD/a" category --of=pr --of=commit > /dev/null 2>&1; _cr3=$?
 [ "$_cr1 $_cr2 $_cr3" = "2 2 2" ] && ok "CR: --of 는 분류 모드에서 거부, 조회는 다른 플래그·두 번째 --of 를 거부 (exit 2)" \
   || ng "CR: 조회 인자 검사가 어긋난다 ($_cr1 $_cr2 $_cr3)" "2 2 2"
-python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if all(r in seg for r in ("`category-mismatch`", "`category-unresolved`")) else 1)' "$HOME/.claude/skills/preflight/SKILL.md" 2>"$T/py.err" \
-  && ok "CR: category-mismatch·category-unresolved 가 SKILL.md 관측 로그 사유 목록에 있다" || ng "CR: 새 거부 사유가 SKILL.md 에 없다" "category-mismatch · category-unresolved"
+python3 -c 'import sys; s=open(sys.argv[1], encoding="utf-8").read(); i=s.index("- `event: record` / `outcome: refused`"); seg=s[i:s.index("\n- `event:", i + 1)]; sys.exit(0 if all(r in seg for r in ("`category-mismatch`", "`category-unresolved`")) else 1)' "$SKILL_REF/observability.md" 2>"$T/py.err" \
+  && ok "CR: category-mismatch·category-unresolved 가 관측 로그 사유 목록(reference/observability.md)에 있다" || ng "CR: 새 거부 사유가 SKILL.md 에 없다" "category-mismatch · category-unresolved"
 grep -qF 'CONTRACT: category-recheck-at-record' "$HOME/.claude/skills/preflight/receipt.sh" \
   && grep -qF 'CONTRACT: category-recheck-at-record' "$HOME/.claude/skills/preflight/classify.sh" \
   && ok "CR: 소속 재판정 계약 주석이 receipt.sh·classify.sh 에 있다" || ng "CR: 계약 주석이 없다" "category-recheck-at-record"
@@ -6881,8 +6883,8 @@ rnrun prepare "$RND/c" commit "--body-file=$RND/body-c.md"
   && ok "RUN-f: 선택 0개라도 commit --body-file 은 단축 경로 대상이 아니다 → action=workflow, 기록 없음" \
   || ng "RUN-f: 단축 경로 대상이 아닌 커밋이 기록됐다 (rc=$RNRC $(head -c 200 "$T/rn.out"))" "workflow [], 영수증 없음"
 
-# (g) SKILL.md gate-args 블록은 이 스크립트를 부른다 — 블록을 떼어 실행하면 같은 두 키가 나온다
-python3 - "$HOME/.claude/skills/preflight/SKILL.md" > "$T/rn-block.sh" 2>"$T/py.err" <<'RNB'
+# (g) reference/workflow-args.md 의 gate-args 블록은 이 스크립트를 부른다 — 블록을 떼어 실행하면 같은 두 키가 나온다
+python3 - "$SKILL_REF/workflow-args.md" > "$T/rn-block.sh" 2>"$T/py.err" <<'RNB'
 import re, sys
 t = open(sys.argv[1], encoding='utf-8').read()
 m = re.search(r'<!-- BEGIN gate-args -->\s*```bash\n(.*?)```\s*<!-- END gate-args -->', t, re.S)
@@ -6893,7 +6895,7 @@ P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit' _ 
 [ "$(python3 -c 'import json,sys,os; d=json.loads(open(sys.argv[1]).read()); print(sorted(d), d["classificationSha256"] == sys.argv[2] or "sha", os.path.isfile(d["classificationScript"]))' "$T/rn-ga.out" "$(shasum -a 256 "$(git -C "$RND/c" rev-parse --absolute-git-dir)/claude-preflight.classify.json" | cut -d' ' -f1)" 2>"$T/py.err")" \
    = "['classificationScript', 'classificationSha256'] True True" ] \
   && grep -qF 'preflight-run.sh" gate-args' "$T/rn-block.sh" \
-  && ok "RUN-g: SKILL.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키를 낸다 (test-runner 없는 분류)" \
+  && ok "RUN-g: reference/workflow-args.md gate-args 블록이 preflight-run.sh gate-args 를 부르고 두 키를 낸다 (test-runner 없는 분류)" \
   || ng "RUN-g: gate-args 블록 출력이 어긋난다 ($(head -c 200 "$T/rn-ga.out") $(tail -1 "$T/rn-ga.err"))" "두 키, sha 일치"
 P="$HOME/.claude/skills/preflight" bash -c '. "$1"; pf_gate_args "$2" commit --reveiw' _ "$T/rn-block.sh" "$RND/b" > "$T/rn-ga.out" 2>"$T/rn-ga.err"; _rnga=$?
 [ "$_rnga" = 2 ] && [ ! -s "$T/rn-ga.out" ] \

@@ -17,7 +17,7 @@ export const meta = {
 //   code-reviewer 에이전트를 부르지 않고 재사용 lane 을 합성한다(아래 review-synth, 표시 via review-reuse).
 //   classification 은 classify.sh 의 출력 그대로다. 이 워크플로는 lane 을 **고르지 않는다** —
 //   고르는 일은 결정론적 스크립트의 몫이고, 여기서는 실행·집계만 한다.
-//   분류 JSON 이 커서 인라인으로 못 넘기면 SKILL.md 의 pf_gate_args 가 내는 classificationScript(데이터 스크립트
+//   분류 JSON 이 커서 인라인으로 못 넘기면 reference/workflow-args.md 의 pf_gate_args 가 내는 classificationScript(데이터 스크립트
 //   claude-preflight.classify.wf.js 경로)와 classificationSha256(classify.sh 의 `classify-sha256:` 값)을 넘긴다. 둘 중 하나만 준다.
 //   prBodyFile 은 PR 본문 초안 파일 경로다 (PR 게이트만). `gh pr create --body-file` 에 그대로
 //   쓸 파일을 넘긴다 — 검사한 본문과 올라가는 본문이 같은 파일이 된다.
@@ -33,7 +33,7 @@ export const meta = {
 // ─────────────────────────────────────────────────────────────────────────────
 // BEGIN classification-load — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
 // CONTRACT: classification-file-verified
-// 큰 분류는 Workflow args 인라인으로 넘기지 못한다. 그때는 pf_gate_args(SKILL.md)가 classify.json 을 문자열
+// 큰 분류는 Workflow args 인라인으로 넘기지 못한다. 그때는 pf_gate_args(reference/workflow-args.md)가 classify.json 을 문자열
 // 리터럴 하나로 담은 데이터 스크립트(claude-preflight.classify.wf.js)를 쓰고, 여기서 workflow({scriptPath})
 // 로 그것을 자식 워크플로로 불러 문자열을 받는다. 바이트가 모델을 거치게 하지 마라 — agent() 가 출력을 옮겨
 // 적으면 문자가 바뀐다(측정: DECISIONS.md "파일 경로 입력").
