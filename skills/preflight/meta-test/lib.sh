@@ -44,6 +44,9 @@ export PF_LOG="$T/pf.jsonl"
 # 옛 test-runner 스위치 PF_TESTS 는 없어졌고, 환경에 남아 있으면 분류가 exit 2 로 멈춘다(classify.sh CONTRACT no-tests-mode-switch).
 #  호출 셸에 남은 값이 스위트 전체의 분류를 멈추지 않게 지운다 — 그 거부 자체는 tests-wire.sh TW1 이 따로 본다.
 unset PF_TESTS
+# PR 사전 검사(preflight-run.sh precheck_gate)는 스위트 전체에서 끈다 — 다른 절의 PR 픽스처는 커밋 제목·계획 QA 기록을 사전 검사에 맞춰 만들지 않았고,
+#  그 절들이 보는 것은 사전 검사 뒤의 경로다. 끈 상태가 이전 동작 그대로라는 것과 켠 동작은 meta-test/pr-precheck.sh 가 본다(그 파일이 켠다).
+export PF_PRECHECK=0
 # vault 대기 목록도 같다 — PR 게이트 기록이 등록 레포의 드리프트를 ~/.claude/vault-queue 에 적재한다.
 export PF_VAULT_QUEUE_DIR="$T/vault-queue"
 pass=0; fail=0

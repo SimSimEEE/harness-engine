@@ -8,10 +8,12 @@
 #   데이터 스크립트 폴더는 PF_CLS_DIR, 없으면 대상 레포 gitdir — 작업 트리 안 거부는 cls-data-script.py 가 한다.
 # 단축 경로의 대상 조건·판정·기록은 lib.sh 의 pf_fast_* 다(preflight-fast.sh 와 같은 함수).
 #
-# usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds JSON 배열 파일>] [classify.sh 플래그…]
-#   --round·--prior 는 여기서 쓰고 classify.sh 에 넘기지 않는다. 나머지 플래그는 그대로 넘긴다(모르는 플래그 거부는 classify.sh).
+# usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds JSON 배열 파일>] [--no-precheck=format|plan-qa[,…]] [classify.sh 플래그…]
+#   --round·--prior·--no-precheck 는 여기서 쓰고 classify.sh 에 넘기지 않는다. 나머지 플래그는 그대로 넘긴다(모르는 플래그 거부는 classify.sh).
 #   stdout(JSON 한 줄):
 #     {"action":"recorded","via":"fast-path","repo","mode":"commit","selected":[],"summary":[…],"next":<커밋 명령 안내>}
+#     {"action":"precheck-failed","round","failed":[{lane,rule,summary,fix?,symbol?}],"findingIds","recurrence","priorFile","selected","summary","next"}
+#       PR·all 사전 검사(precheck_gate — 형식 검사기 blocking · 계획 QA 기록 0건)에 걸렸다. 워크플로·run-tests 를 내지 않는다.
 #     {"action":"workflow","scriptPath":<preflight.js>,"args":{repo,mode,round,classificationScript,classificationSha256,
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
 #     PR 게이트가 커밋 게이트의 code-reviewer PASS 를 재사용하면 args.reviewReuse {nonce, forRunNonce, receipt} 가 더해진다(review_gate —
@@ -50,7 +52,7 @@ set -uo pipefail
 P="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "$P/lib.sh"
-usage="usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<파일>] [classify.sh 플래그…] | after-tests <repo> <nonce> | gate-args <repo> <classify.sh 인자…>"
+usage="usage: preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<파일>] [--no-precheck=format|plan-qa[,…]] [classify.sh 플래그…] | after-tests <repo> <nonce> | gate-args <repo> <classify.sh 인자…>"
 sub="${1:-}"; repo="${2:-}"
 [ -n "$sub" ] && [ -n "$repo" ] || { echo "$usage" >&2; exit 2; }
 shift 2
@@ -483,13 +485,21 @@ esac
 
 mode="${1:-}"
 case "$mode" in commit|pr|all) shift ;; *) echo "mode 는 commit|pr|all 이다: '${mode}' — $usage" >&2; exit 2 ;; esac
-round=1; prior=''; body=''; cls_args=()
+round=1; prior=''; body=''; cls_args=(); no_pre=''; pre_args=()
 for _f in "$@"; do
     case "$_f" in
         --round=*) round="${_f#--round=}"
             case "$round" in ''|0*|*[!0-9]*) echo "--round 는 1 이상의 정수다: '$round'" >&2; exit 2 ;; esac ;;
         --prior=?*) prior="${_f#--prior=}" ;;
         --prior=) echo "--prior 에 파일이 없다" >&2; exit 2 ;;
+        # 사전 검사 끄기 — classify.sh 는 모르는 플래그라 여기서 소비한다. 다음 라운드 명령(next)에 그대로 싣는다.
+        --no-precheck=?*)
+            IFS=, read -ra _np <<< "${_f#--no-precheck=}"
+            for _x in "${_np[@]}"; do
+                case "$_x" in format|plan-qa) ;; *) echo "--no-precheck 값은 format·plan-qa(쉼표로 여럿)다: '$_x'" >&2; exit 2 ;; esac
+            done
+            no_pre="${no_pre:+$no_pre,}${_f#--no-precheck=}"; pre_args+=("$_f") ;;
+        --no-precheck=) echo "--no-precheck 에 값이 없다 (format·plan-qa)" >&2; exit 2 ;;
         *) [ "${_f#--body-file=}" != "$_f" ] && body="${_f#--body-file=}"
            cls_args+=("$_f") ;;
     esac
@@ -566,6 +576,161 @@ if pf_fast_eligible "$mode" ${cls_args[@]+"${cls_args[@]}"} \
     exit $?
 fi
 
+# PR 사전 검사 — 결정론으로 판정되는 blocking 을 워크플로·run-tests 앞에서 잡는다(PR·all 만). 근거는 DECISIONS.md 2026-12-07
+#  「PR 게이트 사전 검사」. 검사는 둘이고 각각 워크플로 lane 과 같은 판정이다:
+#   format  — pr-format-check.sh --json 을 pr-quality 프롬프트와 같은 repo·base·body-file 로 돌려 blocking(error)만 센다. advisory 는 lane 이 다시 본다.
+#   plan-qa — 계획의 QA 항목(qaCoverage)이 하나 이상인데 이 계획으로 세는 QA 기록(ignored·error 아님 — carried 는 센다)이 0건. preflight.js
+#             tracer 프롬프트가 기록을 세는 규칙과 같다. 기록이 있으면 항목 일부만 덮어도 tracer 에 둔다.
+#  실패면 stdout 에 precheck-failed 한 줄을 쓴다(tests-failed 와 같은 모양). 통과·건너뜀은 stdout 이 비고 지금 경로 그대로다.
+#  검사기를 돌리지 못하면 막지 않는다 — 같은 검사를 워크플로 lane 이 한다. 결과는 관측 로그 event precheck 로 남긴다(판정에 쓰지 않는다).
+#  PF_PRECHECK=0 이면 전부 건너뛴다. --no-precheck=<format|plan-qa,…> 는 그 검사만 건너뛴다 — 건너뛴 판정은 워크플로 lane 이 지금처럼 낸다.
+precheck_gate() {
+    CHK="$P/pr-format-check.sh" PFRUN="$P/preflight-run.sh" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
+import json, os, re, shlex, subprocess, sys, tempfile, time
+top, clsf, mode, body, skip, rnd, priorf, pass_args = sys.argv[1:9]
+cls = json.load(open(clsf))
+skip = set(x for x in skip.split(',') if x)
+sel = cls.get('selected') or {}
+lm = cls.get('laneMeta') or {}
+
+def log(outcome, rules, ran, skipped, **kw):
+    try:
+        rec = {'ts': int(time.time()), 'event': 'precheck', 'outcome': outcome, 'rules': rules, 'checks': ran, 'skipped': skipped,
+               'kind': cls.get('mode') or mode, 'repo': cls.get('repo'), 'branch': cls.get('branch'),
+               'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
+               'runNonce': cls.get('runNonce'), **kw}
+        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
+if os.environ.get('PF_PRECHECK', '1') == '0':
+    log('skipped', [], [], ['format', 'plan-qa'], reason='PF_PRECHECK=0')
+    sys.exit(0)
+
+ran, skipped, failed, errors = [], sorted(skip), [], []
+adv_rules = set()
+
+# (a) 형식 — 검사기 명령은 preflight.js 의 pr-quality 프롬프트와 같은 인자다(repo · laneMeta base · prBodyFile).
+if 'format' not in skip and 'pr-quality' in sel:
+    ran.append('format')
+    pq = lm.get('pr-quality') or {}
+    argv = [os.environ['CHK'], '--json', top] + (['--base', pq['base']] if pq.get('base') else []) \
+         + (['--body-file', os.path.abspath(body)] if body else [])
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        d = json.loads(p.stdout) if p.returncode in (0, 1) else None
+        why = f'rc={p.returncode} {(p.stderr or "").strip()[-160:]}'
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        d, why = None, f'{type(e).__name__}: {e}'[:200]
+    if not isinstance(d, dict):
+        errors.append(f'format: 검사기 {why}')
+    else:
+        for f in d.get('findings') or []:
+            if not f.get('blocking'):
+                # advisory 는 막지 않지만 남아 있다 — 재발 셈에서 해소로 치지 않는다(seen)
+                adv_rules.add(str(f.get('rule')))
+                continue
+            # 커밋 지적의 symbol 은 커밋 sha 앞 7자다(preflight.js SYMBOL_HINT pr-quality) — 검사기 메시지 머리의 `<sha>` 에서 뜬다
+            m = re.match(r'^`([0-9a-f]{7,40})`', str(f.get('message') or '')) if str(f.get('rule', '')).startswith('commit') else None
+            failed.append({'lane': 'pr-quality', 'rule': f.get('rule'), 'symbol': m.group(1)[:7] if m else '',
+                           'summary': f.get('message'), **({'fix': f['fix']} if f.get('fix') else {})})
+
+# (b) 계획 QA 기록 누락 — tracer 메타(classify.sh _trace_inputs)의 qaCoverage·qaRecords 로 본다.
+if 'plan-qa' not in skip and 'requirements-tracer' in sel:
+    ran.append('plan-qa')
+    tm = lm.get('requirements-tracer') or {}
+    cov = tm.get('qaCoverage') or {}
+    recs = tm.get('qaRecords') or []
+    counted = [r for r in recs if isinstance(r, dict) and not r.get('ignored') and not r.get('error')]
+    if cov and not counted:
+        why = '; '.join(f"{r.get('commit')}: {r.get('ignored') or ('읽기 실패' if r.get('error') else '?')}" + (f" ({r.get('planId')})" if r.get('planId') else '')
+                        for r in recs if isinstance(r, dict))
+        failed.append({'lane': 'requirements-tracer', 'rule': 'qa-records-missing', 'symbol': '',
+                       'summary': f"계획 {(tm.get('plan') or {}).get('planId')} 의 QA 항목 {len(cov)}개({', '.join(cov)})를 닫을 QA 기록이 브랜치에 없다 — "
+                                  + (f"기록 {len(recs)}건은 세지 않는다({why})" if recs else '기록 0건'),
+                       'fix': 'dev 배포 뒤 커밋 게이트 --qa 로 QA 기록을 남긴다. QA 를 일부러 돌리지 않는 PR 이면 --no-precheck=plan-qa 로 다시 시작해 '
+                              'requirements-tracer 판정(승인)으로 넘긴다'})
+
+if not failed:
+    log('pass' if ran else 'skipped', [], ran, skipped, **({'errors': errors} if errors else {}))
+    sys.exit(0)
+
+# 지적 id — 워크플로가 같은 지적에 쓰는 형식이다. pr-quality 는 preflight.js findingId(rule·symbol, 파일 없음),
+#  requirements-tracer 는 어휘 없는 lane 이라 lane 이 지은 id 를 쓴다 — 실측 최빈 id(qa-records-missing)를 고정한다.
+def fid(f):
+    sym = re.sub(r'[^a-z0-9_$-]', '', f['symbol'].lower())
+    return f"{f['lane']}:{f['rule']}" + (f'#{sym}' if sym else '')
+ids = list(dict.fromkeys(fid(f) for f in failed))
+try:
+    prior = [k for k in json.load(open(priorf)) if isinstance(k, str) and k.find(':') > 0] if priorf else []
+except (OSError, ValueError, TypeError):
+    prior = []
+prior = list(dict.fromkeys(prior))
+fmt_rules = set()
+if 'format' in ran:
+    try:
+        fmt_rules = set(json.loads(subprocess.run([os.environ['CHK'], '--rules'], capture_output=True, text=True, timeout=20).stdout))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        fmt_rules = set()
+# 해소는 이번 사전 검사가 실제로 본 지적만 말한다 — 검사기 rule 의 pr-quality 지적 · plan-qa 의 고정 id. 나머지는 unchecked 다.
+def seen(k):
+    lane, i = k.split(':', 1)
+    if lane == 'pr-quality':
+        r = i.split('#')[0].split('@')[0]
+        return r in fmt_rules and r not in adv_rules
+    return 'plan-qa' in ran and k == 'requirements-tracer:qa-records-missing'
+cur = set(ids)
+gone = [k for k in prior if k not in cur]
+recur = {'recurred': [k for k in prior if k in cur], 'resolved': [k for k in gone if seen(k)],
+         'unchecked': [k for k in gone if not seen(k)], 'new': [k for k in ids if k not in set(prior)]} if prior else None
+# priorFile 은 tests-failed 와 같은 자리(<공통 gitdir>/claude-preflight.tests/<runNonce>.prior.json — 24시간 정리 대상)다.
+#  이번 id 다음에 본 적 없는 직전 id 를 잇는다 — 워크플로가 안 돌아 다시 보지 못한 지적의 재발 셈을 잇는다.
+cd = subprocess.run(['git', '-C', top, 'rev-parse', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
+root = os.path.join(os.path.realpath(os.path.join(top, cd)), 'claude-preflight.tests')
+os.makedirs(root, exist_ok=True)
+prior_file = os.path.join(root, f"{cls.get('runNonce') or 'precheck'}.prior.json")
+fd, tmpf = tempfile.mkstemp(dir=root, prefix='.pf-tmp.')
+with os.fdopen(fd, 'wb') as fh:
+    fh.write(json.dumps(list(dict.fromkeys(ids + (recur['unchecked'] if recur else []))), ensure_ascii=False).encode('utf-8'))
+os.replace(tmpf, prior_file)
+nxt = ['bash', os.environ['PFRUN'], 'prepare', top, mode, f'--round={int(rnd) + 1}', f'--prior={prior_file}', *json.loads(pass_args)]
+log('failed', [f"{f['lane']}:{f['rule']}" for f in failed], ran, skipped, **({'errors': errors} if errors else {}))
+out = {'action': 'precheck-failed', 'round': int(rnd),
+       'failed': [{k: v for k, v in f.items() if v != ''} for f in failed],
+       'findingIds': ids, 'recurrence': recur, 'priorFile': prior_file,
+       'next': '워크플로·테스트를 띄우지 않았다. failed 를 고친 뒤 스테이징하고 다음 명령으로 다시 시작해라: '
+               + ' '.join(shlex.quote(x) for x in nxt)
+               + (' — QA 를 일부러 돌리지 않는 PR 이면 --no-precheck=plan-qa 를 더해 tracer 판정(승인)으로 넘긴다'
+                  if any(f['rule'] == 'qa-records-missing' for f in failed) and '--no-precheck' not in pass_args else '')}
+# CONTRACT: json-out-is-one-function — 정본은 lib.sh.
+try:
+    b = json.dumps(out, ensure_ascii=False).encode('utf-8')
+except UnicodeEncodeError:
+    b = json.dumps(out, ensure_ascii=True).encode('ascii')
+sys.stdout.buffer.write(b + b'\n')
+PY
+}
+if [ "$mode" != commit ]; then
+    precheck_gate "$top" "$tmp/cls.json" "$mode" "$body" "$no_pre" "$round" "${prior:+$tmp/prior.json}" \
+        "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"} ${pre_args[@]+"${pre_args[@]}"})" \
+        > "$tmp/precheck.json" || { echo "사전 검사를 실행하지 못했다 — args 를 만들지 않는다" >&2; exit 1; }
+    if [ -s "$tmp/precheck.json" ]; then
+        python3 - "$tmp/precheck.json" "$tmp/plan.json" <<'PY'
+import json, sys
+o = json.load(open(sys.argv[1])); p = json.load(open(sys.argv[2]))
+nxt = o.pop('next')
+o.update(selected=p['selected'], summary=p['summary'], next=nxt)
+try:
+    b = json.dumps(o, ensure_ascii=False).encode('utf-8')
+except UnicodeEncodeError:
+    b = json.dumps(o, ensure_ascii=True).encode('ascii')
+sys.stdout.buffer.write(b + b'\n')
+PY
+        exit $?
+    fi
+fi
+
 # 커밋 게이트 리뷰 결과 재사용 판정 — 조건은 tests-evidence.py review_reuse_check 하나이고(CONTRACT: review-reuse-is-one-function) 기록 단계가
 #  같은 함수를 다시 돌린다. prepare 는 여기에 prior-findings 하나만 더한다(아래). 근거는 DECISIONS.md 2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」. 검사기를 못 돌리면 재사용하지 않는다(리뷰어가 돈다).
 #  판정은 관측 로그 event review-reuse 로 남긴다(code-reviewer 를 고른 분류만 — lane-cache-measure.py 가 센다). 로그 실패는 넘어간다.
@@ -629,7 +794,7 @@ if [ "$(tests_det "$tmp/cls.json")" = 1 ]; then
     emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \
         "body=$body" "prior=${prior:+$tmp/prior.json}" "snaps=$tmp/snaps.json" "review=$tmp/review.json" > "$tmp/wf.json" || exit 1
     tests_gate plan "$top" "$tmp/cls.json" "$tmp/wf.json" "$dir" \
-        "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"})"
+        "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"} ${pre_args[@]+"${pre_args[@]}"})"
     exit $?
 fi
 emit action=workflow "repo=$top" "mode=$mode" "round=$round" "scriptPath=$wf" "keys=$tmp/keys.json" \

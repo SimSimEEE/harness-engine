@@ -13,14 +13,15 @@ description: 커밋·PR 전 품질 게이트. 결정론적 분류기가 lane 을
 **무엇을 검사할지 네가 고르지 않는다.** lane 선택은 `classify.sh` 가 결정한다.
 같은 변경에 매번 같은 lane 이 도는 것이 이 구조의 전제다.
 
-**기본 경로 — 분류 한 번.** 스테이징 뒤 `$P/preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds 파일>] [classify.sh 플래그…]`
+**기본 경로 — 분류 한 번.** 스테이징 뒤 `$P/preflight-run.sh prepare <repo> commit|pr|all [--round=N] [--prior=<findingIds 파일>] [--no-precheck=format|plan-qa] [classify.sh 플래그…]`
 한 번 — 분류하고 다음 행동을 JSON 한 줄로 낸다. `action=recorded` 면 선택 lane 이 0개인 커밋이라 단축 경로 기록(`via: fast-path`)까지
 끝났다 — 출력의 `next` 대로 커밋한다(별도 호출). `action=run-tests` 면 테스트를 결정론으로 먼저 돌린다(§ 2 「결정론 테스트 실행」) —
 그 끝의 `after-tests` 가 `action=workflow` 또는 `action=tests-failed` 를 낸다. PR 게이트는 같은 트리의 커밋 게이트 결정론 실행이
 재사용 조건을 만족하면 `run-tests` 없이 곧바로 `action=workflow`(또는 계획 테스트 사전 점검의 `tests-failed`)를 낸다(§ 2 「커밋 게이트 결과 재사용」) —
 test-runner 를 고른 분류의 prepare 출력에는 늘 `testsReuse: {used, reason?}` 한 줄이 있다. code-reviewer 를 고른 분류의 출력에는
 `reviewReuse: {used, fromNonce|reason}` 가 있다 — 커밋 게이트 리뷰 PASS 를 재사용하면 `args.reviewReuse` 가 실려 리뷰어를 부르지 않는다(§ 2 「커밋 게이트 리뷰 결과 재사용」). `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
-결과를 기록한다(§ 4). 분류가 실패하면 stdout 이 비고 classify.sh 의 종료코드로 끝난다. 단축 경로 조건은 `preflight-fast.sh` 와
+결과를 기록한다(§ 4). PR·all 게이트는 그 앞에 사전 검사를 돌린다 — 결정론으로 판정되는 blocking 이 있으면 워크플로도 테스트도 띄우지 않고
+`action=precheck-failed` 를 낸다(§ 2 「PR 사전 검사」). 분류가 실패하면 stdout 이 비고 classify.sh 의 종료코드로 끝난다. 단축 경로 조건은 `preflight-fast.sh` 와
 같다(commit 이고 `--msg-file` 말고 플래그가 없을 때). worktree 세션이면 `PF_CLS_DIR=<scratchpad>` 를 준다 — `preflight.js` 사본도 거기 생긴다.
 근거는 DECISIONS.md 「분류 한 번 — preflight-run.sh prepare」.
 
@@ -201,6 +202,24 @@ $P/profile.sh init <repo> [--category <이름>] [--adjustments <파일>]   # →
 ## 2. 게이트 (워크플로)
 
 이 스킬은 Workflow 호출을 지시한다 — 사용자 opt-in 으로 간주한다.
+
+### PR 사전 검사 (`action=precheck-failed`)
+
+PR·all 게이트 prepare 는 run-tests·workflow 행동을 내기 전에 두 검사를 돌린다. 둘 다 워크플로 lane 이 내는 것과 같은 판정이다:
+
+- `format` — `pr-format-check.sh` 를 pr-quality 와 같은 repo·base·`--body-file` 로 돌려 **blocking(error)만** 센다(브랜치명·커밋 형식·본문 lane 이름 등).
+  advisory 와 의미 판단(섹션 성격·`gate-exposure`)은 워크플로의 pr-quality 가 지금처럼 본다.
+- `plan-qa` — 결속된 계획에 QA 항목이 하나 이상인데 이 계획으로 세는 QA 기록이 0건(다른 계획·읽기 실패 기록은 세지 않고, 이월은 센다).
+  기록이 있으면 항목 일부만 덮어도 requirements-tracer 가 판정한다.
+
+걸리면 `action=precheck-failed` 다 — 모양은 `tests-failed` 와 같다(`failed[]` 에 lane·rule·summary·fix, `findingIds` 는 워크플로와 같은 id —
+`pr-quality:branch/name`·`pr-quality:commit/format#<sha7>`·`requirements-tracer:qa-records-missing`, `recurrence`, `priorFile`).
+고친 뒤 스테이징하고 `next` 의 prepare 명령(`--round=N+1 --prior=<priorFile>`)으로 다시 시작한다. 둘 다 걸리면 둘 다 실린다.
+
+- `--no-precheck=<format|plan-qa>[,…]` — 그 검사만 건너뛴다. prepare 가 소비하고 classify.sh 로 넘기지 않으며, `next` 명령에 그대로 실린다.
+  **QA 를 일부러 돌리지 않는 PR** 은 `--no-precheck=plan-qa` 로 다시 시작한다 — tracer 가 지금처럼 돌아 WARNING → 사용자 승인으로 간다.
+- `PF_PRECHECK=0` — 사전 검사를 전부 끈다(기본 켬). 끄면 지금 동작 그대로다.
+- 검사기를 돌리지 못하면 막지 않는다(같은 검사를 워크플로 lane 이 한다). 결과는 관측 로그에 `event: precheck`(outcome pass·failed·skipped, rules)로 남는다.
 
 ### 결정론 테스트 실행 (`action=run-tests`)
 

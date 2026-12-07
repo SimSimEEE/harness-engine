@@ -1426,3 +1426,35 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **변이 확인**: 블록 벗김 제거 → JSDoc 단언 실패(4 대 1). 셸 규칙에 `*` 줄 제거 추가 → 셸 단언 실패. 블록 규칙을 전 파일에 적용 → 셸 단언 실패. 줄 중간 `/*` 에서도 열기 → 닫힘 뒤 코드 단언 실패.
   `*/` 뒤 코드 버리기 → 같은 단언 실패. JS 의 `#`·`//` 제외 제거 → 해당 단언 실패.
 - **어디**: `skills/preflight/meta-test/lib.sh`, `skills/preflight/meta-test/engine.sh`(새 단언), `docs/backlog.md`(닫힘).
+
+## 2026-12-07
+
+### PR 게이트 사전 검사 — 결정론 blocking 을 워크플로 앞에서 잡는다
+
+- **무엇**: `preflight-run.sh prepare` 가 PR·all 모드에서 run-tests·workflow 행동을 내기 전에 사전 검사 둘을 돌린다(`precheck_gate`).
+  (a) `format` — `pr-format-check.sh --json` 을 pr-quality 프롬프트와 같은 repo·base(`laneMeta['pr-quality'].base`)·`--body-file` 로 돌려 blocking 지적만 센다.
+  (b) `plan-qa` — tracer 메타(`qaCoverage`·`qaRecords`)에서 계획 QA 항목이 하나 이상인데 이 계획으로 세는 기록(`ignored`·`error` 아님, `carried` 는 셈)이 0건.
+  preflight.js tracer 프롬프트가 기록을 세는 규칙과 같다. 기록이 있으면 일부 항목만 덮어도 tracer 에 둔다.
+  걸리면 `action=precheck-failed`(`tests-failed` 와 같은 모양 — `failed[]`·`findingIds`·`recurrence`·`priorFile`·`next`)를 내고 워크플로도 run-tests 도 띄우지 않는다.
+  지적 id 는 워크플로와 같다: pr-quality 는 `findingId`(rule, 커밋 지적은 sha 앞 7자 symbol, 파일 없음) — `pr-quality:branch/name`·`pr-quality:commit/format#<sha7>`.
+  requirements-tracer 는 어휘 없는 lane 이라 lane 이 지은 id 를 쓰므로 기록 중 최빈 id `qa-records-missing` 으로 고정했다.
+  `priorFile` 은 tests-failed 와 같은 자리(`<공통 gitdir>/claude-preflight.tests/<runNonce>.prior.json`)이고, 이번 id 다음에 사전 검사가 보지 못한 직전 id 를 잇는다.
+  결과는 관측 로그 `event: precheck`(outcome pass·failed·skipped, rules, checks, skipped)로 남긴다 — 판정에 쓰지 않는다.
+- **왜 (측정)**: PR 라운드 한 번은 에이전트 lane 여럿을 띄운다. 결정론으로 판정되는 사유 하나로 라운드가 FAIL 하면 그 라운드 전체를 다시 돈다.
+  재현 가능한 수치(KST, 이 머신의 기록 — `python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-07`, END 배타):
+  게이트 1288회(pr 520) 중 pr-quality 는 520회 돌아 FAIL 31 · blocking 33건, 상위 rule `gate-exposure`×15 · `branch/name`×12 · `missing-pr-body-sections`×4 · `body/gate-terms`×1.
+  requirements-tracer 는 113회 돌아 FAIL 70 · blocking 192건(rule 없음 — 어휘 없는 lane).
+  수동 집계(재현 명령 없음): 같은 기간 `wf_*.json` 의 재라운드를 직전 FAIL 라운드의 막은 lane 에 귀속하면 requirements-tracer 46회·워크플로 totalTokens 약 36M,
+  pr-quality 17회·약 6.5M 이다. tracer 의 막은 지적 상당수는 "계획 QA 항목이 MISSING — 이 계획에 묶인 QA 기록이 브랜치에 없다(다른 계획의 기록뿐)" 꼴이었다(문구를 읽어 나눔, 건수 미집계).
+  pr-quality 의 `branch/name`·`commit/format`·`body/gate-terms` 는 검사기 정규식 규칙이라 사전 검사로 같은 판정이 나온다. `gate-exposure`·섹션 성격은 의미 판단이라 범위 밖이다.
+- **빠져나갈 길**: QA 를 일부러 돌리지 않는 PR 은 지금 tracer WARNING → 사용자 승인(waived)으로 간다. 사전 검사가 이 길을 막지 않도록
+  `--no-precheck=<format|plan-qa>[,…]` 로 그 검사만 건너뛴다 — 건너뛰면 tracer 가 그대로 돌아 게이트가 약해지지 않는다. prepare 가 소비하고(classify.sh 는 모르는 플래그로 거부한다)
+  `next` 명령과 run-tests 상태(clsArgs)에 실어 다음 라운드에도 이어진다. `PF_PRECHECK=0` 은 전부 끈다(기본 켬, 끄면 이전 동작 그대로).
+  검사기를 돌리지 못하면 막지 않는다 — 같은 검사를 워크플로 lane 이 한다(로그에 errors).
+- **잃는 것 · 하지 않은 것**: 검출력은 그대로다 — 같은 지적이 라운드 앞에서 나올 뿐이다. 사전 검사에 걸린 라운드는 다른 lane 지적을 보지 못하므로,
+  형식과 다른 lane 결함이 함께 있으면 그 결함은 다음 라운드에 나온다. tracer id 는 lane 이 짓는 값이라 다음 라운드 tracer 가 다른 이름을 쓰면 재발이 아니라 새 지적으로 센다.
+  PR 제목은 prepare 가 받지 않아 `title/*` 는 사전 검사하지 않는다.
+  code-reviewer 를 고른 PR 분류는 사전 검사 전에 라운드 원장에 적히므로, 사전 실패 라운드도 다음 라운드의 리뷰 재사용을 `later-review-round` 로 막는다(tests-failed 와 같다).
+  prepare 가 원장에 "리뷰어가 돌지 않았다" 를 적는 것은 재사용 쪽으로 여는 길이라 하지 않았다.
+- **어디**: `skills/preflight/preflight-run.sh`(`precheck_gate`·플래그 처리), `skills/preflight/SKILL.md`(§ 1 기본 경로 · § 2 「PR 사전 검사」),
+  `skills/preflight/meta-test/pr-precheck.sh`(PC1~PC11), `skills/preflight/meta-test.sh`(목록).
