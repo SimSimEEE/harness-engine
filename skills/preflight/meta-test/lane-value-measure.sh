@@ -126,3 +126,40 @@ grep -qF 'lane-value-measure.py' "$HOME/.claude/skills/preflight/SKILL.md" || _l
 grep -qF 'python3 skills/preflight/lane-value-measure.py --window' "$_mt_repo/docs/backlog.md" 2>/dev/null || _lv9="$_lv9 backlog"
 [ -z "$_lv9" ] && ok "LV9: SKILL.md 관측 절·docs/backlog.md 기준선 항목에 lane 실적 측정 명령이 있다" \
   || ng "LV9: 문서에 빠진 것이 있다:$_lv9" "SKILL.md · docs/backlog.md"
+
+# ── LV10 압축 반환 — result.compact 가 true 면 같은 wf json 의 logs(마지막 `pf-full-result: ` 줄, 런타임이 `[preflight] ` 를 앞에 붙인다)에서
+#  lanes 를 합쳐 읽는다. 압축 안 한 run 과 lane 수·blocking 이 같고, 줄이 없거나 JSON 이 깨졌으면 lanes 없는 run(noResult)이다.
+python3 - "$LVR/rc" <<'PY' 2>"$T/py.err"
+import json, os, sys
+base = sys.argv[1]
+LANES = {'test-runner': {'status': 'PASS', 'reason': 'r'},
+         'code-reviewer': {'status': 'WARNING', 'reason': 'r', 'findings': [
+             {'id': 'a', 'blocking': True, 'rule': 'contract', 'summary': 's', 'file': 'a.js'},
+             {'id': 'b', 'blocking': False, 'summary': 's', 'file': 'a.js'}]},
+         'secret-scanner': {'status': 'SKIPPED', 'reason': 'r'}}
+def mk(name, result, logs):
+    W = os.path.join(base, name, 'p1', 's1', 'workflows'); os.makedirs(W)
+    d = {'runId': 'wf_' + name, 'timestamp': '2026-11-20T01:00:00.000Z', 'workflowName': 'preflight',
+         'args': {'repo': '/r', 'mode': 'commit', 'round': 1}, 'result': result, 'logs': logs}
+    json.dump(d, open(os.path.join(W, f'wf_{name}.json'), 'w'))
+head = {'repo': '/r', 'mode': 'commit', 'round': 1, 'verdict': 'PASS', 'recorded': {'status': 'RECORDED'}}
+comp = {**head, 'compact': True, 'fullResult': 'wf json logs 의 pf-full-result: 줄'}
+line = 'pf-full-result: ' + json.dumps({'lanes': LANES, 'receiptLanes': {}, 'notes': [], 'warnings': [], 'baseline': None, 'claimRemeasure': None})
+mk('full', {**head, 'lanes': LANES}, ['▸ running dynamic workflow preflight'])
+mk('compact', comp, ['▸ running', '[preflight] pf-full-result: {"lanes": {}}', '[preflight] ' + line])
+mk('nolog', comp, ['▸ running', '[preflight] 기록: RECORDED — ok'])
+mk('badjson', comp, ['[preflight] pf-full-result: {"lanes": '])
+PY
+_pytb $LINENO
+for _lvk in full compact nolog badjson; do
+  python3 "$LVM" --root "$LVR/rc/$_lvk" --window A:2026-11-17:2026-12-01 --json > "$LVR/rc-$_lvk.json" 2>>"$LVR/err"
+done
+_lv10=$(python3 -c 'import json,sys
+L=lambda k: json.load(open(sys.argv[1] % k))
+f, c, n, b = (L(k) for k in ("full","compact","nolog","badjson"))
+same = f["windows"][0]["lanes"] == c["windows"][0]["lanes"] and f["windows"][0]["gates"] == c["windows"][0]["gates"]
+cr = c["windows"][0]["lanes"]["code-reviewer"]
+print(same, f["windows"][0]["gates"], cr["ran"], cr["blocking"], cr["nonBlocking"], sorted(c["windows"][0]["lanes"]), n["skipped"].get("noResult"), b["skipped"].get("noResult"), n["windows"][0]["gates"], b["windows"][0]["gates"])' "$LVR/rc-%s.json" 2>"$T/py.err"); _pytb $LINENO
+[ "$_lv10" = "True 1 1 1 1 ['code-reviewer', 'test-runner'] 1 1 0 0" ] \
+  && ok "LV10: compact 결과는 logs 의 pf-full-result 줄(마지막 것, [preflight] 접두 포함)에서 lanes 를 합쳐 읽어 압축 안 한 run 과 같은 집계가 나온다 — 줄 없음·깨진 JSON 은 noResult" \
+  || ng "LV10: 압축 반환 합치기가 다르다 ($_lv10)$(_diag "$LVR/err")" "True 1 1 1 1 [code-reviewer, test-runner] 1 1 0 0"

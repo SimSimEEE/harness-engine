@@ -494,6 +494,8 @@ FAIL 이든 참고만 남은 PASS 든 같다. 그래야 결과의 `recurrence` �
 커밋으로 간다(별도 Bash 호출). `REFUSED`·`ERROR`·`NOT_RUN`·`SKIPPED` 면 아래 절차대로 메인이 기록한다 — `recorded.output` 에 거부 사유가 있다.
 `NOT_RUN` 은 기록 에이전트가 명령을 돌리지 않았다는 뜻이다(receipt.sh 의 실행 표식 줄이 없다) — receipt.sh 의 거부가 아니다.
 근거는 DECISIONS.md 「워크플로 안에서 기록」.
+PASS 이고 워크플로 안 기록이 `RECORDED` 면 결과는 **압축된다**(`compact: true`) — `lanes`·`receiptLanes`·`notes`·`warnings`·`baseline`·`claimRemeasure` 는 반환에 없고
+wf json `logs` 의 `pf-full-result: ` 줄에 있다. 판정·`report`·`next`·`blocking`·`findingIds` 는 그대로다. 전체 결과가 필요하면 `args.fullResult: true`. 근거는 DECISIONS.md 「PASS 이고 기록 완료인 결과는 압축해 반환한다」.
 record 가 성공하면 그 분류의 스냅숏(prepare 가 만든 체크아웃)을 지운다 — 정리 줄은 stderr 에 나오고 기록 결과와 무관하다.
 
 ```bash
