@@ -1483,3 +1483,22 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   `event=review-outlook` 의 `outcome` 별 건수와 같은 branch 의 이후 `review-reuse` used 를 대조하면 안내의 적중을 잴 수 있다.
 - **어디**: `skills/preflight/tests-evidence.py`(`review_outlook`·`_plan_review`·`review-outlook` 서브커맨드), `classify.sh`(`reviewBase`), `preflight-run.sh`(commit 모드 `review_outlook`·emit),
   `SKILL.md` § 1·§ 로그 이벤트, `meta-test/review-reuse.sh` RR9.
+
+### PASS 이고 기록 완료인 결과는 압축해 반환한다
+
+- **무엇**: `preflight.js` 반환이 `!MEASURE_ONLY && verdict === 'PASS' && recorded.status === 'RECORDED' && args.fullResult !== true` 이면 `lanes`·`receiptLanes`·`notes`·`warnings`·`baseline`·`claimRemeasure` 를
+  반환 객체에서 빼고 한 줄 `log('pf-full-result: ' + JSON.stringify({…뺀 키…}))` 로 남긴다. 반환에는 `compact: true` 와 `fullResult` 안내 문자열이 더해지고, 나머지 키(`report` 문자열 포함)는 그대로다.
+  그 밖(FAIL·NEEDS_CONFIRM·측정 전용·기록이 RECORDED 가 아닌 PASS·`fullResult: true`)은 지금과 같은 키를 낸다. 끄는 법: 게이트 args 에 `fullResult: true`.
+- **왜(측정)**: 반환 전체가 task-notification 으로 메인 컨텍스트에 들어가 남는다. 11-24 이후 PASS+RECORDED 결과 617건의 평균이 9.5K자다. 그중 report 2.6K · lanes 2.6K · receiptLanes 1.6K · notes 1.4K 이고
+  같은 내용이 여러 번 들어 있다. 이 경우 메인에 필요한 것은 판정·요약·다음 할 일이고 기록은 워크플로 안에서 끝났다. (모집단: 2026-11-24 이후 수정된 wf json 중 result 에 receiptLanes 가 있는 PASS+RECORDED 결과. 키별 크기는 `json.dumps(v, ensure_ascii=False)` 길이의 평균.)
+
+  ```
+  $ python3 -c 'import json,glob,os,datetime as D;t=D.datetime(2026,11,24).timestamp();r=[x for x in (json.load(open(f)).get("result") for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*/workflows/wf_*.json")) if os.path.getmtime(f)>=t) if isinstance(x,dict) and "receiptLanes" in x and x.get("verdict")=="PASS" and (x.get("recorded") or {}).get("status")=="RECORDED"];print(len(r),sum(len(json.dumps(v,ensure_ascii=False)) for x in r for v in x.values())//len(r))'
+  617 9539
+  ```
+  (2026-12-07 실행. 대상 기간 끝을 정하지 않아 새 run 이 쌓이면 건수가 늘어난다.)
+- **측정 도구 영향**: `lane-value-measure.py` 는 wf json 의 `result.lanes` 를 읽으므로 `result.compact === true` 이면 같은 wf json `logs` 의 마지막 `pf-full-result: ` 줄
+  (런타임이 앞에 `[preflight] ` 를 붙인다 — 접두는 있어도 없어도 찾는다)을 파싱해 합친다. 줄이 없거나 JSON 이 깨졌으면 lanes 없는 run(noResult)으로 센다.
+  `gate-token-measure.py` 는 전사(subagents)를, `lane-cache-measure.py` 는 관측 로그(`preflight-log.jsonl`)를 읽어 `result.lanes` 를 쓰지 않으므로 바꾸지 않았다.
+- **재측정**: 변경 뒤 PASS+RECORDED 알림의 평균 크기를 같은 모집단 정의로 다시 잰다(wf json `result` 를 JSON 직렬화한 길이의 평균 — 압축 run 은 `compact: true` 가 있다). 9.5K자 대비 줄었는지, 줄이 못 찾아져 lanes 없는 run 으로 빠진 수(`noResult`)가 늘지 않았는지 본다.
+- **어디**: `skills/preflight/preflight.js`(반환부 · 머리 주석), `lane-value-measure.py`(`merge_compact`), `SKILL.md` § 4, `meta-test/engine.sh` WR-i, `meta-test/lane-value-measure.sh` LV10.

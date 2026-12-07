@@ -28,6 +28,8 @@ export const meta = {
 //       measurement 는 측정 전용 lane override(args.laneModel·laneEffort)다 — 있으면 verdict·lane 상태가 MEASUREMENT_ONLY 다.
 //       recorded 는 워크플로 안 기록의 결과 {status: RECORDED|REFUSED|ERROR|NOT_RUN|SKIPPED, reason, output} 다 — PASS 일 때만
 //       기록 에이전트가 `receipt.sh record` 를 부른다(args.autoRecord === false 면 끈다). RECORDED 가 아니면 메인이 기록한다.
+//       PASS 이고 recorded.status === 'RECORDED' 면(args.fullResult !== true) 반환이 압축된다 — compact: true, lanes·receiptLanes·notes·warnings·baseline·claimRemeasure 는
+//       wf json logs 의 `pf-full-result: ` 줄(JSON 한 줄)로만 남는다. 전체가 필요하면 args.fullResult: true.
 // ─────────────────────────────────────────────────────────────────────────────
 // BEGIN classification-load — meta-test 가 이 구간만 떼어 실행한다. 바깥 이름을 참조하지 마라.
 // CONTRACT: classification-file-verified
@@ -1899,7 +1901,7 @@ const recordedNext = mode === 'pr'
     ? '`gh pr create`(본문은 검사한 --body-file 그대로)를'
     : `\`git -C ${repo} commit\` 을`;
 
-return {
+const fullResult = {
     repo,
     mode,
     round,
@@ -1940,3 +1942,14 @@ return {
               ? '사용자에게 warning 을 보이고 승인받아라. 승인받으면 해당 lane 만 {"status":"PASS","waived":true,"originalStatus":"WARNING","reason":"<승인 내용>"} 로 바꿔 기록한다. **전사 디렉터리를 record 에 넘기면** waived 없는 승격을 receipt 가 거부한다 (안 넘기면 규약일 뿐 강제되지 않는다).'
               : 'blocking 을 고친 뒤 classify 부터 다시 실행해라. 부분 재실행하지 마라.',
 };
+
+// 압축 반환 (CONTRACT: compact-pass-result) — PASS 이고 워크플로 안 기록이 RECORDED 면 메인이 판정·요약·다음 할 일만 있으면 된다.
+// 큰 키는 로그 한 줄(pf-full-result:)로 옮긴다 — wf json 의 logs 에는 남고 task-notification 에는 실리지 않는다. args.fullResult === true 면 끈다.
+const COMPACT_DROP = ['lanes', 'receiptLanes', 'notes', 'warnings', 'baseline', 'claimRemeasure'];
+if (!MEASURE_ONLY && verdict === 'PASS' && recorded.status === 'RECORDED' && args?.fullResult !== true) {
+    const kept = {}, dropped = {};
+    for (const k of Object.keys(fullResult)) (COMPACT_DROP.includes(k) ? dropped : kept)[k] = fullResult[k];
+    log('pf-full-result: ' + JSON.stringify(dropped));
+    return { ...kept, compact: true, fullResult: 'wf json logs 의 pf-full-result: 줄' };
+}
+return fullResult;

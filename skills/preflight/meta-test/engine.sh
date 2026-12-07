@@ -7106,7 +7106,7 @@ const stubSnaps = c => { const S = c.snapshot || {}; if (!S.checkout || !S.tree)
     if (S.mutation) o.mutation = { path: '/tmp/pf-snap.Stubmutation', tree: S.tree };
     for (const k in o) o[k].runNonce = c.runNonce;
     return { snapshots: o }; };
-const calls = []; let n = 0;
+const calls = []; const logs = []; let n = 0;
 const row = (ts, b) => JSON.stringify({ timestamp: ts, message: { content: [b] } });
 async function agent(prompt, opts) {
     calls.push(opts.label); n++;
@@ -7140,9 +7140,10 @@ const lanes = Object.keys(cls.selected || {});
 const a = { repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls) };
 if (mode === 'measure') a.laneModel = Object.fromEntries(lanes.map(l => [l, 'haiku']));
 if (mode === 'off') a.autoRecord = false;
+if (mode === 'full') a.fullResult = true;
 const fn = new (Object.getPrototypeOf(async function () {}).constructor)('args', 'agent', 'parallel', 'phase', 'log', 'workflow', src);
-fn(a, agent, parallel, () => {}, () => {}, () => { throw new Error('no workflow'); }).then(r => {
-    console.log(JSON.stringify({ calls, verdict: r.verdict, recorded: r.recorded, next: r.next, report: r.report }));
+fn(a, agent, parallel, () => {}, m => logs.push(String(m)), () => { throw new Error('no workflow'); }).then(r => {
+    console.log(JSON.stringify({ calls, verdict: r.verdict, recorded: r.recorded, next: r.next, report: r.report, result: r, logs }));
 }).catch(e => { console.error('RUN-FAILED', e && e.message); process.exit(1); });
 ZJ
 PJW="$HOME/.claude/skills/preflight/preflight.js"
@@ -7192,6 +7193,35 @@ e=json.load(open(sys.argv[1]))["branches"]["main"]["commit"]["lanes"]; print(len
 [ "$_wrmg" = "RECORDED ('recorded', None, 'workflow')" ] && [ "$_wrrl" -gt 2000 ] \
   && ok "WR-h: 긴 lane 결과(영수증 lanes ${_wrrl}B)를 기록 에이전트가 명령의 긴 값을 망가뜨려도 기록된다 — lanes 는 프롬프트 전사에서 읽는다" \
   || ng "WR-h: 긴 lane 결과의 워크플로 안 기록이 실패했다 ($_wrmg lanes=${_wrrl}B $(head -c 400 "$T/wr-js.out") $(_diag "$T/py.err"))" "RECORDED · via workflow · lanes > 2000B"
+# 압축 반환 (preflight.js CONTRACT: compact-pass-result) — PASS+RECORDED 면 lanes·receiptLanes 등을 logs 의 pf-full-result 줄로만 낸다.
+#  fullResult:true·FAIL·측정 전용·기록 SKIPPED·NOT_RUN 은 압축하지 않는다(키가 지금과 같다).
+wrcmp(){ "$CL" "$WRD/r" commit > "$WRD/r.cls.json" 2>"$T/wr-cl.err"
+  rm -f "$(git -C "$WRD/r" rev-parse --absolute-git-dir)/claude-preflight.json"; wrjs "$1"; }
+# 압축 안 한 결과의 lanes·receiptLanes — 같은 입력의 fullResult 실행에서 얻는다
+wrcmp full
+_wrfk="$(wrjk '"compact" in d["result"], "lanes" in d["result"] and "receiptLanes" in d["result"] and "notes" in d["result"] and "warnings" in d["result"] and "baseline" in d["result"] and "claimRemeasure" in d["result"], d["recorded"]["status"], any(l.startswith("pf-full-result") for l in d["logs"])' $LINENO)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["result"]; json.dump({k: r[k] for k in ("lanes","receiptLanes","notes","warnings","baseline","claimRemeasure")}, open(sys.argv[2],"w"), sort_keys=True)' "$T/wr-js.out" "$T/wr-full.json" 2>>"$T/py-cmp.err"
+[ "$_wrfk" = "False True RECORDED False" ] \
+  && ok "WR-i: args.fullResult:true 면 PASS+RECORDED 라도 압축하지 않는다 — compact 키·pf-full-result 줄 없이 lanes·receiptLanes·notes·warnings·baseline·claimRemeasure 가 반환에 있다" \
+  || ng "WR-i: fullResult:true 인데 압축했거나 키가 빠졌다 ($_wrfk $(_diag "$T/py.err"))" "False True RECORDED False"
+wrcmp pass
+_wrck="$(wrjk 'd["result"].get("compact"), d["recorded"]["status"], sorted(set(["lanes","receiptLanes","notes","warnings","baseline","claimRemeasure"]) & set(d["result"])), "pf-full-result" in d["result"].get("fullResult", ""), sum(l.startswith("pf-full-result: ") for l in d["logs"]), all(k in d["result"] for k in ["repo","mode","round","verdict","measurement","recorded","blocking","findingIds","recurrence","claimCheck","classificationSha256","report","next"])' $LINENO)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); L=[l for l in d["logs"] if l.startswith("pf-full-result: ")]; json.dump(json.loads(L[-1][len("pf-full-result: "):]), open(sys.argv[2],"w"), sort_keys=True)' "$T/wr-js.out" "$T/wr-logged.json" 2>>"$T/py-cmp.err"
+[ "$_wrck" = "True RECORDED [] True 1 True" ] && cmp -s "$T/wr-full.json" "$T/wr-logged.json" \
+  && ok "WR-i: PASS+RECORDED 면 compact:true — lanes·receiptLanes·notes·warnings·baseline·claimRemeasure 가 반환에 없고, 나머지 키는 그대로이며, logs 의 pf-full-result 줄 하나가 압축 안 한 값과 같다" \
+  || ng "WR-i: 압축 반환이 어긋난다 ($_wrck / full=$(head -c 200 "$T/wr-full.json") logged=$(head -c 200 "$T/wr-logged.json") $(_diag "$T/py.err"))" "compact · 키 6개 없음 · 로그 줄 1 · 값 같음"
+for _wm in fail measure off norun; do
+  wrcmp "$_wm"
+  _wrn="$(wrjk '"compact" in d["result"], "lanes" in d["result"] and "receiptLanes" in d["result"] and "notes" in d["result"] and "warnings" in d["result"] and "baseline" in d["result"] and "claimRemeasure" in d["result"], "fullResult" in d["result"], any(l.startswith("pf-full-result") for l in d["logs"]), d["verdict"] + "/" + d["recorded"]["status"]' $LINENO)"
+  case "$_wm" in
+    fail) _wre="False True False False FAIL/SKIPPED" ;;
+    measure) _wre="False True False False MEASUREMENT_ONLY/SKIPPED" ;;
+    off) _wre="False True False False PASS/SKIPPED" ;;
+    norun) _wre="False True False False PASS/NOT_RUN" ;;
+  esac
+  [ "$_wrn" = "$_wre" ] && ok "WR-i: $_wm 면 압축하지 않는다 (키 그대로·pf-full-result 줄 없음: $_wre)" \
+    || ng "WR-i: $_wm 인데 압축했거나 키가 어긋난다 ($_wrn $(_diag "$T/py.err"))" "$_wre"
+done
 # 워크플로 쪽 base64 구현이 표준 base64 와 같은 바이트를 내는가 — 패딩 0·1·2 와 비ASCII
 { sed -n '/BEGIN classification-load/,/END classification-load/p' "$PJW"; sed -n '/BEGIN auto-record/,/END auto-record/p' "$PJW"
   cat <<'ZB'

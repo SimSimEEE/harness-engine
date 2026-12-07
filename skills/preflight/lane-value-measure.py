@@ -16,6 +16,7 @@ usage: lane-value-measure.py --window NAME:START:END [--window …] [--root <dir
 lane 이 돈 것: status 가 SKIPPED(분류기가 고르지 않음)가 아닌 것 — PASS · FAIL · WARNING · ERROR · NOT_APPLICABLE.
   WARNING 은 게이트 판정 NEEDS_CONFIRM 을 만드는 lane 상태다. 비율 = (FAIL + WARNING) / 돈 횟수.
   ERROR(에이전트 사망·열거 밖 verdict)와 NOT_APPLICABLE 은 돈 횟수에는 들지만 FAIL·WARNING 은 아니다.
+압축 반환: result.compact 가 true 면 lanes 는 같은 wf json 의 logs 중 마지막 `pf-full-result: ` 줄(JSON, 앞에 `[preflight] ` 가 붙을 수 있다)에 있다 — 읽을 때 result 에 합친다(없거나 깨졌으면 lanes 없는 run).
 blocking 지적: findings 의 blocking 이 true 인 것. 참고: 그 밖의 지적. rule 이 없는 blocking 은 「rule 없음」으로 따로 센다.
 mode·round: args 의 값, 없으면 result 의 값. 모르는 것은 그 분모에서 뺀다.
 """
@@ -27,6 +28,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -35,6 +37,7 @@ SKIP_STATUS = 'SKIPPED'
 FLAG = ('FAIL', 'WARNING')
 NO_RULE = '(rule 없음)'
 TOP_RULES = 4
+PF_FULL_RE = re.compile(r'(?:\[[^\]]*\] )?pf-full-result: ')
 
 
 def _load_gtm():
@@ -67,6 +70,23 @@ def parse_literal(v):
     return None
 
 
+def merge_compact(res, d):
+    """압축 반환(result.compact === true)이면 같은 wf json logs 의 마지막 `pf-full-result: ` 줄 JSON 을 result 에 합친다.
+    줄이 없거나 파싱이 안 되면 합치지 않는다 — 그 run 은 lanes 없는 것(noResult)으로 센다."""
+    if not isinstance(res, dict) or res.get('compact') is not True:
+        return res
+    # 런타임이 log() 줄 앞에 `[워크플로 이름] ` 을 붙인다(실측 wf json logs) — 있어도 없어도 찾는다
+    for line in reversed(d.get('logs') or []):
+        m = PF_FULL_RE.match(line) if isinstance(line, str) else None
+        if m:
+            try:
+                full = json.loads(line[m.end():])
+            except ValueError:
+                return res
+            return {**res, **full} if isinstance(full, dict) else res
+    return res
+
+
 def lane_status(v):
     s = v.get('status')
     return v.get('measuredStatus') if s == 'MEASUREMENT_ONLY' and v.get('measuredStatus') else s
@@ -90,7 +110,7 @@ def collect(root):
             skipped['duplicate'] += 1
             continue
         seen.add(rid)
-        res = parse_literal(d.get('result'))
+        res = merge_compact(parse_literal(d.get('result')), d)
         if not res or not isinstance(res.get('lanes'), dict):
             skipped['noResult'] += 1
             continue
