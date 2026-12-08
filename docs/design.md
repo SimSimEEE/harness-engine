@@ -100,6 +100,61 @@ PR 게이트에서 돌리면 이미 커밋된 뒤라 그 사이 변경을 잡지
 `git add x && git commit` 은 검사되지 않은 내용을 통과시킨다(재현 확인). 지금은 이 형태와
 `git commit -a/-am` 을 거부한다.
 
+### 위협 모델 — 막는 것과 막지 않는 것
+
+**이 게이트는 보안 경계가 아니다.** 상대로 삼는 것은 성실하지만 실수하는 에이전트다. 게이트를 잊거나,
+검사 뒤에 내용을 바꾸거나, 검사했다고 보고만 하는 경우를 막는다. 게이트를 일부러 피하려는 사람이나
+에이전트는 막지 못한다. 그 경로를 정규식으로 하나씩 막으려 하지 않고, 우회는 사유와 함께 기록에 남긴다.
+
+**막는 것** — Claude Code 세션의 Bash 도구 호출에서:
+
+| 상황 | 막는 곳 |
+|---|---|
+| 게이트 기록 없이 `git commit`·`gh pr create` | 훅 → `receipt.sh verify` |
+| 검사 뒤 스테이징이 바뀐 커밋 | `indexTree` 대조 |
+| 같은 호출 안의 `git add … && git commit`, `commit -a` | 훅 형태 차단 |
+| `-C` 밖의 전역 옵션, `GIT_DIR` 같은 환경변수, 중첩 셸·`eval` 속 커밋, 한 호출 안의 커밋 여럿 | 훅 형태 차단 |
+| 보고는 있고 도구 실행이 없는 lane | `record` 의 `no-lane-evidence` |
+| 승인 흔적 없이 FAIL·WARNING 을 PASS 로 바꾼 기록 | `record` 의 `concealed-promotion` |
+| 사유 없는 우회(`PREFLIGHT_SKIP=1`) | 훅 |
+| 24시간 지난 기록 | `verify` |
+
+**막지 않는 것:**
+
+| 경로 | 이유 |
+|---|---|
+| Claude Code 밖(터미널·IDE·웹)에서 만든 커밋·PR | 훅은 Claude Code 의 도구 호출에만 걸린다 |
+| git alias(`git ci`), `merge`·`cherry-pick`·`revert`·`rebase`·`am`, `commit-tree` | 훅은 `commit` 토큰만 본다 |
+| 스크립트 파일 안의 커밋(`bash x.sh`, `python3 x.py`) | 훅은 명령 문자열만 읽는다 |
+| `gh api …/pulls` 로 만든 PR, `git push`, `gh pr merge` | PR 쪽은 `gh pr create` 만 본다 |
+| 게이트 기록 파일을 직접 쓰기 | `<gitdir>/claude-preflight.json` 은 서명 없는 JSON 이다 |
+| 메인 세션이 전사 인자 없이 `record` | 전사 검사 셋이 건너뛰어진다. 영수증의 `evidenceSource` 가 `null` 로 남는다 |
+
+훅이 못 보는 형태는 각 명령 문자열을 훅 입력 JSON 으로 넣어 확인했다(46b2f15). `git commit -m x`·`gh pr create` 만
+거부되고 위 표의 나머지 형태는 모두 통과했다.
+
+**부품별 고장 시 동작.** fail-open 은 고장 나면 통과, fail-closed 는 고장 나면 막는다는 뜻이다.
+
+| 부품 | 고장 | 동작 | 구분 |
+|---|---|---|---|
+| `preflight-gate.sh` | 입력 JSON 을 못 읽음 | 출력 없이 통과 | open |
+| `preflight-gate.sh` | 판정 코드 예외 | 명령에 커밋 글이 있으면 `commit-unparsed` 로 거부, 없으면 통과 | closed |
+| `preflight-gate.sh` | `receipt.sh` 가 없음·실행 불가·1 이 아닌 코드로 죽음 | 통과하고 `hook-unavailable` 로 기록. 훅을 고치는 커밋까지 막히지 않게 하려는 선택이다 | open |
+| `preflight-gate.sh` | 비정상 종료, `timeout`(15초) 초과 | Claude Code 가 명령을 진행한다. 설치 설정에 `onFailure: "block"` 이 없다 | open |
+| `receipt.sh verify` | 기록 없음·읽기 실패·오래됨·인덱스 불일치 | 거부 | closed |
+| `receipt.sh record` | 넘긴 전사 경로를 못 읽음, 전사 표식으로 디렉터리를 하나로 못 정함 | 거부(`transcripts-unreadable`·`transcripts-marker-unresolved`) | closed |
+| `receipt.sh record` | 전사 형식이 바뀌어 도구 실행을 0 으로 셈 | 거부(`no-lane-evidence`). 조용히 자기 보고 수준으로 내려가지 않는다 | closed |
+| `classify.sh` | 분류 실패 | 기록을 만들 수 없어 훅이 거부 | closed |
+| `secret-scan.sh` | 스캔 실패(`SCAN_ERROR`) | `auto` 모드여도 secret-scanner lane 을 건너뛰지 않고 돌린다 | closed |
+| `run-tests.sh` | 러너를 정하지 못함 | test-runner 에이전트가 대신 돈다 | 증거가 에이전트 전사로 바뀐다 |
+| `pr-format-check.sh` | 모르는 플래그·값 없는 플래그 | exit 2 | closed |
+| 관측 로그 | 쓰기 실패 | 무시. 판정에 영향 없음 | — |
+| vault 대기 목록 | 적재 실패 | 기록은 진행하고 미기록 건수를 출력·로그에 남긴다 | open |
+| `main-edit-guard.sh` | 입력 파싱 실패·예외·git 불가·git 3초 초과 | 출력 없이 통과 | open |
+
+이 표의 open 칸 대부분은 의도한 것이다. 하네스 자신이 고장 났을 때 모든 작업을 멈추면, 그 고장을 고치는
+커밋도 막힌다. 대신 `hook-unavailable` 같은 사유를 관측 로그에 남겨 빈도를 센다.
+
 ---
 
 ## 4. 절차 검증
