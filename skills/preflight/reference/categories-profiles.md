@@ -34,13 +34,29 @@ git 레포가 아니거나 조회가 실패하면 아무것도 내지 않고, �
 ```json
 {"repo": "Owner/Repo", "category": "shell-tool", "engineVersion": "2.0",
  "adjustments": [{"id": "A1", "kind": "force-lane", "lane": "code-reviewer", "modes": ["commit"],
-                  "approved": "YYYY-MM-DD", "evidence": "<실측 명령과 결과>"}]}
+                  "approved": "YYYY-MM-DD", "evidence": "<실측 명령과 결과>"},
+                 {"id": "D1", "kind": "deny-terms", "file": "deny-terms.txt", "modes": ["commit", "pr"],
+                  "approved": "YYYY-MM-DD", "evidence": "<근거>"}]}
 ```
 
 - `category` 는 신호 추론을 **고정**한다. 신호가 다른 카테고리이거나 아무 카테고리에도 걸리지 않으면 분류·조회가 exit 3 이고
   stderr 에 두 판정이 나온다 — 신호가 맞으면 프로필을, 프로필이 맞으면 레포를 고친다. 프로필은 카테고리 겹침을 풀지 않는다.
-- `adjustments` 는 그 레포에서 승인된 규칙 조정이다. 지금 받는 종류는 `force-lane`(대상이 없어도 `code-reviewer`·`test-runner`·
-  `crossrepo-impact` 를 그 모드에서 돌린다) 하나다 — 더 도는 쪽만 있다. 승인일·근거가 없으면 받지 않는다.
+- `adjustments` 는 그 레포에서 승인된 규칙 조정이다. 받는 종류는 둘이다 — 더 도는(더 막는) 쪽만 있다. 승인일·근거가 없으면 받지 않는다.
+  - `force-lane`(키 `id·kind·lane·modes·approved·evidence`) — 대상이 없어도 `code-reviewer`·`test-runner`·`crossrepo-impact` 를 그 모드에서 돌린다.
+  - `deny-terms`(키 `id·kind·file·modes·approved·evidence`) — 그 레포의 변경에 금지어가 들어가면 막는다. 공개 레포에 비공개 이름이
+    새는 것을 막는 자리다. **목록은 오버레이에 둔다** — `file` 은 그 프로필 파일의 디렉터리 기준 상대경로이고, 그 프로필을 읽은
+    `profiles/` 루트 밖(절대경로·`..` 로 벗어남)이거나 없거나 못 읽으면 적재 실패(exit 3)다. 한 프로필에 하나만 둔다.
+    목록 파일은 UTF-8, 한 줄에 금지어 하나(앞뒤 공백 제거, 빈 줄·`#` 줄 무시), 고정 문자열·NFC 정규화 뒤 대소문자 무시 부분 일치(NFD 한글 파일명도 걸린다), 금지어는 2자 이상,
+    유효 금지어 0개면 적재 실패다. `profiles/` 안에서 프로필 자리(`<owner>/<repo>.json`)가 아닌 파일은 이 조정이 가리키는 목록만 받는다.
+    검사기는 `deny-terms.sh`(결정론, LLM 없음)다 — commit: HEAD 대 인덱스의 추가 줄·추가된 경로·`--msg-file`, pr: base..HEAD 의 추가 줄·
+    추가된 경로·커밋 메시지·`--body-file`. 내용은 `.gitattributes`(`-diff`·`binary`)와 무관하게 `--text` 로 보고, 추가 줄에 NUL 이 든 파일
+    (바이너리·UTF-16 등 검사할 수 없는 내용)은 `where: binary`(term 없음) 지적으로 막는다. 분류는 결과를 `denyTerms` 에 싣고(조정이 없으면 키가 없다),
+    prepare 가 `HITS`·`SCAN_ERROR` 를 모든 mode 에서 `action=precheck-failed` 로 막는다. **끌 수 없다** — 사전 검사 스위치
+    (`--no-precheck`·`PF_PRECHECK=0`)의 대상이 아니다. 기록(`receipt.sh record`, 단축 경로 포함)은 프로필을 다시 읽어 같은 대상으로
+    다시 검사한다(`deny-terms-hit`·`deny-terms-scan-error`·`deny-terms-mismatch`).
+    **출력은 줄 번호뿐이다** — 검사기·분류·prepare·기록·관측 로그 어디에도 금지어나 일치한 줄 내용을 싣지 않는다. 위치(파일:줄·커밋 sha7·
+    body·msg)와 목록 파일의 줄 번호만 싣고, 경로에 금지어가 들어 있으면 그 자리를 `⟨줄 번호⟩` 로 가린다. 프로필 출력의 조정 항목에는
+    목록 경로(`termsFile`·`termsPath`)·`termsSha256`·`termCount` 만 더한다.
 - test-runner 실행 방식을 고르는 키는 없다(2026-12-02 `testsMode` 를 없앴다 — `DECISIONS.md` 「에이전트 모드 스위치 제거」).
   `testsMode` 가 남은 프로필은 적재 실패(exit 3, `testsMode 는 없어진 키다`)다 — 키를 지운다.
 - 프로필 파일 하나라도 형식이 틀리면 어느 레포도 분류하지 않는다(exit 3, `프로필 적재 실패`).

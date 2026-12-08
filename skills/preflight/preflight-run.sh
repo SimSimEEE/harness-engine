@@ -13,7 +13,8 @@
 #   stdout(JSON 한 줄):
 #     {"action":"recorded","via":"fast-path","repo","mode":"commit","selected":[],"summary":[…],"next":<커밋 명령 안내>}
 #     {"action":"precheck-failed","round","failed":[{lane,rule,summary,fix?,symbol?}],"findingIds","recurrence","priorFile","selected","summary","next"}
-#       PR·all 사전 검사(precheck_gate — 형식 검사기 blocking · 계획 QA 기록 0건)에 걸렸다. 워크플로·run-tests 를 내지 않는다.
+#       PR·all 사전 검사(precheck_gate — 형식 검사기 blocking · 계획 QA 기록 0건) 또는 모든 mode 의 금지어 검사(프로필 deny-terms,
+#       끌 수 없다)에 걸렸다. 단축 경로 기록·워크플로·run-tests 를 내지 않는다.
 #     {"action":"workflow","scriptPath":<preflight.js>,"args":{repo,mode,round,classificationScript,classificationSha256,
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
 #     PR 게이트가 커밋 게이트의 code-reviewer PASS 를 재사용하면 args.reviewReuse {nonce, forRunNonce, receipt} 가 더해진다(review_gate —
@@ -572,13 +573,6 @@ sys.stdout.buffer.write(b + b'\n')
 PY
 }
 
-if pf_fast_eligible "$mode" ${cls_args[@]+"${cls_args[@]}"} \
-   && python3 -c 'import json,sys; sys.exit(bool(json.load(open(sys.argv[1]))["selected"]))' "$tmp/plan.json"; then
-    pf_fast_record "$top" "$tmp/cls.json" "$tmp/lanes.json" >&2; rc=$?
-    [ "$rc" = 0 ] || { echo "단축 경로 기록 거부(rc=$rc) — 위 사유를 보고 고친 뒤 다시 돌려라" >&2; exit "$rc"; }
-    emit action=recorded "repo=$top"
-    exit $?
-fi
 
 # PR 사전 검사 — 결정론으로 판정되는 blocking 을 워크플로·run-tests 앞에서 잡는다(PR·all 만). 근거는 DECISIONS.md 2026-12-07
 #  「PR 게이트 사전 검사」. 검사는 둘이고 각각 워크플로 lane 과 같은 판정이다:
@@ -587,11 +581,14 @@ fi
 #             tracer 프롬프트가 기록을 세는 규칙과 같다. 기록이 있으면 항목 일부만 덮어도 tracer 에 둔다.
 #  실패면 stdout 에 precheck-failed 한 줄을 쓴다(tests-failed 와 같은 모양). 통과·건너뜀은 stdout 이 비고 지금 경로 그대로다.
 #  검사기를 돌리지 못하면 막지 않는다 — 같은 검사를 워크플로 lane 이 한다. 결과는 관측 로그 event precheck 로 남긴다(판정에 쓰지 않는다).
-#  PF_PRECHECK=0 이면 전부 건너뛴다. --no-precheck=<format|plan-qa,…> 는 그 검사만 건너뛴다 — 건너뛴 판정은 워크플로 lane 이 지금처럼 낸다.
+#  PF_PRECHECK=0 이면 둘 다 건너뛴다. --no-precheck=<format|plan-qa,…> 는 그 검사만 건너뛴다 — 건너뛴 판정은 워크플로 lane 이 지금처럼 낸다.
+# 금지어 검사(deny-terms) — 분류의 denyTerms(프로필 deny-terms 조정의 결정론 검사)가 HITS·SCAN_ERROR 면 **모든 mode** 에서 precheck-failed 다.
+#  사전 검사 스위치(PF_PRECHECK·--no-precheck)의 대상이 아니다 — 끌 수 없다. 아홉째 인자 scope 가 deny 면(commit 모드) 이 검사만 한다.
+#  지적에는 위치(파일:줄·커밋 sha7·body·msg)와 목록 파일의 줄 번호만 싣는다 — 금지어도 줄 내용도 싣지 않는다. 로그에는 rule 이름만 남는다.
 precheck_gate() {
     CHK="$P/pr-format-check.sh" PFRUN="$P/preflight-run.sh" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
 import json, os, re, shlex, subprocess, sys, tempfile, time
-top, clsf, mode, body, skip, rnd, priorf, pass_args = sys.argv[1:9]
+top, clsf, mode, body, skip, rnd, priorf, pass_args, scope = sys.argv[1:10]
 cls = json.load(open(clsf))
 skip = set(x for x in skip.split(',') if x)
 sel = cls.get('selected') or {}
@@ -608,12 +605,48 @@ def log(outcome, rules, ran, skipped, **kw):
     except Exception:
         pass
 
-if os.environ.get('PF_PRECHECK', '1') == '0':
-    log('skipped', [], [], ['format', 'plan-qa'], reason='PF_PRECHECK=0')
-    sys.exit(0)
+# (0) 금지어 — 스위치와 무관하게 먼저 본다.
+dt = cls.get('denyTerms') if isinstance(cls.get('denyTerms'), dict) else None
+dt_failed, dt_ids = [], []
+if dt is not None and dt.get('status') != 'CLEAN':
+    def _loc(h):
+        w = h.get('where')
+        if w == 'binary':
+            return f"binary {h.get('file')} (검사할 수 없는 내용(NUL 포함) — 텍스트(UTF-8)로 바꾸거나 이 레포에 넣지 않는다)"
+        at = (f"{h.get('file')}:{h.get('line')}" if w == 'line' else h.get('file') if w == 'path'
+              else f"{h.get('commit')}:{h.get('line')}" if w == 'commit-msg' else f"{w}:{h.get('line')}")
+        return f"{w} {at} (목록 {h.get('term')}번째 줄)"
+    hits = [h for h in (dt.get('hits') or []) if isinstance(h, dict)]
+    if dt.get('status') == 'HITS' and hits:
+        more = (dt.get('hitsTruncated') or 0) + max(0, len(hits) - 20)
+        dt_failed.append({'lane': 'deny-terms', 'rule': 'deny-terms/hit', 'symbol': '',
+                          'summary': f"프로필 {dt.get('file')}({dt.get('adjustment')})의 금지어가 변경에 들어갔다 — {len(hits) + (dt.get('hitsTruncated') or 0)}곳: "
+                                     + '; '.join(_loc(h) for h in hits[:20]) + (f' 외 {more}곳' if more else ''),
+                          'fix': '그 자리에서 금지어를 지우거나 일반 명칭으로 바꾼 뒤 스테이징해라(커밋 메시지·PR 본문이면 초안을 고친다). '
+                                 '목록은 프로필이 가리키는 파일이고 이 검사는 끌 수 없다'})
+        dt_ids = list(dict.fromkeys(
+            f"deny-terms:hit#binary:{h.get('file')}" if h.get('where') == 'binary' else
+            f"deny-terms:hit#{h.get('where')}:{h.get('file') or h.get('commit') or ''}:{h.get('line') if h.get('line') is not None else ''}:{h.get('term')}"
+            for h in hits))
+    else:
+        dt_failed.append({'lane': 'deny-terms', 'rule': 'deny-terms/scan-error', 'symbol': '',
+                          'summary': f"프로필 {dt.get('file')}({dt.get('adjustment')})의 금지어 검사를 끝내지 못했다 — {dt.get('reason') or dt.get('status')}",
+                          'fix': '사유(목록 파일·범위·--body-file/--msg-file 경로)를 고친 뒤 다시 돌려라. 판정이 서지 않으면 막는다'})
+        dt_ids = ['deny-terms:scan-error']
 
-ran, skipped, failed, errors = [], sorted(skip), [], []
+ran, skipped, failed, errors = (['deny-terms'] if dt is not None else []), sorted(skip), list(dt_failed), []
 adv_rules = set()
+
+if scope == 'deny' or os.environ.get('PF_PRECHECK', '1') == '0':
+    if not failed:
+        if scope != 'deny':
+            log('skipped', [], ran, ['format', 'plan-qa'], reason='PF_PRECHECK=0')
+        elif dt is not None:
+            log('pass', [], ran, [])
+        sys.exit(0)
+    if scope != 'deny':
+        skipped = ['format', 'plan-qa']
+    skip = {'format', 'plan-qa'}
 
 # (a) 형식 — 검사기 명령은 preflight.js 의 pr-quality 프롬프트와 같은 인자다(repo · laneMeta base · prBodyFile).
 if 'format' not in skip and 'pr-quality' in sel:
@@ -665,7 +698,7 @@ if not failed:
 def fid(f):
     sym = re.sub(r'[^a-z0-9_$-]', '', f['symbol'].lower())
     return f"{f['lane']}:{f['rule']}" + (f'#{sym}' if sym else '')
-ids = list(dict.fromkeys(fid(f) for f in failed))
+ids = list(dict.fromkeys(dt_ids + [fid(f) for f in failed if f['lane'] != 'deny-terms']))
 try:
     prior = [k for k in json.load(open(priorf)) if isinstance(k, str) and k.find(':') > 0] if priorf else []
 except (OSError, ValueError, TypeError):
@@ -683,6 +716,8 @@ def seen(k):
     if lane == 'pr-quality':
         r = i.split('#')[0].split('@')[0]
         return r in fmt_rules and r not in adv_rules
+    if lane == 'deny-terms':
+        return 'deny-terms' in ran
     return 'plan-qa' in ran and k == 'requirements-tracer:qa-records-missing'
 cur = set(ids)
 gone = [k for k in prior if k not in cur]
@@ -715,12 +750,14 @@ except UnicodeEncodeError:
 sys.stdout.buffer.write(b + b'\n')
 PY
 }
-if [ "$mode" != commit ]; then
-    precheck_gate "$top" "$tmp/cls.json" "$mode" "$body" "$no_pre" "$round" "${prior:+$tmp/prior.json}" \
-        "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"} ${pre_args[@]+"${pre_args[@]}"})" \
-        > "$tmp/precheck.json" || { echo "사전 검사를 실행하지 못했다 — args 를 만들지 않는다" >&2; exit 1; }
-    if [ -s "$tmp/precheck.json" ]; then
-        python3 - "$tmp/precheck.json" "$tmp/plan.json" <<'PY'
+# 사전 검사는 단축 경로 기록·run-tests·workflow 보다 **먼저** 돈다. commit 모드는 금지어 검사(deny-terms)만, PR·all 은 셋 다다.
+#  금지어 검사는 PF_PRECHECK=0·--no-precheck 로 끌 수 없다(DECISIONS.md 「프로필 조정 deny-terms — 공개 레포 금지어 검사」).
+precheck_gate "$top" "$tmp/cls.json" "$mode" "$body" "$no_pre" "$round" "${prior:+$tmp/prior.json}" \
+    "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"} ${pre_args[@]+"${pre_args[@]}"})" \
+    "$([ "$mode" = commit ] && echo deny || echo all)" \
+    > "$tmp/precheck.json" || { echo "사전 검사를 실행하지 못했다 — args 를 만들지 않는다" >&2; exit 1; }
+if [ -s "$tmp/precheck.json" ]; then
+    python3 - "$tmp/precheck.json" "$tmp/plan.json" <<'PY'
 import json, sys
 o = json.load(open(sys.argv[1])); p = json.load(open(sys.argv[2]))
 nxt = o.pop('next')
@@ -731,8 +768,15 @@ except UnicodeEncodeError:
     b = json.dumps(o, ensure_ascii=True).encode('ascii')
 sys.stdout.buffer.write(b + b'\n')
 PY
-        exit $?
-    fi
+    exit $?
+fi
+
+if pf_fast_eligible "$mode" ${cls_args[@]+"${cls_args[@]}"} \
+   && python3 -c 'import json,sys; sys.exit(bool(json.load(open(sys.argv[1]))["selected"]))' "$tmp/plan.json"; then
+    pf_fast_record "$top" "$tmp/cls.json" "$tmp/lanes.json" >&2; rc=$?
+    [ "$rc" = 0 ] || { echo "단축 경로 기록 거부(rc=$rc) — 위 사유를 보고 고친 뒤 다시 돌려라" >&2; exit "$rc"; }
+    emit action=recorded "repo=$top"
+    exit $?
 fi
 
 # 커밋 게이트 리뷰 결과 재사용 판정 — 조건은 tests-evidence.py review_reuse_check 하나이고(CONTRACT: review-reuse-is-one-function) 기록 단계가

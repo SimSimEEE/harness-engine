@@ -117,6 +117,7 @@ record)
     VIA="${PF_RECORD_VIA:-}" OPT_B64="$_opt_b64" OPT_SHA="$_opt_sha" OPT_MARKER="$_opt_marker" LANES_B64="$lanes_b64" LANES_SHA="$lanes_sha" \
     TMARKER="$tmarker" POS_LANES="${4:-}" POS_TRANSCRIPTS="$transcripts" SECRET_SCAN_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/secret-scan.sh" \
     CLASSIFY_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/classify.sh" \
+    DENY_TERMS_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deny-terms.sh" \
     TESTS_EVIDENCE_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tests-evidence.py" \
     PF_CATS="$(pf_category_roots)" python3 - <<'PY'
 import json, os, re, subprocess, sys
@@ -559,6 +560,65 @@ if _cat_now.get('category') != _cat_decl:
     print("  분류 artifact 가 바뀌었다 — 카테고리 이름은 시크릿 검사 모드·관례 lane 을 정한다. classify.sh 부터 게이트를 다시 돌려라.")
     _log('record', 'refused', reason='category-mismatch', declared=_cat_decl, rejudged=_cat_now.get('category'))
     sys.exit(1)
+
+# CONTRACT: deny-terms-recheck-at-record
+# 프로필 deny-terms 조정(금지어 검사)은 분류 artifact 의 denyTerms 를 믿지 않는다 — status 를 CLEAN 으로 고치거나 키를 지우면 그만이다.
+# 프로필은 위 카테고리 재판정이 **다시 읽은 것**(classify.sh 같은 적재기 — 엔진·오버레이 profiles/, 목록 파일 검증 포함)을 쓴다.
+# 이번 기록 모드(pr: pr · commit: commit, all 분류면 둘 다)가 든 deny-terms 조정이 있으면 같은 대상으로 deny-terms.sh 를 다시 돌린다 —
+# 커밋 모드는 HEAD 대 지금 인덱스(index-changed 가 분류의 인덱스와 같음을 보장), PR 모드는 base 를 다시 해석한 merge-base..HEAD 에
+# 분류 denyTerms 의 bodyFile(있으면)을 더한다. 커밋 메시지 초안은 기록 시점에 없을 수 있어 prepare 의 사전 검사만 본다.
+#  - 분류에 denyTerms 가 없거나 termsSha256 이 다시 읽은 목록과 다르면 `deny-terms-mismatch`.
+#  - 재검사가 HITS 면 `deny-terms-hit`, SCAN_ERROR(실행 실패 포함)면 `deny-terms-scan-error`.
+# 단축 경로(via fast-path) 기록도 여기를 지난다. 출력·로그에는 위치와 목록 줄 번호만 싣는다 — 금지어는 싣지 않는다.
+_dt_prof = _cat_now.get('profile') if isinstance(_cat_now.get('profile'), dict) else None
+_dt_want = {'commit', 'pr'} if (os.environ.get('KIND') != 'pr' and classify.get('mode') == 'all') else {'pr' if os.environ.get('KIND') == 'pr' else 'commit'}
+_dt_adj = next((a for a in ((_dt_prof or {}).get('adjustments') or [])
+                if isinstance(a, dict) and a.get('kind') == 'deny-terms' and _dt_want & set(a.get('modes') or [])), None)
+if _dt_adj is not None:
+    _dt_decl = classify.get('denyTerms') if isinstance(classify.get('denyTerms'), dict) else None
+    # 레포 루트를 넘긴다 — record 는 하위 디렉터리에서도 불린다(dir=${3:-$PWD}).
+    _dt_argv = ['bash', os.environ['DENY_TERMS_TOOL'], os.environ.get('REPO_TOP') or os.environ['DIR'], 'pr' if os.environ.get('KIND') == 'pr' else 'commit',
+                '--terms', str(_dt_adj.get('termsPath') or '')]
+    if os.environ.get('KIND') == 'pr' and _dt_decl and isinstance(_dt_decl.get('bodyFile'), str) and _dt_decl['bodyFile']:
+        _dt_argv += ['--body-file', _dt_decl['bodyFile']]
+    try:
+        _dt_p = subprocess.run(_dt_argv, capture_output=True, text=True, timeout=120)
+        _dt_now = json.loads(_dt_p.stdout) if _dt_p.returncode == 0 else None
+    except Exception:
+        _dt_now = None
+    if not isinstance(_dt_now, dict) or _dt_now.get('status') not in ('CLEAN', 'HITS', 'SCAN_ERROR'):
+        _dt_now = {'status': 'SCAN_ERROR', 'reason': 'deny-terms.sh 재실행 실패', 'hits': [], 'termsSha256': None}
+    _dt_where = lambda h: (f"binary {h.get('file')} (검사할 수 없는 내용(NUL 포함) — 텍스트(UTF-8)로 바꾸거나 이 레포에 넣지 않는다)"
+                           if h.get('where') == 'binary' else
+                           f"{h.get('where')} " + (f"{h.get('file')}:{h.get('line')}" if h.get('where') == 'line'
+                           else str(h.get('file')) if h.get('where') == 'path'
+                           else f"{h.get('commit')}:{h.get('line')}" if h.get('where') == 'commit-msg'
+                           else f"{h.get('where')}:{h.get('line')}") + f" (목록 {h.get('term')}번째 줄)")
+    if _dt_now['status'] == 'HITS':
+        _dt_hits = [h for h in (_dt_now.get('hits') or []) if isinstance(h, dict)]
+        print(f"게이트 기록 거부 — 프로필 {_dt_prof.get('path')} 의 금지어({_dt_adj.get('id')}, 목록 {_dt_adj.get('termsFile')})가 변경에 들어갔다")
+        for _h in _dt_hits[:20]: print(f"    {_disp(_dt_where(_h))}")
+        if len(_dt_hits) > 20: print(f"    … 외 {len(_dt_hits) - 20}곳")
+        print("  그 자리에서 금지어를 지우거나 일반 명칭으로 바꾼 뒤 스테이징하고 classify.sh 부터 게이트를 다시 돌려라. 이 검사는 끌 수 없다.")
+        _log('record', 'refused', reason='deny-terms-hit', adjustment=_dt_adj.get('id'), hits=len(_dt_hits) + (_dt_now.get('hitsTruncated') or 0),
+             declared=(_dt_decl or {}).get('status'))
+        sys.exit(1)
+    if _dt_now['status'] == 'SCAN_ERROR':
+        print(f"게이트 기록 거부 — 프로필 {_dt_prof.get('path')} 의 금지어 검사를 다시 돌리지 못했다({_dt_adj.get('id')})")
+        print(f"    {_disp(str(_dt_now.get('reason') or ''))}")
+        print("  판정이 서지 않으면 기록하지 않는다. 사유를 고친 뒤 classify.sh 부터 게이트를 다시 돌려라.")
+        _log('record', 'refused', reason='deny-terms-scan-error', adjustment=_dt_adj.get('id'), declared=(_dt_decl or {}).get('status'))
+        sys.exit(1)
+    if _dt_decl is None or _dt_decl.get('termsSha256') != _dt_now.get('termsSha256') or _dt_decl.get('adjustment') != _dt_adj.get('id'):
+        print(f"게이트 기록 거부 — 분류 artifact 의 금지어 검사가 프로필과 맞지 않는다 ({_dt_prof.get('path')} {_dt_adj.get('id')})")
+        print("    " + ('분류에 denyTerms 가 없다' if _dt_decl is None else
+                       f"termsSha256: 분류 {str(_dt_decl.get('termsSha256'))[:12]} != 지금 {str(_dt_now.get('termsSha256'))[:12]}"
+                       if _dt_decl.get('termsSha256') != _dt_now.get('termsSha256') else
+                       f"adjustment: 분류 {_dt_decl.get('adjustment')!r} != 지금 {_dt_adj.get('id')!r}"))
+        print("  분류 뒤 목록 파일이 바뀌었거나 artifact 를 고친 것이다. classify.sh 부터 게이트를 다시 돌려라.")
+        _log('record', 'refused', reason='deny-terms-mismatch', adjustment=_dt_adj.get('id'),
+             detail=('missing' if _dt_decl is None else 'terms-sha' if _dt_decl.get('termsSha256') != _dt_now.get('termsSha256') else 'adjustment'))
+        sys.exit(1)
 
 # CONTRACT: secret-scan-recheck-at-record
 # secret-scanner 를 건너뛸지는 분류의 결정론 스캔(secretScan)이 정한다. 분류 artifact 는 고칠 수 있으므로

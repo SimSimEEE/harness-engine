@@ -28,6 +28,10 @@
    `category` 와 다르다(`declared`·`rejudged`),
    `category-unresolved` — 기록 단계의 카테고리 재판정이 끝나지 못했다(`detail`: `overlap` 겹침 · `load-failed` 적재 실패 ·
    `profile` 프로필 적재 실패·신호 불일치 · `error` 실행 실패),
+   `deny-terms-hit` — 기록 단계가 프로필을 다시 읽어 같은 대상으로 돌린 금지어 검사(`deny-terms.sh`)가 HITS 다(`adjustment`·`hits` 수, 금지어 없음),
+   `deny-terms-scan-error` — 그 재검사를 끝내지 못했다,
+   `deny-terms-mismatch` — 프로필에 이 모드의 `deny-terms` 조정이 있는데 분류에 `denyTerms` 가 없거나 `termsSha256`·조정 id 가 다르다
+   (`detail`: `missing` · `terms-sha` · `adjustment`),
    `fast-path-not-empty` — 단축 경로(`via: fast-path`) 기록인데 분류의 필수 lane 이 있거나 실행 결과를 보고했다,
    `via-unknown` — 모르는 기록 경로 표시(`workflow` 를 표식 없이 붙인 경우 포함),
    `lanes-digest-mismatch` — 기록 에이전트 프롬프트의 `pf-record-lanes=` 줄(또는 `--lanes-b64`)의 디코드 바이트가

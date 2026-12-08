@@ -24,14 +24,15 @@
 #   meta-test/gate-token-measure.sh           게이트 1회당 하위 에이전트 토큰 측정(관측 도구) — 판별·중복 제거·구간·mode·정본 label 집합
 #   meta-test/review-reuse.sh                 커밋 게이트 리뷰 결과를 PR 게이트가 재사용 — 사이드카·리뷰 키·조건·기록 재계산·스위치·적중 집계(tests-wire.sh 다음)
 #   meta-test/lane-value-measure.sh           lane 별 실적 측정(관측 도구) — 판별·구간·result 두 형식·스킵 제외·blocking 집계·--tokens
-#   meta-test/pr-precheck.sh                  PR 사전 검사 — 형식 검사기 blocking·계획 QA 기록 누락을 워크플로 앞에서 precheck-failed 로(맨 끝)
+#   meta-test/pr-precheck.sh                  PR 사전 검사 — 형식 검사기 blocking·계획 QA 기록 누락을 워크플로 앞에서 precheck-failed 로
+#   meta-test/deny-terms.sh                   프로필 조정 deny-terms — 금지어 목록 적재·검사기·prepare(끌 수 없다)·기록 재검사(맨 끝)
 #   <오버레이>/meta-test.d/*.sh                오버레이 레포의 추가 스위트 — 이름 순, 맨 마지막
 # 새 단언은 그 규칙이 사는 파일에 넣는다. meta-test/ 에 위 목록 밖의 .sh 를 두면 아무것도 돌리기 전에 멈춘다.
 set -uo pipefail
 
 # 스크립트가 중간에 cd 하므로 **시작 시점에** 절대경로를 잡는다.
 MT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh tests-evidence.sh tests-wire.sh plan-tests.sh tests-reuse.sh gate-token-measure.sh lane-value-measure.sh review-reuse.sh pr-precheck.sh)
+_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh tests-evidence.sh tests-wire.sh plan-tests.sh tests-reuse.sh gate-token-measure.sh lane-value-measure.sh review-reuse.sh pr-precheck.sh deny-terms.sh)
 for _f in "$MT_DIR"/meta-test/*.sh; do
     case " ${_mt_engine[*]} " in *" ${_f##*/} "*) ;; *) echo "meta-test: 목록에 없는 파일 — 드라이버에 넣거나 지워라: $_f" >&2; exit 2 ;; esac
 done
@@ -50,7 +51,7 @@ if [ -n "$MT_OVERLAY" ] && [ -f "$MT_OVERLAY/categories/categories.json" ]; then
         [ -f "$MT_OVERLAY/categories/$_c/meta-test.sh" ] && MT_FILES+=("$MT_OVERLAY/categories/$_c/meta-test.sh")
     done <<< "$_mt_ocats"
 fi
-MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh" "$MT_DIR/meta-test/tests-evidence.sh" "$MT_DIR/meta-test/tests-wire.sh" "$MT_DIR/meta-test/plan-tests.sh" "$MT_DIR/meta-test/tests-reuse.sh" "$MT_DIR/meta-test/gate-token-measure.sh" "$MT_DIR/meta-test/lane-value-measure.sh" "$MT_DIR/meta-test/review-reuse.sh" "$MT_DIR/meta-test/pr-precheck.sh")
+MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh" "$MT_DIR/meta-test/tests-evidence.sh" "$MT_DIR/meta-test/tests-wire.sh" "$MT_DIR/meta-test/plan-tests.sh" "$MT_DIR/meta-test/tests-reuse.sh" "$MT_DIR/meta-test/gate-token-measure.sh" "$MT_DIR/meta-test/lane-value-measure.sh" "$MT_DIR/meta-test/review-reuse.sh" "$MT_DIR/meta-test/pr-precheck.sh" "$MT_DIR/meta-test/deny-terms.sh")
 if [ -n "$MT_OVERLAY" ] && [ -d "$MT_OVERLAY/meta-test.d" ]; then
     for _f in "$MT_OVERLAY"/meta-test.d/*.sh; do [ -f "$_f" ] && MT_FILES+=("$_f"); done
 fi

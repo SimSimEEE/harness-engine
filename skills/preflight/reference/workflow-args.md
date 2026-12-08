@@ -15,6 +15,10 @@ PR·all 게이트 prepare 는 run-tests·workflow 행동을 내기 전에 두 �
 
 
 - 검사기를 돌리지 못하면 막지 않는다(같은 검사를 워크플로 lane 이 한다). 결과는 관측 로그에 `event: precheck`(outcome pass·failed·skipped, rules)로 남는다.
+- 금지어 검사(`deny-terms`, 프로필 조정)는 이 두 검사와 별개로 **모든 mode** 에서 먼저 본다 — 분류의 `denyTerms.status` 가 `HITS`·`SCAN_ERROR` 면
+  `precheck-failed`(rule `deny-terms/hit`·`deny-terms/scan-error`, findingIds `deny-terms:hit#<where>:<파일|sha7>:<줄>:<목록 줄 번호>`·
+  `deny-terms:scan-error`)다. `--no-precheck`·`PF_PRECHECK=0` 으로 끌 수 없고, 판정 불능(SCAN_ERROR)도 막는다. 로그 `rules` 에는 rule 이름만 남는다.
+  commit 모드는 이 검사만 돌고, 조정이 없으면 로그 줄도 없다.
 
 ## 분류 파일과 gate-args
 
