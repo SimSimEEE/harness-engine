@@ -10,6 +10,30 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### 모델 이름의 등급 전환·Claude Code 참조 단언은 어댑터 경계 작업과 함께 한다
+위치: `agents/*.md` 프런트매터 `model:` · `skills/preflight/preflight.js` · `install.sh`.
+
+에이전트 정의의 모델 값을 등급(상·중·하)으로 바꾸고, 엔진 코어에 Claude Code 참조가 없다는 단언을 넣는 안이 있었다. 지금은 하지 않는다.
+
+```bash
+$ grep -h '^model:' agents/*.md | sort | uniq -c
+   3 model: haiku
+   6 model: opus
+   5 model: sonnet
+$ for p in '\.claude' 'agent-\*\.jsonl' 'Workflow'; do git grep -l -E "$p" -- skills/preflight hooks ':!skills/preflight/meta-test*' ':!*.md' | wc -l; done
+      15
+       2
+       5
+```
+
+- 모델 값은 이미 별칭뿐이다. 별칭은 Claude Code 가 현재 세대 모델로 풀어 주므로 세대 교체에는 지금도 따라간다.
+  실제로 돈 모델 ID 는 영수증 `procedure.runtime.laneModels` 에 남는다(2026-12-08).
+- `model:` 은 Claude Code 가 직접 읽는다. 등급으로 바꾸려면 설치 때 실제 모델로 바꿔 쓰는 단계가 필요하다.
+  `--link` 설치는 심링크라 그 단계를 넣을 수 없다 — 설치 방식부터 바뀐다.
+- "참조가 없다"는 단언은 지금 넣으면 바로 실패한다 — 위 셈의 파일들이 아직 참조한다. 참조를 어댑터 뒤로 모은 뒤에야 지킬 수 있다.
+
+→ 여는 조건: 실행·증거·차단을 어댑터로 모으는 작업을 시작할 때 같은 PR 묶음에서 연다.
+
 ### 전사 증거 0건 감시 장치는 아직 만들지 않는다 — 연속 거부가 생기면 연다
 위치: `skills/preflight/receipt.sh` record 의 전사 검사 · 관측 로그 `record` 이벤트.
 
