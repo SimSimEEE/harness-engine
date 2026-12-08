@@ -10,6 +10,74 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### 금지어 검사가 NUL 없는 비UTF-8 내용을 통과시킨다
+위치: `skills/preflight/deny-terms.sh` 추가 줄 검사 (`binary` 판정 바로 아래).
+
+추가 줄은 UTF-8 로 풀고(`surrogateescape`) NUL 이 있을 때만 검사할 수 없는 내용으로 막는다. EUC-KR 처럼 NUL 이 없는
+비UTF-8 내용은 풀리지 않은 바이트가 그대로 비교돼, 그 안의 한글 금지어가 일치하지 않고 `CLEAN` 이 된다.
+`DECISIONS.md` 2026-12-08 항목의 한계에도 아직 없다.
+
+```bash
+$ DT=$PWD/skills/preflight/deny-terms.sh; cd "$(mktemp -d)"; printf '도깨비\n' > t.txt
+$ git init -q r && cd r && git commit -q --allow-empty -m init
+$ printf '도깨비 메모\n' | iconv -f UTF-8 -t EUC-KR > euc.txt; git add euc.txt
+$ bash "$DT" . commit --terms ../t.txt | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["status"],len(d["hits"]))'
+CLEAN 0
+$ printf '도깨비 메모\n' > utf.txt; git add utf.txt   # 대조: 같은 줄을 UTF-8 로
+$ bash "$DT" . commit --terms ../t.txt | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["status"],len(d["hits"]))'
+HITS 1
+```
+
+→ 닫는 방법: 추가 줄을 엄격한 UTF-8 로 풀어 실패하면 `binary` 와 같이 막는다(새 `where` 를 둘지, `binary` 에 넣을지는 그때 정한다).
+→ 먼저 셀 지표: 프로필이 붙은 레포의 추적 파일 중 UTF-8 로 풀리지 않는 파일 수 — 0이 아니면 막는 순간 정상 커밋이 막힌다.
+
+### PR 범위는 최종 차이만 봐서 중간 커밋에 넣었다 지운 줄을 못 본다
+위치: `skills/preflight/deny-terms.sh` 추가 줄 검사 (`diff <from> HEAD`).
+
+PR 모드는 `--from..HEAD` 의 최종 차이만 본다. 한 커밋에서 금지어 줄을 넣고 다음 커밋에서 지우면 차이에 남지 않아 `CLEAN` 이지만,
+머지 커밋으로 합치면 그 줄은 공개 이력에 그대로 남는다. 커밋 게이트를 거친 커밋이면 넣는 커밋에서 이미 막히므로,
+샐 수 있는 것은 게이트 밖에서 만든 커밋(우회 사유 커밋·리베이스로 다시 쓴 커밋·다른 사람의 커밋)이다.
+
+```bash
+$ # 위 임시 레포에서 이어서. 커밋은 한 호출에 하나씩.
+$ git commit -q -m base; B=$(git rev-parse HEAD); printf 'zorblat\n' > ../t.txt
+$ echo 'zorblat here' > a.txt; git add a.txt
+$ git commit -q -m 'add a'
+$ echo 'clean' > a.txt; git add a.txt
+$ git commit -q -m 'fix a'
+$ bash "$DT" . pr --terms ../t.txt --from "$B" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["status"],len(d["hits"]))'
+CLEAN 0
+$ git log -p "$B"..HEAD | grep -c '^+zorblat'
+1
+```
+
+→ 닫는 방법: PR 모드에서 범위의 커밋마다(`git log -p --text <from>..HEAD`) 추가 줄을 본다. 비용은 범위 커밋 수에 비례한다.
+→ 먼저 셀 지표: 프로필이 붙은 레포의 머지된 PR 중 커밋 게이트 기록이 없는 커밋이 든 PR 수 — 0이면 지금 구조로 충분하다.
+
+### `all` 모드의 준비 단계 금지어 검사는 커밋 범위만 본다
+위치: `skills/preflight/classify.sh` `_deny_terms()`.
+
+주석은 "all 은 commit·pr 둘 다" 라고 적지만, `all` 이면 검사기를 `commit` 으로 한 번 부른다 — 스테이징된 인덱스와 초안만 보고
+PR 범위(이미 만든 커밋·그 메시지)는 보지 않는다. 기록 단계가 `pr` 로 다시 검사하므로 막히긴 하지만, 그만큼 테스트·워크플로를
+다 돈 뒤에 막힌다. 우회가 아니라 비용과 문서 표현의 문제다.
+
+```bash
+grep -n "else 'commit', '--terms'" skills/preflight/classify.sh
+```
+
+→ 닫는 방법: `all` 이면 `pr` 범위로도 한 번 더 부르고 두 결과를 합치거나, 주석·`SKILL.md` 의 "모든 모드" 를 "준비 단계는 커밋 범위, 기록 단계는 PR 범위" 로 고친다.
+→ 먼저 셀 지표: 프로필이 붙은 레포에서 `all` 모드 실행 수. 관측 로그 `record` 이벤트에는 모드가 `commit`·`pr` 로만 남아 지금은 셀 수 없다.
+
+### 금지어 검사기 주석 둘이 수정 경위를 담고 있다
+위치: `skills/preflight/deny-terms.sh` `norm()` 위 · 레포 루트 해석 위.
+
+"일치하지 않던 것을 막는다", "하위 디렉터리에서 부르면 내용이 비어 CLEAN 이 됐다" 는 고치기 전 동작의 경위다.
+무엇을 하는지(NFC 뒤 casefold, 루트 기준)만 남기고 경위는 커밋 메시지 몫이다.
+
+```bash
+grep -n '않던 것을 막는다\|CLEAN 이 됐다' skills/preflight/deny-terms.sh
+```
+
 ### 모델 이름의 등급 전환·Claude Code 참조 단언은 어댑터 경계 작업과 함께 한다
 위치: `agents/*.md` 프런트매터 `model:` · `skills/preflight/preflight.js` · `install.sh`.
 
