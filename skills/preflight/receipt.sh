@@ -781,6 +781,7 @@ def _scan_transcripts(d):
         # lane 귀속은 **수락된 출력**에만 근거한다. 거절된 호출의 lane 을 받으면 baseline 이
         # lane="test-runner" 로 거절당한 전사의 도구호출이 test-runner 증거에 합산돼
         # no-lane-evidence 가 우회된다. 수락된 것이 하나도 없으면 이 전사는 귀속하지 않는다.
+        vers = set(); mods = set()   # 관측 전용 — Claude Code 버전·assistant 모델 ID (판정에 쓰지 않는다)
         cmds = {}      # tool_use_id → 실행한 명령 — 회귀 명령이 실제로 돌았는지 기록 단계가 본다
         cand = {}      # tool_use_id → (timestamp, verdict)
         rejected = set()
@@ -790,6 +791,11 @@ def _scan_transcripts(d):
             try: rec = json.loads(line)
             except Exception: continue
             ts = rec.get('timestamp')
+            _v0 = rec.get('version')
+            if isinstance(_v0, str) and _v0: vers.add(_v0)
+            _m0 = rec.get('message')
+            if isinstance(_m0, dict) and _m0.get('role') == 'assistant' and isinstance(_m0.get('model'), str) and _m0['model']:
+                mods.add(_m0['model'])
             content = (rec.get('message') or {}).get('content')
             if not isinstance(content, list): continue
             for b in content:
@@ -844,7 +850,8 @@ def _scan_transcripts(d):
         reported_at, reported, lane, output = (max(accepted, key=lambda x: (x[0], _RANK.get(x[1], 0)))
                                                if accepted else ('', None, None, None))
         if lane:
-            e = out.setdefault(lane, {'calls': 0, 'errors': 0, 'live': 0, 'originReads': 0, 'first': None, 'last': None, 'reported': None, 'reportedAt': '', 'cmds': []})
+            e = out.setdefault(lane, {'calls': 0, 'errors': 0, 'live': 0, 'originReads': 0, 'first': None, 'last': None, 'reported': None, 'reportedAt': '', 'cmds': [], '_versions': set(), '_models': set()})
+            e['_versions'] |= vers; e['_models'] |= mods   # lane 귀속은 수락된 출력 기준 — 다른 데이터와 같다
             e['calls'] += calls; e['errors'] += errors; e['live'] += live; e['originReads'] += oreads
             e['cmds'].extend(cmds.values())
             # 한 lane 에 전사가 여럿인 경우는 **재실행·재시도**다 — 시간 축이라 나중 것이 맞다.
@@ -971,6 +978,9 @@ if tdir:
     # 출력 원문은 영수증·로그에 싣지 않는다(크고, 판정에 쓰지 않는다). QA 기록만 이것을 쓴다.
     lane_outputs = {l: e.pop('output', None) for l, e in evidence.items()}
     lane_cmds = {l: e.pop('cmds', []) for l, e in evidence.items()}
+    # 실행 환경 관측 — 영수증 evidence 에는 싣지 않고 procedure.runtime 에만 둔다. 판정·거부에 쓰지 않는다.
+    _lane_vers = {l: e.pop('_versions', set()) for l, e in evidence.items()}
+    _lane_mods = {l: e.pop('_models', set()) for l, e in evidence.items()}
     # 결정론 경로의 test-runner 는 에이전트 전사가 아니라 위에서 검증한 실행이 증거다 — 실행 흔적·승격·순서를 그것으로 잰다.
     #  순서의 앞 lane 끝 시각은 완료 줄이 든 wait tool_result 시각이다. 승격은 위 검증이 result.status 로 이미 봤다.
     if tests_evidence:
@@ -1236,6 +1246,12 @@ if _hv_root and os.path.isfile(_hv):
 not_sel = classify.get('notSelected') or {}
 extra = [l for l in lanes if l not in selected and l not in not_sel]
 # 대상 아닌 lane 을 더 돌린 것은 막지 않는다 — 더 본 것이 해로울 이유가 없다. 다만 남긴다.
+# 전사를 읽었을 때만 실행 환경을 남긴다(없으면 키 자체가 없다). 전사 없이 만든 lane(결정론 test-runner)은 모델을 지어내지 않는다.
+runtime = None
+if tdir:
+    runtime = {'claudeCodeVersions': sorted(set().union(*_lane_vers.values())) if _lane_vers else [],
+               'laneModels': {l: sorted(m) for l, m in _lane_mods.items()
+                              if m and not (l == 'test-runner' and tests_evidence)}}
 procedure = {
     'classificationId': classify.get('classificationId'),
     'contentDigest': cd_decl,
@@ -1244,6 +1260,7 @@ procedure = {
     'extraLanes': sorted(extra),
     'evidence': evidence or None,
     'evidenceSource': tdir or None,
+    **({'runtime': runtime} if runtime is not None else {}),
     'complete': True,
     'limits': ('출력 내용의 정당성은 검증하지 않는다 (실행 사실·순서·판정 승격까지만)'
                if tdir else
@@ -1550,6 +1567,7 @@ _log('record', 'recorded',
                    'first': v.get('first'), 'last': v.get('last'),
                    'durSec': _dur_sec(v.get('first'), v.get('last')) if v.get('first') and v.get('last') else None}
                for k, v in (evidence or {}).items()} or None,
+     runtime=runtime,
      plan=_plan().get('status'),
      files=len(((classify.get('files') or {}).get('all')) or []),
      worktreeDiff=(len(wt_diff) if wt_diff is not None else None),
