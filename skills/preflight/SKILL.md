@@ -185,6 +185,7 @@ prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호�
 
 명령을 고치거나 다른 경로로 부르지 마라. 결과 디렉터리(`<공통 gitdir>/claude-preflight.tests/<nonce>/`)를 셸·Write 로 만지지 마라 — 기록 단계가
 메인 세션 전사에서 정본 명령과 그 출력을 대조해 `tests-no-evidence`(detail `non-canonical-cmd` 포함)·`tests-tampered` 로 거부한다. 로그는 Read 로 본다.
+`afterCmd` 뒤의 출력 후처리(`| jq …`·`> 파일; …` 같은 파이프·리다이렉트·다음 명령)는 받지만, 그 꼬리가 nonce 나 결과 디렉터리(`claude-preflight.tests`)를 언급하면 `tests-tampered` 로 거부한다.
 test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFallback` — 러너를 정하지 못했다)을 낼 때뿐이다.
 옛 스위치 `PF_TESTS` 가 환경에 남아 있으면 분류가 exit 2 로 멈춘다(값과 상관없이 — `unset PF_TESTS` 뒤 다시 돌린다).
 

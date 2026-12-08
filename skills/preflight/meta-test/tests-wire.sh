@@ -38,10 +38,10 @@ twrun(){ local s w a o i
   printf '%s\n' "$o" > "$TW/wait.out"
   bash -c "$a" > "$TW/after.json" 2>"$TW/after.err"; echo $? > "$TW/after.rc"; }
 # 메인 세션 전사 합성 — prepare 가 낸 세 명령을 그 글자로 부르고 실제 출력을 tool_result 로 싣는다.
-#  인자: <jsonl> [wait 명령을 바꿀 문자열(비정본 흉내)]
-twtx(){ python3 - "$1" "$TW/prep.json" "$TW/start.out" "$TW/wait.out" "$TW/after.json" "${2:-}" <<'PY' 2>"$T/py.err"
+#  인자: <jsonl> [wait 명령을 바꿀 문자열(비정본 흉내)] [after 명령을 바꿀 문자열]
+twtx(){ python3 - "$1" "$TW/prep.json" "$TW/start.out" "$TW/wait.out" "$TW/after.json" "${2:-}" "${3:-}" <<'PY' 2>"$T/py.err"
 import json, os, sys, time
-path, pj, so, wo, ao, alt = sys.argv[1:7]
+path, pj, so, wo, ao, alt, alta = sys.argv[1:8]
 p = json.load(open(pj))
 os.makedirs(os.path.dirname(path), exist_ok=True)
 iso = lambda s: time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time() - s)) + '.250Z'
@@ -51,7 +51,7 @@ res = lambda s, i, txt: {'type': 'user', 'timestamp': iso(s), 'toolUseResult': {
     'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': i, 'content': txt, 'is_error': False}]}}
 rows = [use(90, 's1', p['startCmd']), res(89, 's1', open(so).read()),
         use(62, 'w1', alt or p['waitCmd']), res(60, 'w1', open(wo).read()),
-        use(55, 'a1', p['afterCmd']), res(54, 'a1', open(ao).read())]
+        use(55, 'a1', alta or p['afterCmd']), res(54, 'a1', open(ao).read())]
 with open(path, 'a') as f:
     for r in rows:
         f.write(json.dumps(r, ensure_ascii=False) + '\n')
@@ -246,6 +246,44 @@ _tw8c=$(twrec "$TW/c8c" "$TW/r" "$_twl" "$TW/c8c/projects/p1/s1/subagents/workfl
 [ -n "$_tw8d" ] && [ "$_tw8b" = "('refused', 'tests-tampered', 'nonce-mentioned')" ] && [ "$_tw8c" = "('refused', 'tests-no-evidence', 'non-canonical-cmd')" ] \
   && ok "TW8: 비정본 run-tests 호출에 결과 자리를 지우는 명령을 이으면 tests-tampered · 호출 밖이 nonce 를 언급하지 않으면(파이프 tail) non-canonical-cmd 그대로" \
   || ng "TW8: 비정본 호출 + 결과 자리 손댐의 진단이 다르다 ($_tw8b · $_tw8c)$(_diag "$T/py.err")" "tests-tampered/nonce-mentioned · tests-no-evidence/non-canonical-cmd"
+
+# ── TW8b after 출력 후처리 — 정본 afterCmd 로 바로 시작하고 꼬리가 파이프·리다이렉트·다음 명령이면 정본 after 와 같다(기록된다).
+#  꼬리가 nonce·결과 디렉터리 이름을 언급하거나, afterCmd 에 공백 없이 글자가 이어지거나(nonce 변조), 앞에 접두가 붙으면 받지 않는다.
+_tw8a=$(_twq "$TW/prep.json" 'd["afterCmd"]'); _tw8n=$(_twq "$TW/prep.json" 'd["nonce"]'); _tw8gd=$(_twcd "$TW/r")
+_tw8acc=""; _i=0
+for _sfx in " | jq -c '.action, .scriptPath, .args'" \
+            " > $TW/after4.json; python3 -c 'import json;d=json.load(open(\"$TW/after4.json\"));print(d[\"action\"])'" \
+            " | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps(d[\"args\"]))'"; do
+  _i=$((_i+1)); twtx "$TW/c8a$_i/projects/p1/s1.jsonl" "" "$_tw8a$_sfx"; mkdir -p "$TW/c8a$_i/projects/p1/s1/subagents/workflows/wf_1"
+  _tw8acc="$_tw8acc[$(twrec "$TW/c8a$_i" "$TW/r" "$_twl" "$TW/c8a$_i/projects/p1/s1/subagents/workflows/wf_1")]"
+done
+[ "$_tw8acc" = "[('recorded', None, None)][('recorded', None, None)][('recorded', None, None)]" ] \
+  && ok "TW8b: 정본 afterCmd 뒤 출력 후처리(| jq · > 파일; python3 · | python3)는 정본 after 와 같아 기록된다" \
+  || ng "TW8b: after 출력 후처리가 거부됐다 ($_tw8acc · $(tail -3 "$TW/rec.out" | tr '\n' ' '))$(_diag "$T/py.err")" "recorded ×3"
+_tw8rej=""; _i=0
+for _cmd in "$_tw8a; rm -rf $_tw8gd/claude-pre*.tests/$_tw8n/result.json" \
+            "$_tw8a && rm -rf $_tw8gd/claude-preflight.tests" \
+            "$_tw8a-x | jq ." \
+            "PF_X=1 $_tw8a | jq ."; do
+  _i=$((_i+1)); twtx "$TW/c8r$_i/projects/p1/s1.jsonl" "" "$_cmd"; mkdir -p "$TW/c8r$_i/projects/p1/s1/subagents/workflows/wf_1"
+  _tw8rej="$_tw8rej[$(twrec "$TW/c8r$_i" "$TW/r" "$_twl" "$TW/c8r$_i/projects/p1/s1/subagents/workflows/wf_1")]"
+done
+_t8t="('refused', 'tests-tampered', 'nonce-mentioned')"
+[ "$_tw8rej" = "[$_t8t][$_t8t][$_t8t][$_t8t]" ] \
+  && ok "TW8b: after 꼬리가 nonce 를 언급(rm …/<nonce>/result.json) · 결과 디렉터리를 언급(rm -rf …/claude-preflight.tests) · 공백 없이 이어짐(<after>-x) · 접두(PF_X=1 …)면 tests-tampered" \
+  || ng "TW8b: after 꼬리 거부 판정이 다르다 ($_tw8rej)$(_diag "$T/py.err")" "tests-tampered ×4"
+# 판정 함수 직접 — 전사에 nonce 가 낱말로 안 남는 꼴(<after>x · 단독 &)도 정본 after 로 받지 않는다
+_tw8f=$(python3 - "$TEVW" "$_tw8a" "$_tw8n" <<'PY2' 2>"$T/py.err"
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location('te', sys.argv[1]); te = importlib.util.module_from_spec(sp); sp.loader.exec_module(te)
+a, n = sys.argv[2], sys.argv[3]
+f = lambda t: te._after_with_output_suffix(a + t, a, n)
+print([f(t) for t in ('x', '2>&1 | jq .', ' &', ' < /dev/null', ' &> o', ' 2>&1 | tail -3', '\npython3 -c 1', ' >> o', ' || true', ' 1> o')])
+PY2
+)
+[ "$_tw8f" = "[False, False, False, False, False, True, True, True, True, True]" ] \
+  && ok "TW8b: 꼬리 판정 함수 — <after>x · <after>2>&1(nonce 뒤 공백 없음) · 단독 & · < · &> 는 받지 않고 2>&1 | · 줄바꿈 · >> · || · 1> 는 받는다" \
+  || ng "TW8b: 꼬리 판정 함수 결과가 다르다 ($_tw8f)$(_diag "$T/py.err")" "[False ×5, True ×5]"
 
 # ── TW9 FAIL — 워크플로 없이 tests-failed: 실패 목록(log·꼬리)·findingIds·prior 파일, 그 nonce 의 스냅숏은 거둔다.
 : > "$TW/r/skills/preflight/broken"; git -C "$TW/r" add -A
