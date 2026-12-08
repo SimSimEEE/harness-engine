@@ -7008,10 +7008,13 @@ if with_lanes:
                 row("2026-11-24T10:00:01Z", {"type": "tool_use", "id": l + "a", "name": "Bash", "input": {"command": "git diff --stat"}}),
                 row("2026-11-24T10:00:05Z", {"type": "tool_use", "id": "o_" + l, "name": "StructuredOutput",
                                              "input": {"lane": l, "verdict": "PASS", "findings": []}})]
+        # 실행 환경 관측 픽스처 — 최상위 version, assistant 줄의 message.model
+        for r_ in rows: r_["version"] = "2.1.334"
+        rows[-1]["message"]["role"] = "assistant"; rows[-1]["message"]["model"] = "claude-haiku-5-5"
         open(os.path.join(d, f"agent-a{abs(hash(l)) % 10**8:08d}.jsonl"), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
 # 정리 에이전트 — 도구만 쓰고 구조화 출력이 없다
 open(os.path.join(d, "agent-cleanup0.jsonl"), "w").write("\n".join(json.dumps(r) for r in [
-    {"timestamp": "2026-11-24T10:00:06Z", "message": {"role": "user", "content": "snapshot cleanup"}},
+    {"timestamp": "2026-11-24T10:00:06Z", "version": "9.9.9", "message": {"role": "assistant", "model": "claude-unattributed-9", "content": "snapshot cleanup"}},
     row("2026-11-24T10:00:07Z", {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "bash snapshot.sh remove x y"}})]) + "\n")
 # 기록 에이전트 — 진행 중(결과 없음). 명령 문자열에 lane 이름이 들어 있어도 lane 증거가 아니다
 if marker != '-':
@@ -7042,6 +7045,20 @@ wrrec "--lanes-b64=$WRB" "--lanes-sha256=$WRS" "--transcripts-marker=$MK1"
   && grep -q '^recorded: .* · via workflow' "$T/wr.out" \
   && ok "WR-a: --lanes-b64·--lanes-sha256 + 표식으로 찾은 wf 디렉터리 하나 → 기록 (진행 중 기록 에이전트·정리 에이전트 전사 무시, 로그·영수증 via workflow)" \
   || ng "WR-a: 워크플로 안 기록이 통과하지 못했다 (rc=$WRRC $(wrlog $LINENO) $(tail -3 "$T/wr.out" | tr '\n' ' '))" "rc=0 ('recorded', None, 'workflow')"
+# WR-rt: 실행 환경 관측 — procedure.runtime·로그 runtime 에 버전·lane 모델이 남고, evidence 에는 내부 키가 새지 않는다
+wrrt(){ python3 -c 'import json,sys
+P=json.load(open(sys.argv[1]))["branches"]["main"]["commit"]["procedure"]
+L=[json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+g=[e for e in L if e.get("event")=="record" and e.get("outcome")=="recorded"][-1]
+rt=P.get("runtime"); ev=P.get("evidence") or {}
+lm=(rt or {}).get("laneModels") or {}
+print(rt is not None and rt.get("claudeCodeVersions")==["2.1.334"] and bool(lm) and all(v==["claude-haiku-5-5"] for v in lm.values())
+      and sorted(lm)==sorted(P["recorded"])
+      and not any(k.startswith("_") for e in ev.values() for k in e), g.get("runtime")==rt)' \
+  "$(git -C "$WRD/r" rev-parse --absolute-git-dir)/claude-preflight.json" "$T/wr.jsonl" 2>"$T/py.err"; _pytb "$1"; }
+[ "$(wrrt $LINENO)" = "True True" ] \
+  && ok "WR-rt: 전사의 version·assistant message.model 이 procedure.runtime 에 남고(귀속 안 된 전사 제외) evidence 에 내부 키가 없다, 로그 recorded 의 runtime 이 같다" \
+  || ng "WR-rt: runtime 이 영수증·로그에 맞게 남지 않았다 ($(wrrt $LINENO))" "True True"
 # (2) sha 불일치 — 한 글자만 다른 lanes
 WRL2=$(printf '%s' "$WRL" | sed 's/PASS/PASs/')
 wrrec "--lanes-b64=$(wrb64 "$WRL2")" "--lanes-sha256=$WRS" "--transcripts-marker=$MK1"
@@ -7092,6 +7109,11 @@ wrrec "" "" "$WRC/projects/p1/s1/subagents/workflows/wf_one" "--lanes-b64=$WRB" 
 "$R" verify commit "$WRD/r" >/dev/null 2>&1 && _wrv=0 || _wrv=1
 # (위 거부들은 영수증을 지우지 않는다 — WR-a 의 기록이 남아 verify 를 통과한다)
 [ "$_wrv" = 0 ] && ok "WR-a: 워크플로 안 기록의 영수증이 verify 를 통과한다" || ng "WR-a: via workflow 영수증이 verify 에 막힌다" "verify rc=0"
+# WR-rt(전사 없음): 전사 인자 없는 기록에는 procedure.runtime 키가 없다
+wrrec "$WRL"
+_wrn=$(python3 -c 'import json,sys; P=json.load(open(sys.argv[1]))["branches"]["main"]["commit"]["procedure"]; print("runtime" in P, P.get("evidenceSource"))' "$(git -C "$WRD/r" rev-parse --absolute-git-dir)/claude-preflight.json" 2>"$T/py.err"); _pytb $LINENO
+[ "$WRRC" = 0 ] && [ "$_wrn" = "False None" ] \
+  && ok "WR-rt: 전사 없이 만든 기록에는 procedure.runtime 키가 없다" || ng "WR-rt: 전사 없는 기록에 runtime 이 생겼거나 기록이 실패했다 (rc=$WRRC $_wrn $(tail -2 "$T/wr.out" | tr '\n' ' '))" "rc=0 False None"
 
 # (6) preflight.js — PASS 면 기록 에이전트를 부르고 FAIL·측정 전용·autoRecord=false 면 안 부른다.
 #     기록 에이전트 스텁은 실제 런타임처럼 전사(프롬프트)를 wf 디렉터리에 남기고 받은 명령을 **그대로 실행**한다 —

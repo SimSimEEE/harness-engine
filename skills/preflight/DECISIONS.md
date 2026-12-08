@@ -1576,3 +1576,15 @@ for k in ('implementer','change-planner','plan-reviewer'):
 - **한계**: 길이는 지시일 뿐 강제하지 않는다. 메인의 위임 지시가 항목을 많이 요구하면 그만큼 길어진다.
 - **재측정**: 같은 명령을 적용일 뒤 기간으로 돌려 평균이 줄었는지 본다. 게이트 FAIL 비율이 늘지 않았는지도 함께 본다(보고가 짧아져 메인이 검증할 거리를 잃는지).
 - **어디**: `agents/implementer.md` 「보고」, `agents/change-planner.md` 「보고 형식」, `agents/plan-reviewer.md` 「보고 형식」.
+
+## 2026-12-08
+
+### 영수증에 Claude Code 버전과 lane 별 모델 ID 를 남긴다 (관측 전용)
+
+- **무엇**: 전사를 읽은 기록의 영수증에 `procedure.runtime` = `{claudeCodeVersions: [...], laneModels: {lane: [모델 ID]}}`, 관측 로그 `record`/`recorded` 이벤트에 같은 `runtime`.
+  전사 없이 만든 기록(단축 경로·전사 인자 없음)에는 키가 없다. 전사를 읽었는데 값이 없으면 빈 배열·빈 객체로 남겨 부재가 보이게 한다.
+- **출처**: 워크플로 `agent-*.jsonl` 의 최상위 `version` 과 `message.role == 'assistant'` 줄의 `message.model`. lane 귀속은 나머지 실행 사실과 같다 —
+  수락된 구조화 출력이 있는 전사만 그 lane 에 합산한다. 결정론 test-runner·리뷰 재사용처럼 전사 없이 만든 lane 은 모델을 지어내지 않는다.
+- **판정에는 쓰지 않는다**: 어떤 검사·거부·기존 영수증 필드(`evidence` 포함)도 이 값에 의존하지 않는다. 관측만 한다.
+- **왜**: lane 결과가 Claude Code 업데이트나 모델 교체 뒤에 달라졌을 때, 같은 기간의 영수증·로그에서 버전·모델을 바로 대조해 원인을 좁히기 위해서다.
+- **어디**: `receipt.sh` `_scan_transcripts`(수집)·`procedure` 구성부·`_log('record', 'recorded', ...)`, 검증은 meta-test `engine.sh` 「workflow-record」 WR-rt.
