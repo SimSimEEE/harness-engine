@@ -10,6 +10,42 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### 전사 증거 0건 감시 장치는 아직 만들지 않는다 — 연속 거부가 생기면 연다
+위치: `skills/preflight/receipt.sh` record 의 전사 검사 · 관측 로그 `record` 이벤트.
+
+걱정한 상황은 Claude Code 업데이트로 전사 형식이 바뀌어 lane 증거가 조용히 0건이 되는 것이다. 지금 기록 단계는 그때
+`no-lane-evidence`·`transcripts-marker-unresolved` 로 거부한다(조용히 낮아지지 않는다, `docs/design.md` 「위협 모델」).
+남는 값은 거부 메시지에서 "lane 이 안 돌았다"와 "형식이 바뀌었다"를 바로 가르는 것뿐이라, 일어난 적이 없는 지금은 만들지 않는다.
+
+```bash
+$ python3 - <<'EOF'   # 관측 로그, 2026-12-08 까지
+import json, os, datetime, collections
+until = datetime.datetime(2026, 12, 8, 23, 59).timestamp()
+L = [json.loads(l) for l in open(os.path.expanduser('~/.claude/preflight-log.jsonl')) if l.strip().startswith('{')]
+rec = sorted((e for e in L if e.get('event') == 'record' and e.get('ts', 0) <= until), key=lambda e: e['ts'])
+EV = {'no-lane-evidence', 'transcripts-marker-unresolved', 'transcripts-unreadable'}
+ref = collections.Counter(e.get('reason') for e in rec if e.get('outcome') == 'refused' and e.get('reason') in EV)
+run = mx = 0
+for e in rec:
+    if e.get('outcome') == 'refused' and e.get('reason') in EV: run += 1; mx = max(mx, run)
+    elif e.get('outcome') == 'recorded': run = 0
+ok = [e for e in rec if e.get('outcome') == 'recorded' and e['ts'] >= datetime.datetime(2026, 10, 1).timestamp()]
+weak = [e for e in ok if e.get('required') and not e.get('evidence')]
+print(f"record 이벤트 {len(rec)} · 증거 거부 {dict(ref)} · 연속 최대 {mx}")
+print(f"10-01 이후 기록 {len(ok)} · lane 이 필요한데 증거 없이 기록 {len(weak)} · 마지막 "
+      + (datetime.datetime.fromtimestamp(weak[-1]['ts']).strftime('%Y-%m-%d') if weak else '-'))
+EOF
+record 이벤트 3437 · 증거 거부 {'no-lane-evidence': 3} · 연속 최대 2
+10-01 이후 기록 2712 · lane 이 필요한데 증거 없이 기록 4 · 마지막 2026-10-13
+```
+
+- 셈: `record` 이벤트에서 `outcome=refused` 이고 사유가 위 둘 또는 `transcripts-unreadable` 인 것, 그 사이에 `recorded` 가 없는 연속 길이.
+  "증거 없이 기록"은 `outcome=recorded` 인데 `required` 가 비지 않고 `evidence` 가 없는 것(메인 세션이 전사 인자 없이 기록).
+- 거부 3건은 모두 lane 하나의 문제였고 형식 변경이 아니었다. 증거 없는 기록 4건은 전사 인자 없는 메인 기록이다.
+
+→ 여는 조건: 서로 다른 레포에서 같은 날 증거 거부가 연속 3회 이상, 또는 거부된 기록의 모든 lane 이 실행 0건.
+그때 거부 메시지에 직전 성공 기록의 `procedure.runtime.claudeCodeVersions` 와 이번 전사의 버전을 나란히 보여 주는 한 줄을 넣는다.
+
 ### lane 캐시를 넣을지 — 적중률을 먼저 잰다
 위치: `skills/preflight/classify.sh` round 이벤트의 `laneInputs` · 집계 `skills/preflight/lane-cache-measure.py`.
 
