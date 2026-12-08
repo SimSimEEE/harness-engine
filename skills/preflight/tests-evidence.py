@@ -222,6 +222,23 @@ def _touches_outside_rt(cmd, nonce):
     return False
 
 
+# 정본 after-tests 뒤에 출력 후처리(파이프·리다이렉트·다음 명령)만 붙인 호출 — after-tests 는 결과 디렉터리를 읽기만 하므로 stdout 을
+#  넘기거나 파일로 써도 결과가 바뀌지 않는다. 꼬리가 nonce 나 결과 디렉터리 이름을 언급하면 받지 않는다(2026-12-04~07 PASS 기록 거부 3건).
+AFTER_TAIL_OPS = ('||', '|', '&&', ';', '\n', '>>', '>', '2>&1', '2>', '1>')
+
+
+def _after_with_output_suffix(cmd, after_cmd, nonce):
+    if not (isinstance(cmd, str) and after_cmd and cmd.startswith(after_cmd)):
+        return False
+    tail = cmd[len(after_cmd):]
+    if not tail or tail[0] not in ' \t\n|;&>':
+        return False                      # 공백 없이 글자가 이어지면 nonce 인자가 바뀐 것이다
+    if not tail.lstrip(' \t').startswith(AFTER_TAIL_OPS):
+        return False                      # 단독 `&`(백그라운드)·`<` 등은 받지 않는다
+    word = re.compile(r'(?<![A-Za-z0-9])' + re.escape(nonce) + r'(?![A-Za-z0-9])')
+    return not word.search(tail) and 'claude-preflight.tests' not in tail
+
+
 def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
     """후보 전사에서 정본 start·wait 실행과 nonce 언급을 모은다.
     tool_use 는 상위 type 이 assistant 인 행, tool_result 는 user 인 행만 본다 — 요청 사본(api-request-blob 등)은 같은 블록을 한 번 더 싣는다."""
@@ -258,7 +275,7 @@ def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
                         elif cmd == wait_cmd:
                             uses[b.get('id') or ''] = {'file': f, 'ts': o.get('timestamp'),
                                                        'background': bool(inp.get('run_in_background'))}
-                        elif cmd is not None and after_cmd and cmd == after_cmd:
+                        elif cmd is not None and after_cmd and (cmd == after_cmd or _after_with_output_suffix(cmd, after_cmd, nonce)):
                             # 정본 after-tests — <resultDir>/ 의 result.json·로그는 읽기만 한다(기록이 대조하는 sha 를 바꾸지 않는다).
                             #  쓰는 것은 결과 디렉터리 밖이다: FAIL·PLAN-NOT-RUN 이면 <resultDir>.prior.json 과 그 nonce 의 스냅숏 정리
                             #  (snapshot.sh reap), PASS 면 clsDir 의 claude-preflight.tests.wf.js(데이터 스크립트). 엔진이 내는 명령이라 손댄 것으로 세지 않는다

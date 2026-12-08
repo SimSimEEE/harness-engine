@@ -421,7 +421,7 @@ if sub == 'plan':
          **({'reviewReuse': wfo['reviewReuse']} if 'reviewReuse' in wfo else {}),
          **({'reviewReuseOutlook': wfo['reviewReuseOutlook']} if 'reviewReuseOutlook' in wfo else {}),
          'next': 'startCmd 를 한 번 실행하고, waitCmd 를 완료 줄(pf-tests-done)이 나올 때까지 같은 글자로 반복해라 — 호출마다 별도 Bash 호출로, '
-                 'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고 결과 디렉터리를 셸로 '
+                 'timeout·run_in_background 없이. 완료되면 afterCmd 를 실행해 다음 행동을 받는다. 세 명령을 고치지 말고(afterCmd 뒤 파이프·리다이렉트는 된다) 결과 디렉터리를 셸로 '
                  '만지지 마라(기록 단계가 전사에서 글자 그대로 대조한다).'})
     sys.exit(0)
 
