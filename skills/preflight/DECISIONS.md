@@ -1588,3 +1588,31 @@ for k in ('implementer','change-planner','plan-reviewer'):
 - **판정에는 쓰지 않는다**: 어떤 검사·거부·기존 영수증 필드(`evidence` 포함)도 이 값에 의존하지 않는다. 관측만 한다.
 - **왜**: lane 결과가 Claude Code 업데이트나 모델 교체 뒤에 달라졌을 때, 같은 기간의 영수증·로그에서 버전·모델을 바로 대조해 원인을 좁히기 위해서다.
 - **어디**: `receipt.sh` `_scan_transcripts`(수집)·`procedure` 구성부·`_log('record', 'recorded', ...)`, 검증은 meta-test `engine.sh` 「workflow-record」 WR-rt.
+
+### 프로필 조정 deny-terms — 공개 레포 금지어 검사
+
+- **무엇**: 프로필 조정 종류에 `deny-terms`(키 `id·kind·file·modes·approved·evidence`)를 더했다. `file` 은 금지어 목록(그 프로필 디렉터리 기준
+  상대경로, 그 `profiles/` 루트 안)이다. 분류기가 그 모드의 조정이 있으면 `deny-terms.sh`(고정 문자열·대소문자 무시 부분 일치)로 추가 줄·추가된 경로·
+  커밋 메시지(PR)·`--body-file`·`--msg-file` 을 보고 `denyTerms` 에 싣는다. prepare 는 `HITS`·`SCAN_ERROR` 를 모든 mode 에서 단축 경로 기록·run-tests·
+  workflow 보다 먼저 `action=precheck-failed` 로 막고, 기록은 프로필을 다시 읽어 같은 대상으로 다시 검사한다(`deny-terms-hit`·`deny-terms-scan-error`·
+  `deny-terms-mismatch`). 엔진 버전 2.9 → 2.10(프로필 계약에 종류 추가, MINOR — 2.9 로 만든 프로필은 그대로 적재된다).
+- **왜**: 이 레포 커밋 210개(`git rev-list --all --count`) 중 2개(0d201e9, 5dfc1a7 — DECISIONS.md 추가 줄)에 비공개 오버레이 레포 이름이 추가 줄로
+  들어갔고 둘 다 게이트를 통과했다. 셈은 `git log --all -i -E -G '<목록>' --format=%h` 를 오버레이 금지어 목록으로 돌렸다(목록은 여기 적지 않는다).
+- **결정**: (1) 금지어 목록은 비공개 오버레이에 두고, 그 목록을 가리키는 프로필이 붙은 레포에만 건다 — 엔진 레포에는 목록도 금지어도 없다.
+  (2) 판정은 결정론이다(LLM 없음). 같은 입력이면 같은 출력이고, 출력·지적·로그에는 위치와 목록 파일의 **줄 번호**만 싣는다 — 이 출력은 분류 JSON·lane
+  프롬프트·로그·공개 PR 본문으로 옮겨질 수 있다. 경로에 금지어가 들어 있으면 그 자리를 `⟨줄 번호⟩` 로 가린다.
+  (3) 끌 수 없다 — 사전 검사 스위치(`--no-precheck`·`PF_PRECHECK=0`)의 대상이 아니고, 판정 불능(`SCAN_ERROR`)도 막는다.
+  (4) 비교는 NFC 정규화 뒤 casefold 하나(`deny-terms.sh` `norm`)로 한다 — 금지어 적재·줄·경로·커밋 메시지·본문·경로 가림이 모두 지난다. NFC 한글 금지어가
+  NFD 한글(macOS 파일명·붙여넣기)과 casefold 만으로는 일치하지 않았다. 정규화로 원문 위치가 어긋나는 경로는 통째로 가린다.
+  (5) 내용은 속성과 무관하게 `--text` 로 본다 — `* -diff`·`binary` 속성이면 `Binary files … differ` 만 나와 금지어가 든 파일이 CLEAN 이 됐다.
+  검사할 수 없는 내용(추가 줄에 NUL — 바이너리·UTF-16 등)은 막는다(`where: binary`, findingId `deny-terms:hit#binary:<file>`).
+- **하지 않은 것**: 시크릿 스캔(`secret-scan.sh`·`secret-patterns.json`)에 넣는 길 — 패턴 정본이 엔진(공개)에 있어 금지어가 공개되고, 모든 레포에 걸리며,
+  CLEAN 이 아니면 판정이 LLM(`secret-scanner`)으로 넘어간다.
+- **한계**: 커밋 모드의 `--msg-file`(커밋 메시지 초안)은 prepare 의 사전 검사만 본다 — 기록 시점에는 초안 파일이 없을 수 있어 기록 재검사는 PR 본문
+  (`bodyFile`)만 다시 본다. 경로는 추가(`A`, `--no-renames`)된 것만 본다 — 이미 있던 경로의 수정은 경로 검사 대상이 아니다.
+  `--body-file`·`--msg-file` 을 주지 않으면 PR 본문·커밋 메시지 초안은 검사 대상이 아니다(기록 재검사도 분류의 `bodyFile` 이 있을 때만 본문을 본다).
+  프로필은 origin 슬러그로 찾으므로 origin 이 없거나 다른 슬러그인 클론에서는 조정이 걸리지 않는다(기존 프로필 설계의 성질).
+  비교는 NFC+casefold 고정 문자열이라 전각 문자·제로폭 문자를 끼운 표기·공백 수가 다른 여러 단어 금지어는 걸리지 않고, 커밋 author 이름·이메일과
+  PR 제목은 검사 범위 밖이다.
+- **어디**: `deny-terms.sh`(검사기·목록 형식 정본 `--terms-info`), `classify.sh` `_load_profile_root`·`_deny_terms_file`·`_deny_terms`,
+  `preflight-run.sh` `precheck_gate`(scope deny), `receipt.sh` CONTRACT `deny-terms-recheck-at-record`, 검증은 meta-test `deny-terms.sh` DT1~DT6.

@@ -293,7 +293,9 @@ CAT_NAME, _CAT_DIR, CAT, _CAT_PROCS, CAT_EVIDENCE = _hits[0] if _hits else (None
 # 프로필의 카테고리는 신호 추론을 **고정**한다: 둘이 다르면(신호가 다른 카테고리·신호 없음) 분류·조회가 exit 3 이다.
 # 신호가 바뀌어 레포가 조용히 다른 카테고리나 "카테고리 없음" 이 되면 그 카테고리의 검사가 빠진다(D7 과 같은 실패).
 # 프로필은 겹침을 풀지 않는다 — 겹침 판정은 위에서 이미 끝났다(레포당 카테고리 하나).
-# 규칙 조정(adjustments)은 더 도는 쪽만 둔다: 지금 종류는 force-lane 하나다. 승인일·근거가 없으면 적재하지 않는다.
+# 규칙 조정(adjustments)은 더 도는 쪽만 둔다: 종류는 force-lane(lane 강제)·deny-terms(금지어 검사) 둘이다. 승인일·근거가 없으면 적재하지 않는다.
+# deny-terms.file 은 그 프로필 파일의 디렉터리 기준 상대경로이고 그 profiles/ 루트 밖으로 나가면 적재 실패다. 목록 형식의 정본은
+# deny-terms.sh(--terms-info)다(CONTRACT: deny-terms-parse-is-one-function). 금지어는 어디에도 싣지 않는다 — 경로·sha256·개수만.
 # 파일 하나라도 틀리면 어느 레포도 분류하지 않는다 — 선언·디렉터리 어긋남과 같은 처리다(D7).
 # engineVersion 은 프로필을 만든 엔진 버전(MAJOR.MINOR)이다. 같은 MAJOR 이고 프로필 MINOR ≤ 엔진 MINOR 일 때만 적재한다 —
 # 어긋난 프로필도 "틀린 파일" 과 같이 전체를 멈춘다(근거: DECISIONS.md 「프로필–엔진 버전 결속」).
@@ -302,7 +304,8 @@ PROFROOT = Path(os.environ['SELFDIR']) / 'profiles'
 PROFROOTS = [PROFROOT] + ([Path(OVERLAY) / 'profiles'] if OVERLAY else [])
 PROFILE_KEYS = {'repo', 'category', 'engineVersion', 'adjustments'}
 VERSION_RE = r'\d+\.\d+'   # lib.sh pf_engine_version 과 같은 형식
-ADJ_KEYS = {'id', 'kind', 'lane', 'modes', 'approved', 'evidence'}
+ADJ_KEYS = {'force-lane': {'id', 'kind', 'lane', 'modes', 'approved', 'evidence'},
+            'deny-terms': {'id', 'kind', 'file', 'modes', 'approved', 'evidence'}}
 FORCEABLE_LANES = ('code-reviewer', 'test-runner', 'crossrepo-impact')   # mode=all 이 전제 없이 강제하는 lane 과 같다
 
 def _prof_fail(msg):
@@ -336,6 +339,8 @@ def _load_profile_root(PROFROOT, cat_names, profs):
         return
     if not PROFROOT.is_dir():
         _prof_fail(f'{PROFROOT} 가 디렉터리가 아니다')
+    # 프로필 자리가 아닌 파일은 deny-terms 조정이 가리키는 금지어 목록일 때만 받는다 — 판정은 프로필을 다 읽은 뒤다.
+    others, terms_files = [], set()
     for p in sorted(PROFROOT.rglob('*')):
         if p.is_dir():
             continue
@@ -344,7 +349,8 @@ def _load_profile_root(PROFROOT, cat_names, profs):
         if rel == 'README.md' or p.name.startswith('.'):
             continue
         if not re.fullmatch(r'[^/]+/[^/]+\.json', rel):
-            _prof_fail(f'{rel} — 프로필 자리는 profiles/<owner>/<repo>.json 이다')
+            others.append((p, rel))
+            continue
         try:
             d = json.loads(p.read_text())
         except Exception as e:
@@ -364,15 +370,20 @@ def _load_profile_root(PROFROOT, cat_names, profs):
         if not isinstance(adj, list):
             _prof_fail(f'{rel} 의 adjustments 는 목록이어야 한다')
         ids = set()
+        out_adj = []
         for a in adj:
-            if not (isinstance(a, dict) and set(a) == ADJ_KEYS):
-                _prof_fail(f'{rel} 의 조정 항목 키는 {", ".join(sorted(ADJ_KEYS))} 이다')
+            _kind = a.get('kind') if isinstance(a, dict) else None
+            _keys = ADJ_KEYS.get(_kind) if isinstance(_kind, str) else None
+            if _keys is not None and set(a) != _keys:
+                _prof_fail(f'{rel} 의 {"" if _kind == "force-lane" else _kind + " "}조정 항목 키는 {", ".join(sorted(_keys))} 이다')
+            if _keys is None and not (isinstance(a, dict) and set(a) in ADJ_KEYS.values()):
+                _prof_fail(f'{rel} 의 조정 항목 키는 ' + ' / '.join(f'{k}: {", ".join(sorted(v))}' for k, v in ADJ_KEYS.items()) + ' 이다')
             if not (isinstance(a['id'], str) and a['id']) or a['id'] in ids:
                 _prof_fail(f'{rel} 의 조정 id {a["id"]!r} 가 비었거나 겹친다')
             ids.add(a['id'])
-            if a['kind'] != 'force-lane':
-                _prof_fail(f'{rel} {a["id"]} 의 kind {a["kind"]!r} — 지금 받는 종류는 force-lane 뿐이다')
-            if a['lane'] not in FORCEABLE_LANES:
+            if _keys is None:
+                _prof_fail(f'{rel} {a["id"]} 의 kind {a["kind"]!r} — 받는 종류는 {"·".join(ADJ_KEYS)} 이다')
+            if _kind == 'force-lane' and a['lane'] not in FORCEABLE_LANES:
                 _prof_fail(f'{rel} {a["id"]} 의 lane {a["lane"]!r} — 강제할 수 있는 lane 은 {", ".join(FORCEABLE_LANES)}')
             if not (isinstance(a['modes'], list) and a['modes'] and all(isinstance(m, str) for m in a['modes'])
                     and set(a['modes']) <= {'commit', 'pr'}
@@ -382,10 +393,42 @@ def _load_profile_root(PROFROOT, cat_names, profs):
                 _prof_fail(f'{rel} {a["id"]} 의 approved 는 승인일(YYYY-MM-DD)이다')
             if not (isinstance(a['evidence'], str) and a['evidence'].strip()):
                 _prof_fail(f'{rel} {a["id"]} 의 evidence(실측 명령·근거)가 비었다')
+            if _kind == 'deny-terms':
+                if any(x.get('kind') == 'deny-terms' for x in out_adj):
+                    _prof_fail(f'{rel} 의 deny-terms 조정이 둘 이상이다 — 프로필 하나에 하나만 둔다(목록은 파일 하나에 모은다)')
+                a = {**a, **_deny_terms_file(PROFROOT, p, rel, a)}
+                terms_files.add(a['termsPath'])
+            out_adj.append(a)
         if repo.lower() in profs:
             _prof_fail(f'{rel} 이 엔진과 오버레이 양쪽에 있다 — 프로필은 한 곳에만 둔다')
         profs[repo.lower()] = {'path': f'profiles/{rel}', 'repo': repo, 'category': d['category'],
-                               'engineVersion': d['engineVersion'], 'adjustments': adj}
+                               'engineVersion': d['engineVersion'], 'adjustments': out_adj}
+    for p, rel in others:
+        if str(p.resolve()) not in terms_files:
+            _prof_fail(f'{rel} — 프로필 자리는 profiles/<owner>/<repo>.json 이다(그 밖의 파일은 deny-terms 조정이 가리키는 금지어 목록만 둔다)')
+
+def _deny_terms_file(root, prof_path, rel, a):
+    """deny-terms.file 을 확인하고 표시 경로·절대 경로·sha256·금지어 수를 낸다. 금지어 자체는 읽어 들이지 않는다(형식 검증은 deny-terms.sh)."""
+    f = a['file']
+    if not (isinstance(f, str) and f.strip()) or os.path.isabs(f):
+        _prof_fail(f'{rel} {a["id"]} 의 file 은 그 프로필 디렉터리 기준 상대경로다')
+    rroot = root.resolve()
+    target = (prof_path.parent / f).resolve()
+    if target != rroot and rroot not in target.parents:
+        _prof_fail(f'{rel} {a["id"]} 의 file {f!r} 가 프로필 루트(profiles/) 밖이다 — 목록은 그 프로필이 있는 profiles/ 안에 둔다')
+    if not target.is_file():
+        _prof_fail(f'{rel} {a["id"]} 의 file {f!r} 가 없다')
+    _tool = os.path.join(os.environ['SELFDIR'], 'deny-terms.sh')
+    try:
+        _p = subprocess.run(['bash', _tool, '--terms-info', str(target)], capture_output=True, timeout=30, **_DEC)
+        info = json.loads(_p.stdout) if _p.returncode == 0 else None
+    except Exception as e:
+        info, _p = None, None
+    if not (isinstance(info, dict) and isinstance(info.get('termsSha256'), str) and isinstance(info.get('termCount'), int)):
+        why = ((_p.stderr or '').strip().splitlines() or [''])[-1] if _p is not None else ''
+        _prof_fail(f'{rel} {a["id"]} 의 file {f!r} 을 금지어 목록으로 읽지 못했다 — {why or "deny-terms.sh 실행 실패"}')
+    return {'termsFile': 'profiles/' + target.relative_to(rroot).as_posix(), 'termsPath': str(target),
+            'termsSha256': info['termsSha256'], 'termCount': info['termCount']}
 
 def _origin_slug():
     m = re.search(r'[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$', git('remote', 'get-url', 'origin').strip())
@@ -666,6 +709,40 @@ else:
     meta['secret-scanner'] = {'scan': {k: secret_scan.get(k) for k in
                                        ('status', 'patternsVersion', 'scannedLines', 'hits', 'hitsTruncated',
                                         'sensitivePaths', 'reason', 'mode') if secret_scan.get(k) is not None}}
+# ── 금지어 검사: 프로필의 deny-terms 조정이 이번 모드(all 은 commit·pr 둘 다)에 있으면 deny-terms.sh 를 돌려 denyTerms 에 싣는다.
+# 판정에 LLM 을 쓰지 않는다. lane 선택에는 개입하지 않고, prepare 가 HITS·SCAN_ERROR 를 precheck-failed 로 막는다(끌 수 없다).
+# 금지어는 싣지 않는다 — 검사기 출력은 목록 파일의 줄 번호뿐이다. 조정이 없으면 키를 싣지 않는다(기존 출력 그대로).
+# CONTRACT: deny-terms-recheck-at-record — receipt.sh record 가 프로필을 다시 읽어 같은 대상으로 다시 검사한다.
+def _deny_terms():
+    if not PROFILE:
+        return None
+    _want = {'commit', 'pr'} if MODE == 'all' else {MODE}
+    _adj = next((a for a in PROFILE['adjustments'] if a['kind'] == 'deny-terms' and _want & set(a['modes'])), None)
+    if _adj is None:
+        return None
+    _tool = os.path.join(os.environ['SELFDIR'], 'deny-terms.sh')
+    _body = os.path.abspath(os.environ['BODY_FILE']) if os.environ.get('BODY_FILE') else ''
+    _msg = os.path.abspath(os.environ['MSG_FILE']) if os.environ.get('MSG_FILE') else ''
+    argv = ['bash', _tool, DIR, 'pr' if MODE == 'pr' else 'commit', '--terms', _adj['termsPath']]
+    if MODE == 'pr':
+        argv += ['--from', diff_from]
+    if _body:
+        argv += ['--body-file', _body]
+    if _msg:
+        argv += ['--msg-file', _msg]
+    try:
+        p = subprocess.run(argv, capture_output=True, timeout=120, **_DEC)
+        d = json.loads(p.stdout) if p.returncode == 0 else None
+        if not (isinstance(d, dict) and d.get('status') in ('CLEAN', 'HITS', 'SCAN_ERROR')):
+            raise ValueError(f'rc={p.returncode}')
+    except Exception as e:
+        # 사유에 검사기 stderr 를 싣지 않는다 — 금지어가 섞일 자리를 만들지 않는다.
+        d = {'status': 'SCAN_ERROR', 'reason': f'deny-terms.sh 실패 ({type(e).__name__}: {e})'[:200],
+             'termsSha256': _adj['termsSha256'], 'termCount': _adj['termCount'], 'hits': []}
+    return {'adjustment': _adj['id'], 'file': _adj['termsFile'], **d,
+            **({'bodyFile': _body} if _body else {}), **({'msgFile': _msg} if _msg else {})}
+deny_terms = _deny_terms()
+
 if code_files:
     logic = [f for f in code_files if logic_changed(f)]
     if not logic:
@@ -1231,7 +1308,7 @@ plan_advisory = ({'risk': risk, 'plan': plan['status'], 'lanes': _risk_hits}
 # 관례 판정이 강제된 lane 에도 실리도록 관례 판정보다 **앞**에 둔다(mode=all 강제와 같은 자리).
 if PROFILE and MODE in ('commit', 'pr'):
     for _a in PROFILE['adjustments']:
-        if MODE in _a['modes'] and _a['lane'] in notSelected:
+        if _a['kind'] == 'force-lane' and MODE in _a['modes'] and _a['lane'] in notSelected:
             meta.setdefault(_a['lane'], {})['forcedBy'] = (
                 f"profile {PROFILE['path']} {_a['id']} (승인 {_a['approved']}, 원래 사유: {notSelected.pop(_a['lane'])})")
             selected[_a['lane']] = changed
@@ -1719,6 +1796,8 @@ _payload_obj = {
     'claimCheck': claim_check,   # 판정에 개입하지 않는다 — preflight.js 가 참고로 보고한다
     # 결정론 시크릿 스캔 결과(값 없음). record 가 같은 대상으로 다시 스캔해 status·patternsVersion 을 대조한다.
     'secretScan': secret_scan,
+    # 프로필 deny-terms 조정의 금지어 검사(금지어 없음 — 줄 번호뿐). 조정이 없으면 키가 없다.
+    **({'denyTerms': deny_terms} if deny_terms is not None else {}),
     'limits': {
         'codeLogicChange': 'diff 의 추가·삭제 라인이 전부 주석/공백이면 로직 미변경으로 본다 (휴리스틱, 불확실하면 변경으로 판정)',
         'prBaseDiff': (

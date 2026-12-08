@@ -165,6 +165,12 @@ PR·all 게이트 prepare 는 워크플로·테스트를 띄우기 전에 두 �
   **QA 를 일부러 돌리지 않는 PR** 은 `--no-precheck=plan-qa` 로 다시 시작한다 — tracer 가 지금처럼 돌아 WARNING → 사용자 승인으로 간다.
 - `PF_PRECHECK=0` — 사전 검사를 전부 끈다(기본 켬). 끄면 지금 동작 그대로다.
 
+**금지어 검사(`deny-terms`)는 모든 mode 에서 돈다.** 레포 프로필에 `deny-terms` 조정이 있으면 분류가 금지어 검사 결과(`denyTerms`)를 싣고,
+`HITS`·`SCAN_ERROR` 면 prepare 가 commit 모드에서도 단축 경로 기록·run-tests·workflow 보다 먼저 `action=precheck-failed`
+(lane `deny-terms`, rule `deny-terms/hit`·`deny-terms/scan-error`)를 낸다. `--no-precheck`·`PF_PRECHECK=0` 으로 끌 수 없다.
+지적은 위치와 목록 파일의 줄 번호뿐이다 — 금지어를 지우거나 일반 명칭으로 바꾼 뒤 스테이징하고 `next` 로 다시 시작한다.
+→ 자세히: `reference/categories-profiles.md` § 프로필
+
 ### 결정론 테스트 실행 (`action=run-tests`)
 
 test-runner 가 선택된 분류는 언제나 테스트를 에이전트가 아니라 `run-tests.sh` 가 돌린다 — 실행 방식을 고르는 스위치는 없다.
