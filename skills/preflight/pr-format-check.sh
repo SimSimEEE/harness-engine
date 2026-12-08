@@ -97,7 +97,7 @@ if is_wiki:
 else:
     # 실측 분포: feat 82 · chore 40 · fix 24 · refact 6 · revert 1 · docs 1 (162건 중)
     if not re.match(r'^(feat|fix|chore|refact|docs|revert)/[a-z0-9][a-z0-9./-]*$', branch):
-        add('branch/name', f"API 브랜치는 `<type>/<kebab>` 이어야 한다 (현재 `{branch}`)",
+        add('branch/name', f"브랜치는 `<type>/<kebab>` 이어야 한다 (현재 `{branch}`)",
             fix="type: feat|fix|chore|refact|docs|revert")
 
 # ── base — 정당한 예외가 7.4% 라 막지 않고 사유만 남긴다
