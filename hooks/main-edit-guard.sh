@@ -30,9 +30,10 @@
 # 아니면 무시하고 다음 단계로 내려가며 로그 `maxLinesIgnored` 에 출처를 남긴다. 적용된 한도는 로그 `maxLines` 다.
 # 공개 엔진은 기본 2 를 지키고, 넓히는 것은 오버레이·머신 몫이다.
 # warn 은 deny 자리에서 막지 않고 additionalContext 로 알린다.
-# config.json 위치는 `PF_CONFIG`(테스트 주입점)가 있으면 그것, 아니면 ~/.claude/skills/preflight/config.json.
+# config.json 위치는 `PF_CONFIG`(테스트 주입점)가 있으면 그것, 아니면 ~/.claude/skills/preflight/config.json(어댑터 paths.installed_config).
+# 훅 입력 필드·출력 꼴은 어댑터 hookio.py 머리의 데이터 계약이다 — 이 파일은 필드 이름을 적지 않는다.
 #
-# **fail-open**: 입력 파싱 실패·예외·git 실행 불가·git 시간 초과(3초)는 출력 없이 exit 0 이다(로그에 outcome=error 를
+# **fail-open**: 입력 파싱 실패·예외·어댑터(adapters/claude-code) 읽기 실패·git 실행 불가·git 시간 초과(3초)는 출력 없이 exit 0 이다(로그에 outcome=error 를
 # 남기려 한다). git rev-parse 가 0 아닌 코드로 끝나면(레포 아님 포함) 오류가 아니라 allow(outside-repo) 다.
 # 이 훅이 고장 나서 모든 편집이 막히면 고칠 수단(편집)까지 막힌다.
 #
@@ -45,18 +46,20 @@ import json, os, re, subprocess, sys, time
 
 HOME = os.environ.get("HOME") or os.path.expanduser("~")
 
-# 관측 로그 자리는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다. 설치 루트는 이 훅의 부모다.
-# 어댑터를 못 읽으면 LOG 가 None 이라 log() 의 open 이 실패하고 삼켜진다 — 판정은 그대로 간다.
-def _log_path():
+# 상태 경로(paths)와 훅 프로토콜(hookio)은 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다.
+# 설치 루트는 이 훅의 부모다. 어댑터를 못 읽으면 둘 다 None 이다 — LOG·CFG 가 None 이라 로그 open·설정 읽기가 실패하고 삼켜지며,
+# 모드가 off 가 아니면 입력을 읽는 자리에서 예외가 나 아래 fail-open(출력 없음, exit 0)으로 간다.
+def _adapter():
     try:
         sys.dont_write_bytecode = True
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
-        import paths as _ccp
-        return _ccp.log_path()
+        import paths as _ccp, hookio as _io
+        return _ccp, _io
     except Exception:
-        return None
-LOG = _log_path()
-CFG = os.environ.get("PF_CONFIG") or os.path.join(HOME, ".claude/skills/preflight/config.json")
+        return None, None
+_ccp, io = _adapter()
+LOG = _ccp.log_path() if _ccp else None
+CFG = os.environ.get("PF_CONFIG") or (_ccp.installed_config(HOME) if _ccp else None)
 MODES = ("off", "warn", "enforce")
 
 def expand(p):
@@ -173,38 +176,37 @@ try:
     rec["maxLines"] = limit
     if IGNORED:
         rec["maxLinesIgnored"] = IGNORED
-    tool = d.get("tool_name") or ""
-    ti = d.get("tool_input") or {}
-    rec.update(tool=tool, sessionId=d.get("session_id") or None)
+    tool = io.tool_name(d) or ""
+    ti = io.tool_input(d)
+    rec.update(tool=tool, sessionId=io.session_id(d) or None)
 
     def done(outcome, reason):
         rec.update(outcome=outcome, reason=reason)
         log()
         raise SystemExit(0)
 
-    if d.get("agent_id"):
-        rec["agentType"] = d.get("agent_type")
+    if io.agent_id(d):
+        rec["agentType"] = io.agent_type(d)
         done("allow", "subagent")
 
-    if tool in ("Edit", "Write", "MultiEdit"):
-        raw = ti.get("file_path")
-    elif tool == "NotebookEdit":
-        raw = ti.get("notebook_path")
+    if tool in io.FILE_EDIT_TOOLS:
+        raw = io.file_path(ti)
+    elif tool == io.NOTEBOOK_EDIT:
+        raw = io.notebook_path(ti)
     else:
         raise SystemExit(0)
     if not raw:
-        raise ValueError("no path in tool_input")
+        raise ValueError("no path in tool input")
     raw = expand(raw)
     if not os.path.isabs(raw):
-        raw = os.path.join(d.get("cwd") or os.getcwd(), raw)
+        raw = os.path.join(io.cwd(d) or os.getcwd(), raw)
     path = os.path.normpath(raw)
     real = os.path.realpath(path)
     rec["path"] = path
 
     # allowlist — 내장 기본 + config.json mainEditGuardAllow + 오버레이 edit-guard.json allow.
     # 경로 그대로와 realpath 둘 다, $HOME 그대로와 그 realpath 둘 다로 대조한다(/tmp → /private/tmp 류).
-    allow = ["~/.claude/projects/*/memory/**",
-             "~/Library/Application Support/Claude/side-session-notes/**"]
+    allow = _ccp.edit_allow_globs()
     for extra in (cfg.get("mainEditGuardAllow"), ov.get("allow")):
         if isinstance(extra, list):
             allow += [str(x) for x in extra if x]
@@ -234,28 +236,28 @@ try:
     rec["repo"] = top
 
     why = None
-    if tool == "Edit":
-        if ti.get("replace_all") is True:
+    if tool == io.EDIT:
+        if io.replace_all(ti) is True:
             why = ("replace_all", "replace_all 편집(일치마다 바뀌어 줄 수를 셀 수 없다)")
         else:
-            n = changed(ti.get("old_string"), ti.get("new_string"))
+            n = changed(io.old_string(ti), io.new_string(ti))
             rec["changedLines"] = n
             if n <= limit:
                 done("allow", "small-edit")
             why = ("repo-edit", f"{n}줄 변경")
-    elif tool == "MultiEdit":
-        edits = ti.get("edits") or []
-        if any(isinstance(e, dict) and e.get("replace_all") is True for e in edits):
+    elif tool == io.MULTI_EDIT:
+        edits = io.edits(ti)
+        if any(isinstance(e, dict) and io.replace_all(e) is True for e in edits):
             why = ("replace_all", "replace_all 이 든 MultiEdit")
         else:
-            n = sum(changed(e.get("old_string"), e.get("new_string")) for e in edits if isinstance(e, dict))
+            n = sum(changed(io.old_string(e), io.new_string(e)) for e in edits if isinstance(e, dict))
             rec["changedLines"] = n
             if n <= limit:
                 done("allow", "small-edit")
             why = ("repo-edit", f"{n}줄 변경(MultiEdit 합계)")
-    elif tool == "Write":
+    elif tool == io.WRITE:
         exists = os.path.exists(path)
-        content = ti.get("content")
+        content = io.content(ti)
         if limit_set and isinstance(content, str):
             if exists:
                 try:
@@ -281,14 +283,12 @@ try:
     msg = (f"메인 세션은 레포 파일을 직접 편집하지 않는다 — `implementer` 서브에이전트에 위임하라. "
            f"판정: {what} ({path.encode('utf-8', 'backslashreplace').decode('utf-8')}). "
            f"{limit}줄 이하 Edit(replace_all 없이)와 레포 밖 파일은 통과한다. "
-           "끄려면 mainEditGuard 를 off 로 둔다(PF_MAIN_EDIT_GUARD 환경변수 > ~/.claude/skills/preflight/config.json > 오버레이 edit-guard.json).")
+           "끄려면 mainEditGuard 를 off 로 둔다(PF_MAIN_EDIT_GUARD 환경변수 > " + _ccp.installed_config_label() + " > 오버레이 edit-guard.json).")
     if mode == "enforce":
-        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                      "permissionDecisionReason": msg}}
+        out = io.deny(msg)
         outcome = "deny"
     else:
-        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                      "additionalContext": "[main-edit-guard warn — 차단하지 않았다] " + msg}}
+        out = io.context("[main-edit-guard warn — 차단하지 않았다] " + msg)
         outcome = "warn"
     s = jdump(out)
     rec.update(outcome=outcome, reason=reason)

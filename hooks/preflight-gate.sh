@@ -21,19 +21,57 @@ input=$(cat 2>/dev/null) || exit 0
 # 죽인다 — 그러면 eval 이 빈 값을 받고 `[ -z "$CMD" ]` 로 떨어져 **훅이 게이팅을 멈춘다**
 # (그 커밋은 그냥 통과한다). 실측: LANG=…UTF-8 에서 UnicodeEncodeError, 훅 출력 없음.
 # stdout 의 errors 는 로케일에 달려 있으므로 기대지 않고 바이트로 직접 쓴다.
-eval "$(printf '%s' "$input" | python3 -c '
-import sys, json, shlex
+#
+# CONTRACT: hook-adapter-missing-blocks-gate-calls
+# 입력 필드는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code/hookio.py)로 읽는다. 설치 루트는 이 훅의 부모다
+# (PF_ROOT 를 따르지 않는다 — pf_hook_log 와 같은 이유). **어댑터를 못 읽으면 명령을 꺼낼 수 없어** 그대로 두면 CMD 가 비어
+# exit 0 — 게이트가 통째로 침묵한다(어댑터가 생기기 전에는 없던 통과다). 그래서 그때는 입력의 문자열 값 어디에든 커밋·PR 생성
+# 글이 보이면 HOOKIO_MISSING=1 을 내고 아래에서 exit 2 + stderr 로 막는다(JSON 출력도 어댑터 몫이라 만들 수 없다).
+# 커밋·PR 글이 없는 Bash 는 지나간다 — 모든 Bash 를 막으면 설치본을 고칠 수단까지 막힌다.
+eval "$(printf '%s' "$input" | CC_HOOK="${BASH_SOURCE[0]}" python3 -c '
+import json, os, re, shlex, sys
 def emit(s):
     sys.stdout.buffer.write(s.encode("utf-8", "surrogateescape") + b"\n")
 try:
-    d = json.load(sys.stdin)
-    ti = d.get("tool_input") or {}
-    emit("CMD=" + shlex.quote(str(ti.get("command") or "")))
-    emit("CWD=" + shlex.quote(str(d.get("cwd") or "")))
+    raw = sys.stdin.read()
+except Exception:
+    raw = None
+try:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+    import hookio
+except Exception:
+    def leaves(o):
+        if isinstance(o, str):
+            yield o
+        elif isinstance(o, dict):
+            for v in o.values():
+                yield from leaves(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from leaves(v)
+    try:
+        texts = list(leaves(json.loads(raw)))
+    except Exception:
+        texts = [raw or ""]
+    rx = r"git" + chr(34) + "?" + chr(39) + r"?\s(?:.*?\s)?" + chr(34) + "?" + chr(39) + r"?commit(?![A-Za-z0-9_-])|gh\s+pr\s+create"
+    if any(re.search(rx, t, re.S) for t in texts):
+        emit("HOOKIO_MISSING=1")
+    emit("CMD=\"\""); emit("CWD=\"\"")
+    sys.exit(0)
+try:
+    d = json.loads(raw)
+    ti = hookio.tool_input(d)
+    emit("CMD=" + shlex.quote(str(hookio.command(ti) or "")))
+    emit("CWD=" + shlex.quote(str(hookio.cwd(d) or "")))
 except Exception:
     emit("CMD=\"\""); emit("CWD=\"\"")
 ' 2>/dev/null)" 2>/dev/null || exit 0
 
+if [ "${HOOKIO_MISSING:-}" = 1 ]; then
+    printf '%s\n' "preflight 게이트: 훅 어댑터(skills/preflight/adapters/claude-code/hookio.py)를 읽지 못해 커밋·PR 생성 명령을 판정할 수 없어 막는다. 설치본을 다시 설치(install.sh)하거나 어댑터 파일을 복구한 뒤 다시 실행해라." >&2
+    exit 2
+fi
 [ -z "${CMD:-}" ] && exit 0
 
 # CONTRACT: gate-token-is-one-pattern
@@ -357,12 +395,18 @@ except Exception:
 # CONTRACT: hook-deny-must-reach-stdout — 인코딩 규칙의 정본은 skills/preflight/lib.sh.
 # 여기서만 다른 사실: **이 출력이 사라지면 deny 도 사라진다.** 훅은 뒤이어 exit 0 하므로
 # 그 커밋이 그냥 통과한다.
+# 출력 꼴(필드 이름)은 어댑터 hookio.deny 가 정한다. 어댑터를 못 읽거나 deny 가 죽으면 python 이 exit 3 → stderr 에 사유를 쓰고 exit 2 로
+# 막는다(CONTRACT: hook-adapter-missing-blocks-gate-calls 와 같은 갈래). python 자체를 못 띄우는 고장은 옮기기 전과 같이 출력 없이 지나간다.
 pf_deny() {
-    PF_DENY_REASON="$1" python3 -c '
+    PF_DENY_REASON="$1" CC_HOOK="${BASH_SOURCE[0]}" python3 -c '
 import json, os, sys
-d = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                            "permissionDecision": "deny",
-                            "permissionDecisionReason": os.environ["PF_DENY_REASON"]}}
+try:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+    import hookio
+    d = hookio.deny(os.environ["PF_DENY_REASON"])
+except Exception:
+    sys.exit(3)
 s = json.dumps(d, ensure_ascii=False)
 try:
     s.encode("utf-8")
@@ -370,6 +414,8 @@ except UnicodeEncodeError:
     s = json.dumps(d, ensure_ascii=True)   # \uXXXX 이스케이프 — JSON 으로 유효하고 소비자가 되돌린다
 sys.stdout.buffer.write(s.encode("utf-8", "surrogateescape") + b"\n")
 '
+    [ $? -eq 3 ] && { printf '%s\n' "$1" >&2; exit 2; }
+    return 0
 }
 
 # **`--dry-run` 예외는 두지 않는다.** 명령 문자열로 무해함을 증명하려는 시도가 여섯 번 다 뚫렸다 —

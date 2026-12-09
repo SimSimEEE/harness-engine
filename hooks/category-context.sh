@@ -4,7 +4,7 @@
 # 판정하지 않는다. `skills/preflight/category.sh <레포>` 의 결과를 옮겨 적을 뿐이다 — 따로 판정하면
 # 이 표시와 게이트가 다른 카테고리를 말하게 된다. 레포는 훅 입력의 cwd 가 속한 git 레포다.
 #
-# 출력(stdout 은 Claude 컨텍스트에 붙는다):
+# 출력(stdout 평문 줄이 Claude 컨텍스트에 붙는다 — 출력 꼴은 어댑터 hookio.py 머리의 데이터 계약):
 #   카테고리 있음  "[하네스 카테고리] <레포>: <이름> (근거: …)" + 절차 줄
 #     + 프로필이 없으면(처음 보는 레포) 한 줄 더:
 #       origin 있음  "  프로필 없음 — 추론 카테고리 <이름>(근거: …) — 사용자가 확인하면 `/harness-profile`(…),
@@ -30,10 +30,19 @@ CS="$PF_ROOT/skills/preflight/category.sh"
 [ -f "$CS" ] || exit 0
 
 input=$(cat 2>/dev/null) || exit 0
-cwd=$(printf '%s' "$input" | python3 -c '
-import sys, json
+# 입력 필드는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code/hookio.py)로 읽는다 — 설치 루트는 이 훅의 부모다
+# (PF_ROOT 를 따르지 않는다: 다른 훅과 같은 방식). 어댑터를 못 읽으면 exit 1 → 아무것도 내지 않는다(category-hook-fail-open).
+# 입력이 JSON 이 아니면 빈 값 → 훅의 작업 디렉터리로 조회한다(옮기기 전과 같다).
+cwd=$(printf '%s' "$input" | CC_HOOK="${BASH_SOURCE[0]}" python3 -c '
+import json, os, sys
 try:
-    sys.stdout.buffer.write(str(json.load(sys.stdin).get("cwd") or "").encode("utf-8", "surrogateescape"))
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+    import hookio
+except Exception:
+    sys.exit(1)
+try:
+    sys.stdout.buffer.write(str(hookio.cwd(json.load(sys.stdin)) or "").encode("utf-8", "surrogateescape"))
 except Exception:
     pass
 ' 2>/dev/null) || exit 0

@@ -139,6 +139,7 @@ PR 게이트에서 돌리면 이미 커밋된 뒤라 그 사이 변경을 잡지
 |---|---|---|---|
 | `preflight-gate.sh` | 입력 JSON 을 못 읽음 | 출력 없이 통과 | open |
 | `preflight-gate.sh` | 판정 코드 예외 | 명령에 커밋 글이 있으면 `commit-unparsed` 로 거부, 없으면 통과 | closed |
+| `preflight-gate.sh` | Claude Code 어댑터(`adapters/claude-code/hookio.py`)를 못 읽음 | 입력에 커밋·PR 생성 글이 있으면 exit 2 로 거부, 없으면 통과. 고치는 방법은 커밋이 아니라 재설치다 | closed |
 | `preflight-gate.sh` | `receipt.sh` 가 없음·실행 불가·1 이 아닌 코드로 죽음 | 통과하고 `hook-unavailable` 로 기록. 훅을 고치는 커밋까지 막히지 않게 하려는 선택이다 | open |
 | `preflight-gate.sh` | 비정상 종료, `timeout`(15초) 초과 | Claude Code 가 명령을 진행한다. 설치 설정에 `onFailure: "block"` 이 없다 | open |
 | `receipt.sh verify` | 기록 없음·읽기 실패·오래됨·인덱스 불일치 | 거부 | closed |
@@ -150,8 +151,8 @@ PR 게이트에서 돌리면 이미 커밋된 뒤라 그 사이 변경을 잡지
 | `pr-format-check.sh` | 모르는 플래그·값 없는 플래그 | exit 2 | closed |
 | 관측 로그 | 쓰기 실패 | 무시. 판정에 영향 없음 | — |
 | vault 대기 목록 | 적재 실패 | 기록은 진행하고 미기록 건수를 출력·로그에 남긴다 | open |
-| `main-edit-guard.sh` | 입력 파싱 실패·예외·git 불가·git 3초 초과 | 출력 없이 통과 | open |
-| `jest-guard.sh` | 입력 파싱 실패·셸 파싱 실패(짝 없는 따옴표 등)·예외 | 출력 없이 통과 | open |
+| `main-edit-guard.sh` | 입력 파싱 실패·예외·git 불가·git 3초 초과·어댑터를 못 읽음 | 출력 없이 통과 | open |
+| `jest-guard.sh` | 입력 파싱 실패·셸 파싱 실패(짝 없는 따옴표 등)·예외·어댑터를 못 읽음 | 출력 없이 통과 | open |
 
 이 표의 open 칸 대부분은 의도한 것이다. 하네스 자신이 고장 났을 때 모든 작업을 멈추면, 그 고장을 고치는
 커밋도 막힌다. 대신 `hook-unavailable` 같은 사유를 관측 로그에 남겨 빈도를 센다.
