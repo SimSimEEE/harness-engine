@@ -127,7 +127,7 @@ rm -rf "$(dirname "$_rt2f")"
 _rt5=$(_rt_run "$RT2D/r" "$RT2D/cls.json" "$RT2D/snaps.json")
 _rt5eq=$(python3 - "$_rt5prev" "$_rt2f" <<'PY' 2>"$T/py.err"
 import json, sys
-V = ('startedAt', 'finishedAt', 'durationMs', 'logSha256')
+V = ('startedAt', 'finishedAt', 'durationMs', 'logSha256', 'lockWaitMs', 'baselineLockWaitMs')
 def strip(x):
     if isinstance(x, dict):
         return {k: strip(v) for k, v in x.items() if k not in V}
@@ -310,3 +310,86 @@ done
 [ -z "$_rt14all" ] \
   && ok "RT14: 옛 flip 입력 다섯(node-slug-control·node-slug-regression·node-multi-regression·overlay-hooks-change·overlay-hooks-regress)의 결정론 판정이 expect.json 과 같다 (오버레이 스위트는 pending 을 거쳐 완료 줄로 끝난다)" \
   || ng "RT14: 결정론 판정이 기대와 다르다 —${_rt14all} (status 기대 pending수)$(_diag "$RTW/start.err")$(_diag "$T/py.err")" "입력마다 status == expect.json 의 test-runner"
+
+# RT15~RT17 — jest 메모리 상한(DECISIONS.md 2026-12-09): 워커 수 · target/baseline 직렬 · 머신 락.
+#  가짜 jest 는 인자와 시작·끝 시각을 $JEST_TRACE 에 남기고 JEST_SLEEP 초 뒤 통과 JSON 을 쓴다. 시각은 python3 로 찍는다(macOS date 에는 %N 이 없다).
+_rt_repo "$RTW/jr" '{"name":"x","scripts":{"test":"jest"}}'
+_rt15b=$(git -C "$RTW/jr" rev-parse HEAD)   # 기준선 = package.json 만 있는 첫 커밋
+echo t > "$RTW/jr/target.marker"; git -C "$RTW/jr" add target.marker; git -C "$RTW/jr" "$G" -qm target
+mkdir -p "$RTW/jr/node_modules/.bin"
+cat > "$RTW/jr/node_modules/.bin/jest" <<'SH'
+#!/bin/sh
+ts(){ python3 -c 'import time; print("%.3f" % time.time())'; }
+for a in "$@"; do case "$a" in --outputFile=*) out=${a#--outputFile=};; esac; done
+printf 'start %s %s %s\n' "$(ts)" "$PWD" "$*" >> "$JEST_TRACE"
+sleep "${JEST_SLEEP:-1}"
+printf '{"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,"numFailedTestSuites":0,"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResults":[{"status":"passed","fullName":"a ok","title":"ok"}]}]}\n' "$PWD" > "$out"
+printf 'end %s %s\n' "$(ts)" "$PWD" >> "$JEST_TRACE"
+SH
+chmod +x "$RTW/jr/node_modules/.bin/jest"
+# 합성 분류(기준선 포함) — 인자: <이름>. 분류·스냅숏은 $RTW/jc-<이름>/ 에 만든다.
+_rt_jsyn(){ local d="$RTW/jc-$1"; mkdir -p "$d"
+  _rt_synth "$d" "$RTW/jr" '{"tscOnly": false, "eslintConfig": false, "_files": ["m.txt"]}' "" "$_rt15b"; }
+# 시작만(기다리지 않는다): <이름> [env …] — 실행 결과 줄은 $RTW/jc-<이름>/start.line
+_rt_jstart(){ local n="$1" d="$RTW/jc-$1"; shift
+  env "$@" bash "$RT" start "$RTW/jr" "$(_rt_q "$d/cls.json" 'd["runNonce"]')" --snapshots="$d/snaps.json" --classify="$d/cls.json" >"$d/start.line" 2>"$d/start.err"; }
+# 끝 줄이 나올 때까지 기다린다: <이름> [최대 초]
+_rt_jwait(){ local n="$1" d="$RTW/jc-$1" i o; for i in $(seq 1 "${2:-60}"); do
+  o=$(PF_WAIT=1 bash "$RT" wait "$RTW/jr" "$(_rt_q "$d/cls.json" 'd["runNonce"]')" 2>>"$RTW/wait.err"); case "$o" in *pf-tests-done*) printf '%s\n' "$o"; return;; esac; done; printf '%s\n' "$o"; }
+# 추적 파일의 실행 구간 — "<구간 수> <겹침 없음 True|False>"
+_rt_ivl(){ python3 - "$1" <<'PY' 2>"$T/py.err"
+import sys
+iv = {}
+for l in open(sys.argv[1]):
+    k, t, d = l.split()[:3]
+    iv.setdefault(d, {})[k] = float(t)
+xs = sorted((v['start'], v['end']) for v in iv.values() if 'start' in v and 'end' in v)
+print(len(xs), all(xs[i][1] <= xs[i + 1][0] for i in range(len(xs) - 1)))
+PY
+}
+
+# RT15 — jest 에 --maxWorkers 가 붙는다: 기본 2, PF_JEST_WORKERS=25% 면 25%. 틀린 값은 mkdir 앞에서 거부(exit 2, 결과 디렉터리 없음)
+_rt_jsyn w2; _rt_jsyn w25
+_rt_jstart w2 JEST_TRACE="$RTW/jt-w2" JEST_SLEEP=0; _rt15a=$(_rt_jwait w2)
+_rt_jstart w25 JEST_TRACE="$RTW/jt-w25" JEST_SLEEP=0 PF_JEST_WORKERS=25%; _rt15c=$(_rt_jwait w25)
+_rt15n2=$(grep -c -- ' --maxWorkers=2$' "$RTW/jt-w2" 2>"$T/py.err"); _rt15n25=$(grep -c -- ' --maxWorkers=25%$' "$RTW/jt-w25" 2>"$T/py.err")
+_rt15r=$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-w2/cls.json")" 'd["runner"]["maxWorkers"]')/$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-w25/cls.json")" 'd["runner"]["maxWorkers"]')
+case "$(_rt_tail "$_rt15a")|$(_rt_tail "$_rt15c")|$_rt15n2|$_rt15n25|$_rt15r" in *" status=PASS "*"|"*" status=PASS "*"|2|2|2/25%")
+  ok "RT15: jest 명령에 기본 --maxWorkers=2, PF_JEST_WORKERS=25% 면 --maxWorkers=25% 가 붙고 result.json runner.maxWorkers 에 남는다 (target·baseline 둘 다)";;
+  *) ng "RT15: 워커 수 플래그가 다르다 [$(_rt_tail "$_rt15a") | $(_rt_tail "$_rt15c") | 2:$_rt15n2 25%:$_rt15n25 | $_rt15r]" "PASS · PASS · 2 · 2 · 2/25%";; esac
+# RT15 — 기본 락 경로는 TMPDIR 이 아니라 홈 기준이다(샌드박스 세션은 TMPDIR 을 세션마다 다르게 준다)
+_rt15lk=$(_rt_q "$(dirname "$(_rt_result "$RTW/jr" "$RTW/jc-w2/cls.json")")/meta.json" 'd["jestLock"]')
+[ "$_rt15lk" = "$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$HOME/.cache/harness-engine/jest.lock")" ] && ok "RT15: PF_JEST_LOCK 이 없으면 락은 \$HOME/.cache/harness-engine/jest.lock 이다 (TMPDIR 무관)" \
+  || ng "RT15: 기본 락 경로가 다르다 [$_rt15lk]" "\$HOME/.cache/harness-engine/jest.lock"
+_rt15bad=""
+for _v in 0 abc 150% 0% 1.5; do
+  _rt_jsyn bad; _rt15d="$(dirname "$(_rt_result "$RTW/jr" "$RTW/jc-bad/cls.json")")"
+  PF_JEST_WORKERS="$_v" bash "$RT" start "$RTW/jr" "$(_rt_q "$RTW/jc-bad/cls.json" 'd["runNonce"]')" --snapshots="$RTW/jc-bad/snaps.json" --classify="$RTW/jc-bad/cls.json" >/dev/null 2>"$RTW/jc-bad/start.err"; _rt15rc=$?
+  [ "$_rt15rc" = 2 ] && [ ! -e "$_rt15d" ] && grep -q PF_JEST_WORKERS "$RTW/jc-bad/start.err" || _rt15bad="$_rt15bad $_v(rc=$_rt15rc)"
+done
+[ -z "$_rt15bad" ] && ok "RT15: PF_JEST_WORKERS 가 0·abc·150%·0%·1.5 이면 start 가 exit 2 로 거부하고 결과 디렉터리를 만들지 않는다" \
+  || ng "RT15: 틀린 PF_JEST_WORKERS 처리가 다르다 —$_rt15bad" "exit 2 · 디렉터리 없음"
+
+# RT16 — 한 실행 안에서 jest target 과 baseline 은 겹치지 않는다(차례로 돈다)
+_rt_jsyn ser; _rt_jstart ser JEST_TRACE="$RTW/jt-ser" JEST_SLEEP=1 PF_JEST_LOCK="$RTW/jlock-ser"; _rt16=$(_rt_jwait ser)
+[ "$(_rt_ivl "$RTW/jt-ser")" = "2 True" ] && case "$(_rt_tail "$_rt16")" in *" status=PASS "*) true;; *) false;; esac \
+  && ok "RT16: jest target 과 baseline 은 실행 구간이 겹치지 않는다 (구간 2, 겹침 없음)" \
+  || ng "RT16: jest target·baseline 이 겹치거나 구간 수가 다르다 ($(_rt_ivl "$RTW/jt-ser"), $(_rt_tail "$_rt16"))$(_diag "$T/py.err")" "2 True · PASS"
+
+# RT17 — 같은 PF_JEST_LOCK 을 쓰는 두 실행의 jest 는 겹치지 않고, 락을 못 얻은 쪽은 시간 한도에서 timeout(not-verified)이다
+_rt_jsyn la; _rt_jsyn lb
+_rt_jstart la JEST_TRACE="$RTW/jt-lock" JEST_SLEEP=2 PF_JEST_LOCK="$RTW/jlock"; _rt_jstart lb JEST_TRACE="$RTW/jt-lock" JEST_SLEEP=2 PF_JEST_LOCK="$RTW/jlock"
+_rt17a=$(_rt_jwait la 90); _rt17b=$(_rt_jwait lb 90)
+[ "$(_rt_ivl "$RTW/jt-lock")" = "4 True" ] && case "$(_rt_tail "$_rt17a")|$(_rt_tail "$_rt17b")" in *" status=PASS "*"|"*" status=PASS "*) true;; *) false;; esac \
+  && ok "RT17: 같은 PF_JEST_LOCK 을 쓰는 두 실행의 jest 4구간(각각 target·baseline)이 서로 겹치지 않는다" \
+  || ng "RT17: 락을 공유하는 두 실행의 jest 가 겹친다 ($(_rt_ivl "$RTW/jt-lock"), $(_rt_tail "$_rt17a") | $(_rt_tail "$_rt17b"))$(_diag "$T/py.err")" "4 True · PASS · PASS"
+# 락을 쥔 실행(느린 jest)이 도는 동안 짧은 PF_TEST_DEADLINE 으로 시작한 쪽은 명령을 돌리지 않고 timeout → not-verified FAIL
+_rt_jsyn ha; _rt_jsyn hb
+_rt_jstart ha JEST_TRACE="$RTW/jt-hold" JEST_SLEEP=4 PF_JEST_LOCK="$RTW/jlock2"
+for _i in $(seq 1 40); do [ -s "$RTW/jt-hold" ] && break; sleep 0.25; done
+_rt_jstart hb JEST_TRACE="$RTW/jt-wait" JEST_SLEEP=0 PF_JEST_LOCK="$RTW/jlock2" PF_TEST_DEADLINE=2
+_rt17w=$(_rt_jwait hb 30); _rt17h=$(_rt_jwait ha 90)
+_rt17q=$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-hb/cls.json")" 'd["status"], d["checks"]["jest"]["exit"], d["checks"]["jest"]["lockWaitMs"] >= 1500, sorted((f["rule"], f["blocking"]) for f in d["findings"])')
+[ ! -e "$RTW/jt-wait" ] && [ "$_rt17q" = "FAIL timeout True [('not-verified', True)]" ] && case "$(_rt_tail "$_rt17h")" in *" status=PASS "*) true;; *) false;; esac \
+  && ok "RT17: 락을 못 얻은 실행은 jest 를 돌리지 않고 시간 한도에서 timeout 으로 끝나 not-verified FAIL 이다 (대기 시간이 lockWaitMs 에 남고, 락을 쥔 쪽은 PASS)" \
+  || ng "RT17: 락 대기 시간 초과 처리가 다르다 ($_rt17q, jest 실행 흔적 $( [ -e "$RTW/jt-wait" ] && echo 있음 || echo 없음), $(_rt_tail "$_rt17h"))$(_diag "$T/py.err")" "FAIL timeout True [('not-verified', True)] · 흔적 없음"

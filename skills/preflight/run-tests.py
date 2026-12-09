@@ -10,6 +10,8 @@
 #   · 러너가 아닌 회귀 명령(meta-test·계약 검사 등)은 기준선 없이 실패하면 FAIL. meta-test 는 격리 줄과 요약 줄도 본다.
 #   · 환경 원인(모듈 없음)·0개 실행은 FAIL(not-verified) — 못 돌린 검사는 통과가 아니다.
 #   · mutate.sh 는 exit 1 이 판정에 영향 없고, exit 2·못 돌림은 FAIL. MUTATION·REF 줄을 tested[] 로 옮긴다.
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -26,7 +28,10 @@ MUT_TOKEN = '<격리 worktree>'
 SNAP_RE = re.compile(r'/pf-snap\.[A-Za-z0-9]+$')
 NONCE_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 # 같은 입력이어도 실행마다 달라지는 필드 — 결정성 대조는 이것만 뺀다(meta-test 가 이 목록으로 비교한다).
-VOLATILE = ('startedAt', 'finishedAt', 'durationMs', 'logSha256')
+VOLATILE = ('startedAt', 'finishedAt', 'durationMs', 'logSha256', 'lockWaitMs', 'baselineLockWaitMs')
+# jest 워커 수 — 기본 2. 숫자(양의 정수) 또는 jest 의 퍼센트 꼴(1%~100%). 0·음수·소수·그 밖의 문자열은 거부한다.
+JEST_WORKERS_DEFAULT = '2'
+JEST_WORKERS_RE = re.compile(r'^(?:[1-9][0-9]*|(?:[1-9][0-9]?|100)%)$')
 DIGEST_CAP = 2048
 LINT_EXT = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')
 
@@ -34,6 +39,11 @@ LINT_EXT = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')
 def die(msg, code=2):
     print(f'run-tests: {msg}', file=sys.stderr)
     sys.exit(code)
+
+
+def jest_lock_default():
+    # TMPDIR 이 아니라 홈 기준이다 — 샌드박스 세션은 TMPDIR 을 세션마다 다르게 줘서, 임시 디렉터리 락은 세션끼리 공유되지 않는다.
+    return os.path.join(os.path.expanduser('~'), '.cache', 'harness-engine', 'jest.lock')
 
 
 def git(*a, cwd=None):
@@ -138,6 +148,15 @@ def cmd_start(argv):
             raise ValueError
     except ValueError:
         die(f'PF_TEST_DEADLINE 은 양의 정수(초)다: {os.environ.get("PF_TEST_DEADLINE")!r}')
+    # jest 워커 수·머신 락 경로도 mkdir 앞에서 검증하고 meta.json 에 싣는다 — 일꾼은 start 때 잡은 값을 쓴다(호출자 PF_* 는 자식에게 안 넘긴다).
+    max_workers = os.environ.get('PF_JEST_WORKERS') or JEST_WORKERS_DEFAULT
+    if not JEST_WORKERS_RE.match(max_workers):
+        die(f'PF_JEST_WORKERS 는 양의 정수 또는 1%~100% 다: {os.environ.get("PF_JEST_WORKERS")!r}')
+    jest_lock = os.path.abspath(os.environ.get('PF_JEST_LOCK') or jest_lock_default())
+    if not os.environ.get('PF_JEST_LOCK'):
+        os.makedirs(os.path.dirname(jest_lock), exist_ok=True)   # 기본 자리만 만든다 — 준 경로의 디렉터리는 부르는 쪽 몫이다
+    if not os.path.isdir(os.path.dirname(jest_lock)) or os.path.isdir(jest_lock):
+        die(f'PF_JEST_LOCK 은 디렉터리가 있는 곳의 파일 경로다: {jest_lock!r}')
     root = results_root(repo)
     os.makedirs(root, exist_ok=True)
     d = os.path.join(root, nonce)
@@ -156,7 +175,8 @@ def cmd_start(argv):
         with open(os.path.join(d, 'snapshots.json'), 'wb') as f:
             f.write(json_bytes(snaps))
         with open(os.path.join(d, 'meta.json'), 'wb') as f:
-            f.write(json_bytes({'nonce': nonce, 'deadline': deadline, 'startedEpoch': int(time.time())}))
+            f.write(json_bytes({'nonce': nonce, 'deadline': deadline, 'startedEpoch': int(time.time()),
+                                'maxWorkers': max_workers, 'jestLock': jest_lock}))
         log = open(os.path.join(d, 'worker.log'), 'wb')
         p = subprocess.Popen([sys.executable, '-B', os.path.abspath(__file__), '_worker', d],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -399,6 +419,8 @@ class Worker:
         meta = json.load(open(os.path.join(d, 'meta.json')))
         self.t0 = time.time()
         self.deadline = self.t0 + int(meta.get('deadline') or 1800)
+        self.max_workers = str(meta.get('maxWorkers') or JEST_WORKERS_DEFAULT)
+        self.jest_lock = str(meta.get('jestLock') or jest_lock_default())
         self.nonce = self.cls['runNonce']
         self.S = self.cls.get('snapshot') or {}
         self.token = self.S.get('token') or TOKEN_DEFAULT
@@ -480,6 +502,39 @@ class Worker:
         return {'exit': code, 'text': text, 'log': log, 'logSha256': sha256_file(log),
                 'durationMs': int((time.time() - t) * 1000)}
 
+    def run_locked(self, key, role, cmd, cwd, env_extra=None):
+        """run 을 머신 전체 배타 락(flock) 안에서 돌린다 — 여러 세션의 게이트가 jest 를 겹쳐 띄워 메모리를 넘기지 않게.
+        deadline 까지 못 얻으면 명령을 돌리지 않고 시간 초과(exit 'timeout')로 돌려준다. 일꾼이 죽으면 락은 커널이 푼다."""
+        log = os.path.join(self.d, f'{key}.{role}.log')
+        t = time.time()
+        try:
+            fd = os.open(self.jest_lock, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            msg = f'run-tests: 락 파일을 열지 못했다 ({type(e).__name__}: {e.strerror})\n'
+            open(log, 'w').write(msg)
+            return {'exit': 127, 'text': msg, 'log': log, 'logSha256': sha256_file(log), 'durationMs': 0, 'lockWaitMs': 0}
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as e:
+                    if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                        raise
+                left = self.deadline - time.time()
+                if left <= 0:
+                    wait = int((time.time() - t) * 1000)
+                    msg = f'run-tests: jest 락을 {wait}ms 기다렸으나 시간 한도(PF_TEST_DEADLINE) 안에 얻지 못해 돌리지 않았다\n'
+                    open(log, 'w').write(msg)
+                    return {'exit': 'timeout', 'text': msg, 'log': log, 'logSha256': sha256_file(log), 'durationMs': 0, 'lockWaitMs': wait}
+                time.sleep(min(0.5, left))
+            wait = int((time.time() - t) * 1000)
+            r = self.run(key, role, cmd, cwd, env_extra)
+            r['lockWaitMs'] = wait
+            return r
+        finally:
+            os.close(fd)   # 닫으면 락이 풀린다. 자식은 close_fds 라 이 fd 를 물려받지 않는다
+
     # 러너 규칙 — 카테고리·프로필 testCommand 가 먼저, 그다음 package.json scripts.test·jest.config*.
     def determine_runner(self, target):
         tc = self.tm.get('testCommand')
@@ -513,6 +568,7 @@ class Worker:
             out = os.path.join(self.d, f'jest.{role}.json')
             return ('test -x node_modules/.bin/jest || { echo "run-tests: node_modules/.bin/jest 가 없다" >&2; exit 127; }; '
                     f'node_modules/.bin/jest --ci --no-coverage --json --outputFile={shlex.quote(out)}'
+                    f' --maxWorkers={shlex.quote(self.max_workers)}'
                     + (f' --config={shlex.quote(r["config"])}' if r.get('config') else '')), dict(r.get('env') or {})
         if r['kind'] == 'node-test':
             return f'PATH="$PWD/node_modules/.bin:$PATH" {r["cmd"]}', {'NODE_OPTIONS': '--test-reporter=tap'}
@@ -617,6 +673,8 @@ class Worker:
                 jobs['tsc']['baseline'] = (c, baseline, {})
         runner = self.determine_runner(target)
         res['runner'] = {k: v for k, v in runner.items() if k in ('kind', 'basis', 'config', 'scriptsTestEnv')}
+        if runner['kind'] == 'jest':
+            res['runner']['maxWorkers'] = self.max_workers   # 메모리 상한의 근거 — 2026-12-09 DECISIONS
         if runner.get('env'):
             res['runner']['envNames'] = sorted(runner['env'])   # 값은 싣지 않는다 — 이름만
         # 자식에게 넘기지 않은 호출자 변수 이름(값 없음)
@@ -644,16 +702,22 @@ class Worker:
             runner = {'kind': 'undetermined', 'basis': 'nothing-to-run'}
             res['runner'] = runner
 
-        # 병렬 실행 — 모든 (검사, role) 을 한꺼번에 띄운다
+        # 병렬 실행 — 무거운 jest 키(러너·회귀 명령)만 한 줄(target → baseline)로 직렬이고 머신 락을 잡는다.
+        #  나머지 (검사, role) 은 그 줄과, 서로와 한꺼번에 띄운다. 2026-12-09: target·baseline 이 함께 돌아 메모리를 넘겼다.
         out = {}
         threads = []
+        chains = []   # 한 스레드가 차례로 돌리는 (key, role, cmd, cwd, env) 묶음
         for key, roles in jobs.items():
-            for role, (c, cwd, e) in roles.items():
-                def go(key=key, role=role, c=c, cwd=cwd, e=e):
-                    out[(key, role)] = self.run(key, role, c, cwd, e)
-                th = threading.Thread(target=go)
-                th.start()
-                threads.append(th)
+            items = [(key, role, c, cwd, e) for role, (c, cwd, e) in roles.items()]
+            chains.extend([items] if key == 'jest' else [[i] for i in items])
+
+        def go(items):
+            for key, role, c, cwd, e in items:
+                out[(key, role)] = (self.run_locked if key == 'jest' else self.run)(key, role, c, cwd, e)
+        for items in chains:
+            th = threading.Thread(target=go, args=(items,))
+            th.start()
+            threads.append(th)
         for th in threads:
             th.join()
 
@@ -728,7 +792,8 @@ class Worker:
             tp = self.parse_runner(kind, t, target, 'target')
             bp = self.parse_runner(kind, b, baseline, 'baseline') if b else None
             ck = {'ran': True, 'kind': runner['kind'], 'exit': t['exit'], 'baselineExit': b['exit'] if b else None,
-                  'counts': tp['counts'] if tp else None, 'new': [], 'preexisting': [], 'durationMs': t['durationMs'], 'logSha256': t['logSha256']}
+                  'counts': tp['counts'] if tp else None, 'new': [], 'preexisting': [], 'durationMs': t['durationMs'], 'logSha256': t['logSha256'],
+                  'lockWaitMs': t.get('lockWaitMs'), 'baselineLockWaitMs': b.get('lockWaitMs') if b else None}
             reason = self.env_or_zero(t, tp, kind)
             if reason:
                 ck['reason'] = reason[0]

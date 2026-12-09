@@ -1616,3 +1616,27 @@ for k in ('implementer','change-planner','plan-reviewer'):
   PR 제목은 검사 범위 밖이다.
 - **어디**: `deny-terms.sh`(검사기·목록 형식 정본 `--terms-info`), `classify.sh` `_load_profile_root`·`_deny_terms_file`·`_deny_terms`,
   `preflight-run.sh` `precheck_gate`(scope deny), `receipt.sh` CONTRACT `deny-terms-recheck-at-record`, 검증은 meta-test `deny-terms.sh` DT1~DT6.
+
+## 2026-12-09
+
+### 결정론 테스트 실행 — jest 메모리 상한 (워커 수·직렬화·머신 락)
+
+- **무엇**: `run-tests.py` 의 회귀 러너(`jest` 키 — jest·node-test·러너인 회귀 명령)를 세 겹으로 묶었다. (A) 러너가 jest 면 `--maxWorkers=<N>` 을 붙인다 —
+  `PF_JEST_WORKERS`(기본 2, 양의 정수 또는 `1%`~`100%`)를 start 가 mkdir 앞에서 검증하고 meta.json 에 담아 일꾼이 그 값을 쓴다(result.json `runner.maxWorkers`).
+  (B) 이 키의 target 과 baseline 은 한 스레드에서 차례로 돈다. eslint·관례·tsc·suite 는 전과 같이 서로 그리고 이 줄과 병렬이다.
+  (C) 이 키의 각 실행은 머신 전체 배타 락(`fcntl.flock`, 파일은 `PF_JEST_LOCK` — 기본 `~/.cache/harness-engine/jest.lock` — 샌드박스 세션은 `TMPDIR` 을 세션마다 달리 줘서 임시 디렉터리 락은 공유되지 않는다)을 잡고 돈다. 락은 start 가 meta.json 에
+  담는다. `PF_TEST_DEADLINE` 까지 못 얻으면 명령을 돌리지 않고 `exit: 'timeout'` 으로 끝나 기존 시간 초과 경로(not-verified)를 탄다. 대기 시간은
+  `checks.jest.lockWaitMs`·`baselineLockWaitMs` 에 남고 VOLATILE(결정성 대조에서 뺀다)에 들어간다.
+- **왜**: 2026-12-09, 24GB·CPU 15개 맥에서 게이트가 메모리를 넘겨 macOS JetsamEvent 보고서에 `node` 프로세스 84개가 60GB 를 쥔 기록이 남았다. 원인은 셋이 겹친 것이다.
+  jest 에 `--maxWorkers` 가 없어 워커가 CPU 수-1 = 14개였고(ts-jest 타입 검사 워커는 개당 1.5~2.5GB), 병렬 실행이 target·baseline 을 동시에 띄워 2×14 개가 됐고,
+  여러 Claude 세션이 게이트를 동시에 돌려 그만큼 곱해졌다. 대상 레포(TypeScript 서비스 레포, jest 27)의 jest 는 `--workerIdleMemoryLimit`(jest 29)이 없어 워커 수로만 막는다.
+- **실측**: 같은 맥의 작은 TypeScript 서비스 레포(테스트 551개)에서 jest 한 번의 프로세스 트리 RSS 최고치가 기본(워커 14) 6,686MB,
+  `--maxWorkers=2` 2,282MB 였고 소요는 6초 → 9초였다(0.5초 간격 `ps` 합산). 큰 레포에서 줄어드는 폭은 재지 않았다.
+- **결정**: 기본 워커 2 · target→baseline 직렬 · 머신 락 하나. 락은 `flock` 이라 일꾼이 죽으면 커널이 풀므로 낡은 락 처리가 없다. 락 fd 는 자식에게 물려주지 않는다(close_fds).
+  락을 잡는 것은 회귀 러너(`jest` 키)뿐이다 — meta-test 같은 suite 는 잡지 않는다. 호출자 PF_* 를 자식에게 넘기지 않는 규칙(`child_env_drop`)은 그대로다 — 값은 명령줄 플래그로 넘긴다.
+  `ENGINE_VERSION` 은 그대로(2.10): 프로필·카테고리 계약과 무관한 실행기 동작 변경이다. PR 게이트의 결과 재사용은 버전이 아니라 `run-tests.py` 코드 해시로 끊긴다(2026-12-03).
+- **한계**: 세션이 게이트 밖에서 jest 를 직접 돌리는 것은 막지 못한다. tsc 의 target·baseline 은 아직 병렬이다. 락 파일이 홈 기준이라 사용자가 다르면
+  락을 공유하지 않는다. `PF_JEST_LOCK` 을 따로 준 실행은 그 경로를 쓰는 실행끼리만 막는다. 워커 2 일 때 큰 레포의 소요 증가는 재지 않았다
+  (느려지면 PF_JEST_WORKERS 로 올린다).
+- **어디**: `run-tests.py` `cmd_start`(검증·meta.json)·`Worker.runner_cmd`·`Worker.run_locked`·`Worker.main` 의 실행 묶음, `run-tests.sh` 환경 절,
+  검증은 meta-test `run-tests.sh` RT15~RT17.
