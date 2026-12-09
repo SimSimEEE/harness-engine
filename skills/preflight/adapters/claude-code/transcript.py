@@ -40,7 +40,7 @@
 #   사용자 메시지로 시작한 턴이면 런타임이 '사용자 요청 중계' 메시지를 프롬프트 앞에 하나 더 쓴다 — 그래서 목록이다.
 #
 # ── 줄 나누기 ────────────────────────────────────────────────────────
-#   events(splitlines=False)·runtime_inputs: UTF-8(errors=replace)로 열고 '\n' 줄 단위로 읽는다.
+#   events(splitlines=False)·runtime_inputs: UTF-8(errors=replace)로 열어 파일 순회로 읽는다 — universal newlines 라 '\n'·'\r\n'·'\r' 이 모두 줄 끝이다.
 #   events(splitlines=True): 로캘 인코딩(errors=ignore)으로 통째로 읽어 str.splitlines() 로 나눈다 — receipt.sh lane 증거 스캔이
 #   써 온 읽기라 그대로 둔다(U+2028 같은 줄 구분자가 든 행은 둘로 갈려 건너뛰어진다).
 import glob
