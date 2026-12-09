@@ -144,6 +144,7 @@ flowchart LR
 | 이벤트 | matcher | 스크립트 | timeout |
 |---|---|---|---|
 | PreToolUse | `Bash` | `preflight-gate.sh` | 15s |
+| PreToolUse | `Bash` | `jest-guard.sh` | 5s |
 | PreToolUse | `Edit\|Write\|MultiEdit\|NotebookEdit` | `main-edit-guard.sh` | 5s |
 | PostToolUse | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `edit-observe.sh` | 5s |
 | UserPromptSubmit | `*` | `category-context.sh` | 5s |
@@ -153,6 +154,8 @@ flowchart LR
 <!-- harness:end -->
 
 `main-edit-guard.sh` 는 메인 세션의 레포 직접 편집을 막고 `implementer` 위임을 강제한다(모드 `mainEditGuard` off|warn|enforce, 기본 off). 통과하는 편집의 바뀐 줄 수 상한은 기본 2이고 `mainEditMaxLines`(환경변수 `PF_MAIN_EDIT_MAX_LINES` > 설치본 config.json > 오버레이 `edit-guard.json` 의 `maxLines`)로 넓힌다. 한도를 설정하면 Write 도 같은 한도로 판정한다 — 설정 없이는 Write 는 예전처럼 막힌다.
+
+`jest-guard.sh` 는 세션이 Bash 로 직접 돌리는 jest 의 워커 수를 묶는다 — `--maxWorkers` 등이 없는 jest 실행(`npx jest`·`node_modules/.bin/jest`·scripts.test 가 jest 인 `npm test`)을 거부(enforce)하거나 알리고(warn), 부모만 죽이는 `pkill -f jest` 에는 `jest-worker` 도 죽이라고 알린다(모드 `jestGuard` off|warn|enforce, 기본 off. 환경변수 `PF_JEST_GUARD` > 설치본 config.json > 오버레이 `edit-guard.json`). 근거·한계는 `skills/preflight/DECISIONS.md` 2026-12-09.
 
 ## 라이선스
 

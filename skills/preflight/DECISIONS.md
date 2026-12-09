@@ -1641,3 +1641,29 @@ for k in ('implementer','change-planner','plan-reviewer'):
   (B) 는 락을 못 연 경우에도 직렬을 지키는 이중 방어다. 기본 락 디렉터리를 만들 수 없으면(읽기 전용 HOME) start 가 exit 2 로 거부한다.
 - **어디**: `run-tests.py` `cmd_start`(검증·meta.json)·`Worker.runner_cmd`·`Worker.run_locked`·`Worker.main` 의 실행 묶음, `run-tests.sh` 환경 절,
   검증은 meta-test `run-tests.sh` RT15~RT17.
+
+### Bash 로 직접 돌리는 jest 가드 — 워커 수 미제한 실행 거부·부모만 죽이는 pkill 안내 (`hooks/jest-guard.sh`)
+
+- **무엇**: PreToolUse(Bash) 훅 `jest-guard.sh` 를 더했다. 명령을 따옴표·히어독을 지키며 단순 명령으로 쪼개 (1) 워커 수가 묶이지 않은 jest 실행을 deny(enforce)·additionalContext(warn)로,
+  (2) jest 를 가리키는데 `jest-worker`·`processChild` 는 겨누지 않는 `pkill`·`killall` 을 additionalContext 로 알린다(막지 않는다 — warn·enforce 모두).
+  jest 실행으로 보는 모양: `jest`·`*/node_modules/.bin/jest`·`npx|bunx|pnpx jest`·`npm|pnpm|yarn|bun exec|dlx|run jest`·`node …/.bin/jest`·`…/jest/bin/jest.js`,
+  그리고 `npm test`·`npm t`·`npm run test`·`yarn|pnpm|bun test` 중 작업 디렉터리(가장 가까운 package.json)의 `scripts.test` 에 jest 가 있는 것.
+  묶임: 인자(npm·yarn 은 `--` 뒤 인자와 scripts.test 문자열 포함)에 `--maxWorkers`·`-w`·`--runInBand`·`-i`·`--watch`·`--watchAll`·`--listTests`·`--version`·`--help`·`--showConfig` 가 있거나,
+  쓰이는 jest 설정(JSON 만)이 `maxWorkers` 를 정함. 앞의 `VAR=값`·`env`·`time`·`command`·`exec`·`nohup`·`nice`, `bash|sh|zsh -c '…'`(두 겹), 앞선 `cd <경로>` 를 따른다.
+  모드 `jestGuard` off|warn|enforce — 환경변수 `PF_JEST_GUARD` > 설치본 config.json > 오버레이 `edit-guard.json` > 기본 off(그 밖의 값은 off). 로그는 `event=jest-guard`
+  (`outcome` deny|warn|allow|context|error, `reason`, `mode`, `modeSource`, `form`, `pkill`) — 명령 문자열은 쓰지 않는다. allow 는 jest 실행으로 알아본 명령이 묶여 있을 때만 쓴다(Bash 호출마다 쓰면 로그가 터진다).
+- **왜**: 게이트 안의 jest 는 `run-tests.py` 가 묶었지만(위 항목) 세션·서브에이전트가 Bash 로 `npx jest`·`LS=1 npx jest --config=…`·`npm test` 를 돌리는 것은 그 밖이다.
+  2026-12-09 24GB·CPU 15개 맥(TypeScript 서비스 레포, jest 27, ts-jest)에서 `--maxWorkers` 없이는 워커가 CPU 수-1 = 14개이고 개당 1.5~2.5GB 였다. 테스트 551개 레포의 한 번 실행 프로세스 트리 RSS 최고치는
+  기본 6,686MB, `--maxWorkers=2` 2,282MB(위 항목의 측정). 또 `pkill -f "jest --config"` 는 jest 부모만 죽여 워커(`…/jest-worker/build/workers/processChild.js`)가 고아로 남는다 —
+  관측: 그 pkill 8초 뒤 jest 프로세스 33개가 살아 있었고, 2GB 워커가 재부팅까지 1시간 이상 살아 있었다.
+- **결정**: 엔진 기본은 off(main-edit-guard 와 같은 원칙 — 켜는 것은 오버레이·머신 몫). **다시 쓰지 않고 거부하며 방법을 알려 준다**: PreToolUse 는 입력을 바꿀 수 있어
+  `--maxWorkers=2` 를 몰래 붙일 수도 있지만, 모델이 쓴 명령이 조용히 달라지면 출력을 읽을 때 속고(워커 수 때문에 소요가 달라진다) 어느 명령이 돌았는지 기록과 어긋난다.
+  deny 사유가 해결(`--maxWorkers=2`, npm·yarn·pnpm 은 `-- --maxWorkers=2`)·이유(워커 수×GB)·끄는 법을 말하므로 모델은 한 번 더 호출해 고친다. pkill 은 **안내만** 한다 —
+  죽이는 것 자체는 정당한 행위이고, 필요한 것은 워커도 죽이라는 정보다. fail-open: 입력·셸 파싱 실패·예외는 출력 없이 통과(로그 error 만, 모드가 off 가 아닐 때).
+  서브에이전트(`agent_id` 있음)도 같은 판정이다 — 오히려 jest 를 직접 돌리는 쪽이다.
+- **한계**: 스크립트·Makefile 이 내부에서 jest 를 부르는 경우(예: `npm run test:unit`, `make test`)는 못 본다 — `scripts.test` 하나만 읽는다. JS·TS 로 된 jest 설정(`jest.config.js|ts`)은 읽지 않고
+  안 묶인 것으로 본다(그 설정이 `maxWorkers` 를 정해도 거부될 수 있다 — 플래그로 풀린다). cwd 추적은 최선이다: 앞선 `cd <경로>` 만 따르고 서브셸 범위·변수 경로(`cd "$X"`)·`pushd` 는 못 따른다.
+  `bash -c` 는 두 겹까지, 큰따옴표 안의 `$(…)`·변수·명령 치환·`eval` 로 만든 명령은 풀지 않는다. 히어독 본문은 명령으로 보지 않는다. `pkill` 은 jest 를 이름으로 겨눈 것만 본다
+  (`pkill -f node` 나 PID 로 죽이는 것은 보지 않는다). 효과(실제 메모리 감소)는 재지 않았다 — 판정 정확도만 meta-test 로 검증했다.
+  `eval`·`xargs`·`npm --prefix`·`yarn --cwd`·`pnpm --filter` 처럼 값을 받는 PM 옵션이 앞에 오는 형태는 알아보지 못해 통과한다.
+- **어디**: `hooks/jest-guard.sh`(모드·판정·로그 정본은 머리 주석), 등록 `settings.hooks.json`(PreToolUse·Bash·5초), 검증 meta-test `jest-guard.sh` JG1~JG13.
