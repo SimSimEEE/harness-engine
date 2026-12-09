@@ -10,6 +10,65 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### 상태 경로의 홈 결정이 둘로 갈린다 — 로그·계획은 `CLAUDE_CONFIG_DIR` 를 안 따른다
+위치: `skills/preflight/adapters/claude-code/paths.py`.
+
+```bash
+$ cd skills/preflight/adapters/claude-code
+$ HOME=/h CLAUDE_CONFIG_DIR=/c PF_LOG= PF_PLANS= python3 -B -c 'import paths as p; print(p.log_path()); print(p.plans_root()); print(p.agents_dir()); print(p.projects_root())'
+/h/.claude/preflight-log.jsonl
+/h/.claude/plans
+/c/agents
+/c/projects
+```
+
+- `CLAUDE_CONFIG_DIR` 를 쓰는 머신에서는 관측 로그·계획이 에이전트 정의·세션 전사와 다른 홈에 생긴다.
+- 어댑터로 옮길 때 값을 바꾸지 않으려고 그대로 뒀다. 맞추면 그 머신의 로그·계획 자리가 옮겨 가고, 이전 로그를 읽는 측정 도구가 빈 결과를 낸다.
+
+→ 닫는 방법: `log_path`·`plans_root` 기본값을 `config_home()` 아래로 옮기고, 옛 자리에 파일이 있으면 경고하는 한 번짜리 안내를 둔다.
+→ 먼저 셀 지표: `CLAUDE_CONFIG_DIR` 를 실제로 쓰는 설치 수. 0 이면 맞춰도 옮겨 갈 로그가 없다.
+
+### 측정 도구의 전사 루트 기본값이 어댑터와 다르다
+위치: `skills/preflight/gate-token-measure.py:258` · `skills/preflight/lane-value-measure.py:245`.
+
+```bash
+$ git grep -n "default=os.path.expanduser('~/.claude/projects')" -- skills/preflight
+skills/preflight/gate-token-measure.py:258:    ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+skills/preflight/lane-value-measure.py:245:    ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+```
+
+- 증거 어댑터의 `projects_root()` 는 `CLAUDE_CONFIG_DIR` 를 따르는데 두 도구의 `--root` 기본값은 따르지 않는다. 같은 전사를 다른 자리에서 찾는다.
+- 두 도구는 전사 형식(`agent-*.jsonl`·`wf_*.json`)도 직접 읽는다. 판정에 쓰이지 않아 어댑터 경계 작업에서 뺐다.
+
+→ 닫는 방법: 기본값을 `paths.projects_root()` 로 바꾸고, 전사 읽기를 `transcript.py` 를 거치게 한다.
+→ 먼저 셀 지표: 위 첫 항목과 같다 — `CLAUDE_CONFIG_DIR` 를 쓰는 설치가 없으면 지금 값의 차이는 0 이다.
+
+### 기록 에이전트가 실행 표식을 줄 안에 섞으면 기록이 됐는데도 `NOT_RUN` 이 된다
+위치: `skills/preflight/preflight.js` `autoRecordStatus`.
+
+워크플로 안 기록은 `pf-record-ran=<표식>` 이 **한 줄 전체**일 때만 실행으로 본다. 기록 에이전트가 출력을 `… / pf-record-ran=… / recorded: …` 처럼 한 줄로 이어 옮기면
+`receipt.sh` 는 영수증을 썼는데 워크플로 결과는 `NOT_RUN` 이고, 메인에게 다시 기록하라고 안내한다. 커밋 훅은 영수증을 보므로 막지는 않는다.
+
+```bash
+$ find ~/.claude/projects -path '*/workflows/wf_*/journal.jsonl' -newermt 2026-12-01 \
+    | xargs grep -h 'pf-record-ran=' | python3 -c '
+import json,re,sys
+n=own=0
+for l in sys.stdin:
+    for m in re.finditer(r"\"stdout\": \"((?:[^\"\\]|\\.)*)\"", json.dumps(json.loads(l), ensure_ascii=False)):
+        out = json.loads("\"" + m.group(1) + "\"")
+        if "pf-record-ran=" in out:
+            n += 1; own += any(x.strip().startswith("pf-record-ran=") and " " not in x.strip() for x in out.split("\n"))
+print(n, own, n - own)'
+426 413 13
+```
+
+- 2026-12-01 이후 기록 에이전트 출력 426건 중 13건이 표식을 한 줄로 내지 않았다.
+- 표식 줄을 한 줄 전체로 요구하는 것은 에이전트가 표식을 지어내지 못하게 하려는 것이다(지어낸 종료코드를 거부로 세지 않는다). 줄 안 어디서나 받으면 그 보호가 약해진다.
+
+→ 닫는 방법: 기록 에이전트에 stdout 을 고치지 말고 그대로 옮기라는 지시를 강화하거나, 판정을 에이전트 보고가 아니라 관측 로그의 `record` 이벤트(이번 분류의 runNonce)로 확인한다.
+→ 먼저 셀 지표: 위 명령의 세 번째 수(줄 안에 섞인 건수)를 주 단위로. 지시를 바꾼 뒤에도 0 이 아니면 로그 대조로 간다.
+
 ### 금지어 검사가 NUL 없는 비UTF-8 내용을 통과시킨다
 위치: `skills/preflight/deny-terms.sh` 추가 줄 검사 (`binary` 판정 바로 아래).
 
