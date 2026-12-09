@@ -119,8 +119,13 @@ record)
     CLASSIFY_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/classify.sh" \
     DENY_TERMS_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deny-terms.sh" \
     TESTS_EVIDENCE_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tests-evidence.py" \
+    EVIDENCE_ADAPTER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/adapters/claude-code" \
     PF_CATS="$(pf_category_roots)" python3 - <<'PY'
 import json, os, re, subprocess, sys
+# 세션 전사는 증거 어댑터로만 읽는다(adapters/claude-code/transcript.py 머리의 데이터 계약). 심링크로 불려도 실경로에서 찾는다.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.realpath(os.environ['EVIDENCE_ADAPTER']))
+import transcript as _tx
 
 # CONTRACT: json-out-is-one-function — 정본은 lib.sh. JSON 을 쓰는 자리는 전부 여기를 지난다.
 def _json_out(obj, **kw):
@@ -212,7 +217,6 @@ if os.environ.get('OPT_B64') == '1' or os.environ.get('OPT_SHA') == '1':
     if os.environ.get('OPT_B64') == '1':
         _accept_lanes(os.environ.get('LANES_B64'), '--lanes-b64')
 if _OPT_MARKER:
-    import glob as _gm, time as _tm
     _mk = os.environ.get('TMARKER') or ''
     _found = []
     if os.environ.get('POS_TRANSCRIPTS'):
@@ -221,19 +225,8 @@ if _OPT_MARKER:
         sys.exit(2)
     # 표식 꼴을 먼저 본다 — 짧거나 흔한 문자열이면 남의 전사까지 걸린다.
     if re.fullmatch(r'pf-record:[A-Za-z0-9_-]{1,64}:[0-9a-f]{16}', _mk):
-        # 루트는 세션 전사가 쌓이는 자리 — CLAUDE_CONFIG_DIR 가 있으면 그 아래, 없으면 ~/.claude. 최근 6시간 안에
-        # 바뀐 agent 전사만 본다(기록 시점의 워크플로는 방금 돌았다 — 오래된 전사를 다 읽지 않는다).
-        _root = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
-        _cut = _tm.time() - 6 * 3600
-        _hits = set()
-        for _f in _gm.glob(os.path.join(_gm.escape(_root), '*', '*', 'subagents', 'workflows', 'wf_*', 'agent-*.jsonl')):
-            try:
-                if os.path.getmtime(_f) < _cut: continue
-                with open(_f, 'rb') as _fh:
-                    if _mk.encode() in _fh.read(): _hits.add(os.path.dirname(_f))
-            except OSError:
-                continue
-        _found = sorted(_hits)
+        # 최근 6시간 안에 바뀐 워크플로 에이전트 전사만 본다(기록 시점의 워크플로는 방금 돌았다 — 오래된 전사를 다 읽지 않는다).
+        _found = _tx.workflow_dirs_with(_mk.encode(), 6 * 3600)
     if len(_found) != 1:
         print(f"게이트 기록 거부 — 전사 표식으로 워크플로 전사 디렉터리를 하나로 정하지 못했다 ({len(_found)}개): {_mk}")
         print("  워크플로 결과의 Transcript dir 을 마지막 인자로 넘겨 메인에서 기록해라.")
@@ -245,32 +238,12 @@ if _OPT_MARKER:
         # 처음 응답하기 전의 user 메시지들이다 — 사용자 메시지로 시작한 턴이면 런타임이 '사용자 요청 중계' 메시지를 프롬프트
         # 앞에 하나 더 쓴다(그때 프롬프트는 두 번째 user 메시지다). 에이전트 자신의 도구 호출·출력(첫 응답 뒤 줄)에 쓴
         # `pf-record-lanes=` 는 입력이 아니다. payload 는 표식이 든 그 메시지에서만 읽는다 — 전사 하나·메시지 하나·줄 하나일 때만 받는다.
-        # 런타임 입력은 상위 `type` 이 `user` 인 행만이다 — 첫 응답 전에도 `api-request-blob` 같은 부가 행이 role user 로 요청 사본(프롬프트 포함)을
-        # 싣는다(실측 11-25).
+        # 런타임 입력의 정의(첫 응답 전·요청 사본 행 제외)는 어댑터 runtime_inputs 다.
         # 런타임은 프롬프트 앞에 머리말 한 줄을 붙이고 모든 줄을 공백 두 칸 들여 쓴다 — 줄 머리 공백을 허용한다.
         _payloads = []
-        for _f in sorted(_gm.glob(os.path.join(_gm.escape(_found[0]), 'agent-*.jsonl'))):
-            _inputs = []
+        for _f in sorted(_tx.agent_transcripts(_found[0])):
             try:
-                with open(_f, encoding='utf-8', errors='replace') as _fh:
-                    for _ln in _fh:
-                        try:
-                            _o = json.loads(_ln)
-                        except Exception:
-                            continue
-                        _m = _o.get('message') if isinstance(_o, dict) else None
-                        if not isinstance(_m, dict):
-                            continue
-                        _c = _m.get('content')
-                        _blocks = _c if isinstance(_c, list) else []
-                        if _m.get('role') == 'assistant' or _o.get('type') == 'assistant' or any(
-                                isinstance(b, dict) and b.get('type') in ('tool_use', 'tool_result') for b in _blocks):
-                            break
-                        # 런타임 부가 행(`api-request-blob` 등 — 요청 사본이라 프롬프트가 한 번 더 실린다)은 입력으로 세지 않는다.
-                        if _o.get('type') != 'user' or _m.get('role') != 'user':
-                            continue
-                        _inputs.append(_c if isinstance(_c, str) else '\n'.join(
-                            b.get('text', '') for b in _blocks if isinstance(b, dict) and b.get('type') == 'text'))
+                _inputs = _tx.runtime_inputs(_f)
             except OSError:
                 continue
             for _first in _inputs:
@@ -820,87 +793,74 @@ def _origin_read(name, inp, origin):
 # (권한 거부·분류기 차단·입력 검증 실패)는 명령이 돌지 않은 것이다. 실측: test-runner 스위트 호출 4,426건 중
 # 오류 결과 62건 — 56건은 종료코드 결과라 실행으로 세고, 6건은 미실행이라 뺀다.
 _EXITED = re.compile(r'\s*Exit code \d+')
-def _result_text(c):
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return ''.join(x.get('text') or '' for x in c if isinstance(x, dict) and x.get('type') == 'text')
-    return ''
 
 def _scan_transcripts(d):
     """워크플로 전사에서 lane 별 실행 사실을 뽑는다. {lane: {calls, errors, first, last}}"""
-    import glob as _g
     _origin = os.environ.get('REPO_TOP') or ''
     out = {}
-    for f in _g.glob(os.path.join(d, 'agent-*.jsonl')):
+    for f in _tx.agent_transcripts(d, escape=False):
         lane = None; calls = 0; errors = 0; first = None; last = None; _lane = None; live = 0; oreads = 0
         # 구조화 출력은 **스키마 검증에 거절되면 재시도**된다. 거절된 호출을 판정으로 세면
         # 재시도로 통과한 lane 이 FAIL 로 읽힌다 — 전사 1,422건 중 427건(3할)이 이 형태다.
-        # 호출 id 를 들고 있다가 tool_result 가 is_error 면 그 호출을 판정에서 뺀다.
+        # 호출 id 를 들고 있다가 오류 결과(result.isError)면 그 호출을 판정에서 뺀다.
         # 채택은 **가장 늦게 수락된 호출** — 워크플로가 보는 최종 결과와 같다.
         # lane 귀속은 **수락된 출력**에만 근거한다. 거절된 호출의 lane 을 받으면 baseline 이
         # lane="test-runner" 로 거절당한 전사의 도구호출이 test-runner 증거에 합산돼
         # no-lane-evidence 가 우회된다. 수락된 것이 하나도 없으면 이 전사는 귀속하지 않는다.
         vers = set(); mods = set()   # 관측 전용 — Claude Code 버전·assistant 모델 ID (판정에 쓰지 않는다)
-        cmds = {}      # tool_use_id → 실행한 명령 — 회귀 명령이 실제로 돌았는지 기록 단계가 본다
-        cand = {}      # tool_use_id → (timestamp, verdict)
+        cmds = {}      # 호출 id → 실행한 명령 — 회귀 명령이 실제로 돌았는지 기록 단계가 본다
+        cand = {}      # 호출 id → (timestamp, verdict)
         rejected = set()
-        try: lines = open(f, errors='ignore').read().splitlines()
+        try: evs = _tx.events(f, splitlines=True)
         except Exception: continue
-        for line in lines:
-            try: rec = json.loads(line)
-            except Exception: continue
-            ts = rec.get('timestamp')
-            _v0 = rec.get('version')
-            if isinstance(_v0, str) and _v0: vers.add(_v0)
-            _m0 = rec.get('message')
-            if isinstance(_m0, dict) and _m0.get('role') == 'assistant' and isinstance(_m0.get('model'), str) and _m0['model']:
-                mods.add(_m0['model'])
-            content = (rec.get('message') or {}).get('content')
-            if not isinstance(content, list): continue
-            for b in content:
-                if not isinstance(b, dict): continue
-                if b.get('type') == 'tool_use':
-                    nm = str(b.get('name') or '')
-                    if 'StructuredOutput' in nm:
-                        # lane 식별은 **구조화 출력**에서만 한다. 프롬프트에도 lane 이름이
-                        # 들어 있어 본문 grep 으로 잡으면 남의 전사를 자기 것으로 오인한다.
-                        _in = b.get('input') or {}
-                        _lane = _in.get('lane')
-                        # 구조화 출력을 냈으면 verdict 는 반드시 어휘 안에 있어야 한다.
-                        # 없거나 열거 밖이면 fail-closed 로 FAIL 취급 — 그러지 않으면
-                        # reported 가 None 이 되어 승격 검사가 통째로 건너뛰어진다.
-                        _v = _in.get('verdict')
-                        if _v not in _RANK:
-                            _v = 'FAIL'
-                        # verdict=PASS 라도 blocking findings 가 있으면 워크플로는 FAIL 로 집계한다.
-                        elif any((x or {}).get('blocking') for x in (_in.get('findings') or [])):
-                            _v = 'FAIL'
-                        # id 가 없으면 위치로 키를 만든다 — 버리면 그 lane 의 판정이 사라진다
-                        # lane 도 함께 들고 있다가 **수락된** 호출의 것만 채택한다.
-                        cand[b.get('id') or f'_pos{len(cand)}'] = (ts or '', _v, _lane, _in)
-                    else:
-                        calls += 1
-                        oreads += _origin_read(nm, b.get('input'), _origin)
-                        # 규칙·근거·실측은 _LIVE 정의. 히어독 본문은 파일로 쓰인 것이라 뺀다.
-                        _cmd = (b.get('input') or {}).get('command') or ''
-                        if isinstance(_cmd, str) and _cmd:
-                            cmds[b.get('id') or f'_pos{len(cmds)}'] = _HEREDOC.sub(' ', _cmd)
-                        if isinstance(_cmd, str) and _LIVE.search(_HEREDOC.sub(' ', _cmd)):
+        for ev in evs:
+            k = ev['kind']
+            if k == 'meta':
+                if ev['version']: vers.add(ev['version'])
+                if ev['model']: mods.add(ev['model'])
+                continue
+            ts = ev['ts']
+            if k == 'call':
+                nm = ev['tool']
+                if 'StructuredOutput' in nm:
+                    # lane 식별은 **구조화 출력**에서만 한다. 프롬프트에도 lane 이름이
+                    # 들어 있어 본문 grep 으로 잡으면 남의 전사를 자기 것으로 오인한다.
+                    _in = ev['input'] or {}
+                    _lane = _in.get('lane')
+                    # 구조화 출력을 냈으면 verdict 는 반드시 어휘 안에 있어야 한다.
+                    # 없거나 열거 밖이면 fail-closed 로 FAIL 취급 — 그러지 않으면
+                    # reported 가 None 이 되어 승격 검사가 통째로 건너뛰어진다.
+                    _v = _in.get('verdict')
+                    if _v not in _RANK:
+                        _v = 'FAIL'
+                    # verdict=PASS 라도 blocking findings 가 있으면 워크플로는 FAIL 로 집계한다.
+                    elif any((x or {}).get('blocking') for x in (_in.get('findings') or [])):
+                        _v = 'FAIL'
+                    # id 가 없으면 위치로 키를 만든다 — 버리면 그 lane 의 판정이 사라진다
+                    # lane 도 함께 들고 있다가 **수락된** 호출의 것만 채택한다.
+                    cand[ev['id'] or f'_pos{len(cand)}'] = (ts or '', _v, _lane, _in)
+                else:
+                    calls += 1
+                    oreads += _origin_read(nm, ev['input'], _origin)
+                    # 규칙·근거·실측은 _LIVE 정의. 히어독 본문은 파일로 쓰인 것이라 뺀다.
+                    _cmd = (ev['input'] or {}).get('command') or ''
+                    if isinstance(_cmd, str) and _cmd:
+                        cmds[ev['id'] or f'_pos{len(cmds)}'] = _HEREDOC.sub(' ', _cmd)
+                    if isinstance(_cmd, str) and _LIVE.search(_HEREDOC.sub(' ', _cmd)):
+                        live += 1
+                    # 크롬 세션 — 규칙은 _LIVE 정의 위. 호스트는 Bash 쪽과 같이 보지 않는다.
+                    elif nm.endswith('claude-in-chrome__navigate'):
+                        _url = (ev['input'] or {}).get('url') or ''
+                        if isinstance(_url, str) and _LIVE.match(_url):
                             live += 1
-                        # 크롬 세션 — 규칙은 _LIVE 정의 위. 호스트는 Bash 쪽과 같이 보지 않는다.
-                        elif nm.endswith('claude-in-chrome__navigate'):
-                            _url = (b.get('input') or {}).get('url') or ''
-                            if isinstance(_url, str) and _LIVE.match(_url):
-                                live += 1
-                        if ts and (first is None or ts < first): first = ts
-                        if ts and (last is None or ts > last): last = ts
-                elif b.get('type') == 'tool_result' and b.get('is_error'):
-                    errors += 1
-                    if b.get('tool_use_id') in cand: rejected.add(b['tool_use_id'])
-                    # CONTRACT: suites-run-is-counted — 실행되지 않은 호출은 명령에서 뺀다 (_EXITED 정의 참고)
-                    elif b.get('tool_use_id') in cmds and not _EXITED.match(_result_text(b.get('content'))):
-                        del cmds[b['tool_use_id']]
+                    if ts and (first is None or ts < first): first = ts
+                    if ts and (last is None or ts > last): last = ts
+            elif k == 'result' and ev['isError']:
+                errors += 1
+                if ev['id'] in cand: rejected.add(ev['id'])
+                # CONTRACT: suites-run-is-counted — 실행되지 않은 호출은 명령에서 뺀다 (_EXITED 정의 참고)
+                elif ev['id'] in cmds and not _EXITED.match(''.join(t or '' for t in ev['texts'])):
+                    del cmds[ev['id']]
         # CONTRACT: rejected-excluded
         accepted = [v for k, v in cand.items() if k not in rejected]
         # 판정 자신의 시각으로 고른다. 도구호출 시각(last)을 쓰면 판정 시각과 어긋난다.

@@ -66,7 +66,6 @@
 #   tests-evidence.py review-stamp <repo>         (receipt.sh record commit 이 전사로 검증한 code-reviewer PASS 에 부른다)
 #       stdin {"classify", "output":<채택된 구조화 출력>} → {"nonce","findings","blocking","key"|"unavailable"} — 영수증 procedure.reviewReuse
 import calendar
-import glob
 import hashlib
 import json
 import os
@@ -75,6 +74,11 @@ import shlex
 import subprocess
 import sys
 import time
+
+# 세션 전사는 증거 어댑터로만 읽는다(adapters/claude-code/transcript.py 머리의 데이터 계약). 심링크로 불려도 실경로에서 찾는다.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'adapters', 'claude-code'))
+import transcript  # noqa: E402
 
 NONCE_RE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 DONE_RE = re.compile(r'^pf-tests-done nonce=(\S+) status=(\S+) exit=(\d+) sha256=([0-9a-f]{64})$')
@@ -120,45 +124,15 @@ def _epoch(ts):
     return calendar.timegm((int(y), int(mo), int(d), int(h), int(mi), int(s))) + (float('0.' + frac) if frac else 0.0)
 
 
-def _text(content):
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
-    return ''
-
-
-def _projects_root():
-    return os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
-
-
 # 후보 전사 — 메인 세션 전사와 같은 세션의 서브에이전트 전사(워크플로 아래 제외).
 #  워크플로 전사 디렉터리는 `<root>/<proj>/<session>/subagents/workflows/wf_*` 꼴이다(receipt.sh 표식 탐색과 같은 레이아웃).
 #  둘 다 없으면 `<root>/*/*.jsonl` 최상위에서 최근 6시간 안에 바뀌었고 완료 줄이 든 파일이 정확히 하나일 때만 그것을 쓴다.
 def candidates(tdir, nonce):
     if tdir:
-        wf = os.path.realpath(tdir) if os.path.isdir(tdir) else os.path.abspath(tdir)
-        wfs = os.path.dirname(wf)
-        sub = os.path.dirname(wfs)
-        sess = os.path.dirname(sub)
-        if (os.path.basename(wf).startswith('wf_') and os.path.basename(wfs) == 'workflows'
-                and os.path.basename(sub) == 'subagents'):
-            found = ([sess + '.jsonl'] if os.path.isfile(sess + '.jsonl') else []) \
-                + sorted(glob.glob(os.path.join(glob.escape(sub), 'agent-*.jsonl')))
-            if found:
-                return found, 'session', None
-    pat = f'pf-tests-done nonce={nonce} '.encode()
-    cut = __import__('time').time() - RECENT
-    hits = []
-    for f in glob.glob(os.path.join(glob.escape(_projects_root()), '*', '*.jsonl')):
-        try:
-            if os.path.getmtime(f) < cut:
-                continue
-            with open(f, 'rb') as fh:
-                if pat in fh.read():
-                    hits.append(f)
-        except OSError:
-            continue
+        found = transcript.session_transcripts(tdir)
+        if found:
+            return found, 'session', None
+    hits = transcript.recent_transcripts_with(f'pf-tests-done nonce={nonce} '.encode(), RECENT)
     if len(hits) == 1:
         return hits, 'search', None
     return [], 'search', len(hits)
@@ -241,93 +215,68 @@ def _after_with_output_suffix(cmd, after_cmd, nonce):
 
 def scan(files, nonce, start_cmd, wait_cmd, after_cmd=None):
     """후보 전사에서 정본 start·wait 실행과 nonce 언급을 모은다.
-    tool_use 는 상위 type 이 assistant 인 행, tool_result 는 user 인 행만 본다 — 요청 사본(api-request-blob 등)은 같은 블록을 한 번 더 싣는다."""
+    호출·결과는 primary 인 것만 본다 — 요청 사본 행은 같은 블록을 한 번 더 싣는다(어댑터 데이터 계약)."""
     starts, waits, tampered, noncanon = [], [], [], []
     for f in files:
         uses = {}
         try:
-            fh = open(f, encoding='utf-8', errors='replace')
+            evs = transcript.events(f, keep_line=lambda ln: nonce in ln or any(i in ln for i in uses))
         except OSError:
             continue
-        with fh:
-            for ln in fh:
-                if nonce not in ln and not any(i in ln for i in uses):
-                    continue
-                try:
-                    o = json.loads(ln)
-                except Exception:
-                    continue
-                if not isinstance(o, dict):
-                    continue
-                m = o.get('message')
-                c = m.get('content') if isinstance(m, dict) else None
-                if not isinstance(c, list):
-                    continue
-                for b in c:
-                    if not isinstance(b, dict):
-                        continue
-                    if b.get('type') == 'tool_use' and o.get('type') == 'assistant':
-                        nm = str(b.get('name') or '').split('__')[-1]
-                        inp = b.get('input') if isinstance(b.get('input'), dict) else {}
-                        cmd = inp.get('command') if nm == 'Bash' else None
-                        if cmd == start_cmd:
-                            starts.append({'file': f, 'ts': o.get('timestamp')})
-                        elif cmd == wait_cmd:
-                            uses[b.get('id') or ''] = {'file': f, 'ts': o.get('timestamp'),
-                                                       'background': bool(inp.get('run_in_background'))}
-                        elif cmd is not None and after_cmd and (cmd == after_cmd or _after_with_output_suffix(cmd, after_cmd, nonce)):
-                            # 정본 after-tests — <resultDir>/ 의 result.json·로그는 읽기만 한다(기록이 대조하는 sha 를 바꾸지 않는다).
-                            #  쓰는 것은 결과 디렉터리 밖이다: FAIL·PLAN-NOT-RUN 이면 <resultDir>.prior.json 과 그 nonce 의 스냅숏 정리
-                            #  (snapshot.sh reap), PASS 면 clsDir 의 claude-preflight.tests.wf.js(데이터 스크립트). 엔진이 내는 명령이라 손댄 것으로 세지 않는다
-                            pass
-                        elif isinstance(cmd, str) and RT_CALL.search(cmd) and _mentions(inp, nonce):
-                            noncanon.append({'file': f, 'ts': o.get('timestamp'), 'cmd': cmd[:300]})
-                            if _touches_outside_rt(cmd, nonce):
-                                # 비정본 호출에 이어 결과 자리를 손댔다 — 진단은 tampered 가 앞선다(헤더 tests-no-evidence 설명)
-                                tampered.append({'file': f, 'tool': nm, 'ts': o.get('timestamp')})
-                        elif nm in WRITE_TOOLS and _mentions(inp, nonce):
-                            tampered.append({'file': f, 'tool': nm, 'ts': o.get('timestamp')})
-                    elif b.get('type') == 'tool_result' and o.get('type') == 'user' and b.get('tool_use_id') in uses:
-                        u = uses[b['tool_use_id']]
-                        tur = o.get('toolUseResult') if isinstance(o.get('toolUseResult'), dict) else {}
-                        txt = _text(b.get('content'))
-                        lines = [x.strip() for x in txt.splitlines() if x.strip()]
-                        done = [x for x in lines if x.startswith('pf-tests-done ')]
-                        w = {'file': f, 'useTs': u['ts'], 'ts': o.get('timestamp'), 'kind': None, 'line': None}
-                        if b.get('is_error'):
-                            w['kind'] = 'is-error'
-                        elif u['background'] or tur.get('backgroundTaskId'):
-                            w['kind'] = 'background'
-                        elif tur.get('persistedOutputPath') or txt.lstrip().startswith('<persisted-output>'):
-                            w['kind'] = 'persisted-output'
-                        elif not done:
-                            w['kind'] = 'pending' if any(x.startswith('pf-tests-pending ') for x in lines) else 'no-digest-line'
-                        elif len(done) > 1 or lines[-1] != done[0]:
-                            w['kind'] = 'digest-line-not-single'
-                        else:
-                            mm = DONE_RE.match(done[0])
-                            w['kind'] = 'done' if mm and mm.group(1) == nonce else 'digest-line-malformed'
-                            w['line'] = done[0]
-                            w['sha'] = mm.group(4) if mm else None
-                        waits.append(w)
+        for ev in evs:
+            if not ev.get('primary'):
+                continue
+            if ev['kind'] == 'call':
+                nm = ev['tool'].split('__')[-1]
+                inp = ev['input'] if isinstance(ev['input'], dict) else {}
+                cmd = inp.get('command') if nm == 'Bash' else None
+                if cmd == start_cmd:
+                    starts.append({'file': f, 'ts': ev['ts']})
+                elif cmd == wait_cmd:
+                    uses[ev['id'] or ''] = {'file': f, 'ts': ev['ts'],
+                                            'background': bool(inp.get('run_in_background'))}
+                elif cmd is not None and after_cmd and (cmd == after_cmd or _after_with_output_suffix(cmd, after_cmd, nonce)):
+                    # 정본 after-tests — <resultDir>/ 의 result.json·로그는 읽기만 한다(기록이 대조하는 sha 를 바꾸지 않는다).
+                    #  쓰는 것은 결과 디렉터리 밖이다: FAIL·PLAN-NOT-RUN 이면 <resultDir>.prior.json 과 그 nonce 의 스냅숏 정리
+                    #  (snapshot.sh reap), PASS 면 clsDir 의 claude-preflight.tests.wf.js(데이터 스크립트). 엔진이 내는 명령이라 손댄 것으로 세지 않는다
+                    pass
+                elif isinstance(cmd, str) and RT_CALL.search(cmd) and _mentions(inp, nonce):
+                    noncanon.append({'file': f, 'ts': ev['ts'], 'cmd': cmd[:300]})
+                    if _touches_outside_rt(cmd, nonce):
+                        # 비정본 호출에 이어 결과 자리를 손댔다 — 진단은 tampered 가 앞선다(헤더 tests-no-evidence 설명)
+                        tampered.append({'file': f, 'tool': nm, 'ts': ev['ts']})
+                elif nm in WRITE_TOOLS and _mentions(inp, nonce):
+                    tampered.append({'file': f, 'tool': nm, 'ts': ev['ts']})
+            elif ev['kind'] == 'result' and ev['id'] in uses:
+                u = uses[ev['id']]
+                tur = ev['structured'] or {}
+                txt = '\n'.join(ev['texts'])
+                lines = [x.strip() for x in txt.splitlines() if x.strip()]
+                done = [x for x in lines if x.startswith('pf-tests-done ')]
+                w = {'file': f, 'useTs': u['ts'], 'ts': ev['ts'], 'kind': None, 'line': None}
+                if ev['isError']:
+                    w['kind'] = 'is-error'
+                elif u['background'] or tur.get('backgroundTaskId'):
+                    w['kind'] = 'background'
+                elif tur.get('persistedOutputPath') or txt.lstrip().startswith('<persisted-output>'):
+                    w['kind'] = 'persisted-output'
+                elif not done:
+                    w['kind'] = 'pending' if any(x.startswith('pf-tests-pending ') for x in lines) else 'no-digest-line'
+                elif len(done) > 1 or lines[-1] != done[0]:
+                    w['kind'] = 'digest-line-not-single'
+                else:
+                    mm = DONE_RE.match(done[0])
+                    w['kind'] = 'done' if mm and mm.group(1) == nonce else 'digest-line-malformed'
+                    w['line'] = done[0]
+                    w['sha'] = mm.group(4) if mm else None
+                waits.append(w)
     return starts, waits, tampered, noncanon
 
 
 def elsewhere(nonce, files):
     """후보 밖에서 완료 줄이 든 최근 전사 수 — 다른 세션·워크플로 전사(어디서든 하위 깊이 상관없이)."""
-    pat = f'pf-tests-done nonce={nonce} '.encode()
-    cut = __import__('time').time() - RECENT
     have = {os.path.realpath(f) for f in files}
-    n = 0
-    for f in glob.glob(os.path.join(glob.escape(_projects_root()), '**', '*.jsonl'), recursive=True):
-        try:
-            if os.path.realpath(f) in have or os.path.getmtime(f) < cut:
-                continue
-            with open(f, 'rb') as fh:
-                if pat in fh.read():
-                    n += 1
-        except OSError:
-            continue
+    n = len(transcript.recent_transcripts_with(f'pf-tests-done nonce={nonce} '.encode(), RECENT, deep=True, exclude=have))
     return n
 
 
@@ -443,7 +392,7 @@ def plan_tests(cls, res):
 REUSE_TM_KEYS = ('testCommand', 'tscOnly', 'eslintConfig', 'conventionCheck', 'conventionScope')
 LINT_EXT = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')   # run-tests.py LINT_EXT 와 같은 값
 # 결과(result.json)를 만드는 코드와 그 결과를 증거로 받는 코드. 하나라도 바뀌면 같은 트리여도 다시 돈다.
-ENGINE_CODE_FILES = ('ENGINE_VERSION', 'run-tests.py', 'run-tests.sh', 'tests-evidence.py')
+ENGINE_CODE_FILES = ('ENGINE_VERSION', 'run-tests.py', 'run-tests.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py')
 REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'no-receipt', 'receipt-not-run-tests', 'tree-differs', 'reaped',
                  'result-sha-differs', 'result-not-clean', 'engine-differs', 'classification-unbound', 'mutation',
                  'inputs-differ', 'suites-missing')
@@ -656,7 +605,7 @@ def verify_reuse(repo, cls, lane, rts):
 #      commit·all 라운드는 세지 않는다 — 스테이징 diff(HEAD→인덱스)를 본 라운드이고, 그 라운드가 새 커밋 기록을 남기면 커밋 게이트 기록 자체가 바뀐다.
 REVIEW_LANE = 'code-reviewer'
 # 리뷰 프롬프트를 만드는 코드(preflight.js)와 리뷰 결과를 증거로 받는 코드(receipt.sh·이 파일). 하나라도 바뀌면 같은 d 여도 다시 리뷰한다.
-REVIEW_ENGINE_FILES = ('ENGINE_VERSION', 'preflight.js', 'receipt.sh', 'tests-evidence.py')
+REVIEW_ENGINE_FILES = ('ENGINE_VERSION', 'preflight.js', 'receipt.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py')
 # 리뷰 지시 입력에서 빼는 laneMeta 키 — 모드가 정하는 범위 표시(diffRange·reason: 커밋 게이트는 키가 없고 PR 은 merge-base 다. 범위 자체는 d 가
 #  기준 blob 으로 덮는다)와 선택 경위(forcedBy: 프롬프트에 "강제 실행됐다" 한 줄만 싣고 무엇을 보라는 지시가 아니다).
 REVIEW_META_SKIP = ('diffRange', 'reason', 'forcedBy')

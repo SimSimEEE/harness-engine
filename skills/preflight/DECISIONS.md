@@ -1246,7 +1246,7 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
     - `d`: classify.sh `_lane_inputs` 가 낸 code-reviewer d 그대로다(`no-lane-inputs`·`inputs-differ`). **다시 구현하지 않았다** — 분류기가 그 값을 gitdir 사이드카
       `claude-preflight.lane-inputs.json` 에 그 분류의 runNonce·classificationId 와 함께 쓰고(CONTRACT `lane-inputs-log-only` — artifact·stdout 에는 여전히 없다),
       커밋 기록과 PR 판정이 그것을 읽는다. 분류가 덮이면 runNonce 가 달라 버린다. d 에는 ENGINE_VERSION 과 리뷰어 정의 파일(`agents/code-reviewer.md`) 내용이 섞여 있다.
-    - 리뷰 엔진 코드(`engine-differs`): ENGINE_VERSION·preflight.js·receipt.sh·tests-evidence.py 내용 해시(`REVIEW_ENGINE_FILES`, 계산은 `engine_code` 하나).
+    - 리뷰 엔진 코드(`engine-differs`): ENGINE_VERSION·preflight.js·receipt.sh·tests-evidence.py·adapters/claude-code/transcript.py 내용 해시(`REVIEW_ENGINE_FILES`, 계산은 `engine_code` 하나).
       리뷰 프롬프트는 preflight.js 가 만들고(MAPPING·RULES·laneMetaBlock), 증거 수락은 receipt.sh·이 검사기가 한다. d 의 salt 에 섞는 방식(t 와 같은 방식) 대신
       #58 의 코드 해시 방식을 골랐다 — salt 를 바꾸면 모든 lane 의 laneInputs 가 바뀌어 적중률 측정의 키가 엔진 수정마다 갈리고, lane-inputs 계약을 측정 밖 용도로 넓힌다.
       코드 해시는 커밋 기록 시점에 남기므로 워크플로 실행과 기록 사이에 엔진을 고치면 기록 시점 엔진의 값이 남는다(받아들인 한계 — 둘은 보통 한 워크플로 안이다).
