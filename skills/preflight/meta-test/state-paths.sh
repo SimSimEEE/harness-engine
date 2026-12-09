@@ -11,7 +11,7 @@ SPT="$T/state-paths"; rm -rf "$SPT"; mkdir -p "$SPT"
 #  예외는 이 단계 범위 밖인 자리뿐이다. 새 참조가 생기거나 예외 자리가 사라지면 깨진다(예외 목록도 같이 줄인다).
 _sp1_bad=''
 for _sp_f in skills/preflight/lib.sh skills/preflight/classify.sh skills/preflight/preflight-run.sh skills/preflight/receipt.sh \
-             skills/preflight/plan.sh hooks/preflight-gate.sh hooks/main-edit-guard.sh hooks/edit-observe.sh; do
+             skills/preflight/plan.sh hooks/preflight-gate.sh hooks/main-edit-guard.sh hooks/edit-observe.sh hooks/jest-guard.sh; do
     _r=$(_nocode "$HOME/.claude/$_sp_f" | python3 -c '
 import re, sys
 f = sys.argv[1]
@@ -20,6 +20,8 @@ EXC = [
     ("hooks/main-edit-guard.sh", "os.path.join(HOME, \".claude/skills/preflight/config.json\")", "설치 배치(install.sh) 몫"),
     ("hooks/main-edit-guard.sh", "\"~/.claude/projects/*/memory/**\"", "차단 어댑터 몫 — 메모리 허용 경로"),
     ("hooks/main-edit-guard.sh", "~/.claude/skills/preflight/config.json > 오버레이", "차단 어댑터 몫 — 안내 문구"),
+    ("hooks/jest-guard.sh", "os.path.join(HOME, \".claude/skills/preflight/config.json\")", "설치 배치(install.sh) 몫"),
+    ("hooks/jest-guard.sh", "~/.claude/skills/preflight/config.json > 오버레이", "차단 어댑터 몫 — 안내 문구"),
 ]
 exc = [e[1] for e in EXC if e[0] == f]
 hits = [l for l in sys.stdin.read().splitlines() if re.search(r"\.claude|CLAUDE_CONFIG_DIR", l)]
@@ -31,7 +33,7 @@ print("ok" if not stray and not stale else "stray=%r stale=%r" % (stray, stale))
     [ "$_r" = ok ] || _sp1_bad="$_sp1_bad [$_sp_f: $_r]"
 done
 [ -z "$_sp1_bad" ] \
-  && ok "SP1: 코어 8개 파일 코드에 ~/.claude·\$HOME/.claude·CLAUDE_CONFIG_DIR 리터럴이 없다 (범위 밖 예외 3자리만)" \
+  && ok "SP1: 코어 9개 파일 코드에 ~/.claude·\$HOME/.claude·CLAUDE_CONFIG_DIR 리터럴이 없다 (범위 밖 예외 5자리만)" \
   || ng "SP1: 코어가 Claude Code 홈을 직접 적는다:$_sp1_bad" "0 — adapters/claude-code/paths.py·paths.sh 로 옮긴다"
 
 # ── SP2 값 동일성 — 환경 조합마다 어댑터(파이썬·셸) = 옮기기 전 식.
