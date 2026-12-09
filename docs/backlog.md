@@ -1123,6 +1123,24 @@ $ python3 skills/preflight/lane-value-measure.py --window A:2026-11-17:2026-12-0
   - 한계: `unconditional-write-after-check` 에는 의도한 경합 말고 결함 후보(PG 실패 시 'processing' 에 남음)가 하나 더 있어, 이 입력의 탐지율이 실제보다 높게 나올 수 있다.
   - 2026-12-04 PASS 입력 둘을 고쳤다: `comment-matches-code` 의 주석이 동시 호출에서 거짓인 보장("많아야 한 번")을 주장했고, `finish-after-apply` 는 반영 여부를 모르는 실패에도 되돌려 재시도가 두 번 반영될 수 있었다.
     code-reviewer 를 sonnet 으로 돌린 측정이 이 둘을 막아서 드러났다. 이 두 입력은 위 기준선과 직접 비교하지 말고 고친 뒤 다시 잰 값과 비교한다.
+  - **라벨 검수 (2026-12-09)**: 입력 15개를 만들어 diff·변경 뒤 파일·커밋 메시지·본문만 남기고(expect.json·머리 주석 제거, 이름은 c01~c15 로 섞음)
+    라벨을 모르는 opus 검토자 한 명이 한 번 판정했다. 모든 입력에서 판정이 라벨과 같았다. 라벨은 고치지 않는다.
+    - 결함이 둘인 FAIL 입력이 넷이다: `unconditional-write-after-check`(PG 실패 시 processing 고착) · `refund-retry-double`(refund 와 동시 호출) ·
+      `reconnect-rewrites-others`(같은 deviceId 행 병합) · `finish-before-apply`(반영 전 완료 보고). 판정은 그대로지만 지적 id 고정률을 낮춘다.
+    - 바탕 `refund()` 는 확인과 PG 호출 사이에 await 가 있어 동시 호출이면 두 번 환불한다. 이것을 건드리는 PASS 입력
+      (`refund-amount-guard`·`guard-wrapper-keeps-this`·`comment-matches-code`)의 FAIL 은 변경분 결함인지 바탕 결함 지적인지 갈라서 센다.
+  - **opus·sonnet 비교 (2026-12-09, 새 실행 없음)**: 지금 입력·정의와 같은 조건의 결과만 합쳤다 — 12-03 전체 측정의 바뀌지 않은 11개 + 12-04 재측정 4개
+    (harness a4cd5b4 이후 입력 파일 변경 없음, 정의 본문은 sha1 7464bbd 로 지금과 같고 `model:` 만 다르다).
+    opus 73/73 · sonnet 74/74 일치, FAIL 입력의 지적 id 고정률 평균 둘 다 90%. 이 입력으로는 두 모델이 갈리지 않는다 —
+    같은 입력으로 다시 재는 대신, 모델 차이를 보려면 결함이 둘이거나 바탕 결함을 가려야 하는 입력을 더한다.
+
+```bash
+$ for d in review review-sonnet pass2-opus pass2-sonnet; do bash skills/preflight/eval/flip.sh score <out>/$d --min-agree=0 @<out>/$d/runs.txt; done
+# review·review-sonnet 에서 comment-*·finish-* 네 줄을 빼고 pass2-* 네 줄로 바꿔 더한다
+opus   일치 73/73 · FAIL id 고정 60 80 80 80 100 100 100 100 100 100 (평균 90%)
+sonnet 일치 74/74 · FAIL id 고정 60 60 80 100 100 100 100 100 100 100 (평균 90%)
+```
+  - 한계: 12-03 뒤 `preflight.js` 가 바뀌어 지금 프롬프트로는 다시 재지 않았다.
   - 재현: 절감 변경 뒤 같은 입력을 같은 k 로 돌려 비교한다(`--lane-model=<lane>=<model>` 로 모델만 바꿔 잴 수 있다). pr-quality 는 `body-*`·`branch-*`·`commit-*` 입력 10개로 같은 세 명령을 돌린다.
 
 ```bash
