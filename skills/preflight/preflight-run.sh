@@ -157,7 +157,7 @@ PY
 # 결정론 실행의 앞뒤 — plan(prepare 가 run-tests 행동을 낼 때) · after(after-tests). 근거는 DECISIONS.md 2026-12-01
 #  「결정론 테스트 실행을 게이트에 잇는다」. 지적 id 는 preflight.js findingId 와 같은 계산이다 — meta-test 가 두 구현을 같은 지적으로 대조한다.
 tests_gate() {
-    TEV="$P/tests-evidence.py" PFRUN="$P/preflight-run.sh" SNT="$P/snapshot.sh" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
+    TEV="$P/tests-evidence.py" PFRUN="$P/preflight-run.sh" SNT="$P/snapshot.sh" CC_ADAPTER="$CC_ADAPTER" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
 import hashlib, json, os, re, shlex, subprocess, sys, tempfile, time
 
 def out(obj):
@@ -247,7 +247,8 @@ def reuse_log(cls, rc):
                'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
                'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
                'runNonce': cls.get('runNonce'), 'reason': rc.get('reason'), 'fromNonce': rc.get('nonce')}
-        path = os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['CC_ADAPTER']); import paths as _ccp  # 상태 경로 어댑터(lib.sh CC_ADAPTER)
+        path = _ccp.log_path()
         with open(path, 'a') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
     except Exception:
@@ -586,7 +587,7 @@ PY
 #  사전 검사 스위치(PF_PRECHECK·--no-precheck)의 대상이 아니다 — 끌 수 없다. 아홉째 인자 scope 가 deny 면(commit 모드) 이 검사만 한다.
 #  지적에는 위치(파일:줄·커밋 sha7·body·msg)와 목록 파일의 줄 번호만 싣는다 — 금지어도 줄 내용도 싣지 않는다. 로그에는 rule 이름만 남는다.
 precheck_gate() {
-    CHK="$P/pr-format-check.sh" PFRUN="$P/preflight-run.sh" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
+    CHK="$P/pr-format-check.sh" PFRUN="$P/preflight-run.sh" CC_ADAPTER="$CC_ADAPTER" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
 import json, os, re, shlex, subprocess, sys, tempfile, time
 top, clsf, mode, body, skip, rnd, priorf, pass_args, scope = sys.argv[1:10]
 cls = json.load(open(clsf))
@@ -600,7 +601,8 @@ def log(outcome, rules, ran, skipped, **kw):
                'kind': cls.get('mode') or mode, 'repo': cls.get('repo'), 'branch': cls.get('branch'),
                'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
                'runNonce': cls.get('runNonce'), **kw}
-        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['CC_ADAPTER']); import paths as _ccp  # 상태 경로 어댑터(lib.sh CC_ADAPTER)
+        with open(_ccp.log_path(), 'a') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
     except Exception:
         pass
@@ -791,7 +793,7 @@ fi
 #  (receipt.sh record pr)가 재사용 증거를 검증해 영수증을 쓴 뒤에만 남긴다. 그래서 원장의 표시가 있는 라운드는 기록 단계가 재사용 조건을
 #  다시 계산해 받은 라운드다 — 리뷰어 실행이 없음(agent-ran)은 전사를 넘긴 기록에서만 확인된다(전사 없는 기록은 원래부터 lane 존재만 본다). 표시 없는 라운드(재사용했지만 다른 lane FAIL 로 기록되지 않은 라운드 포함)는 다음 라운드가 "리뷰어가 돌았을 수 있다" 로 센다.
 review_gate() {
-    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" "$4" <<'PY'
+    TEV="$P/tests-evidence.py" CC_ADAPTER="$CC_ADAPTER" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" "$4" <<'PY'
 import json, os, subprocess, sys, time
 top, clsf, outf, priorf = sys.argv[1:5]
 cls = json.load(open(clsf))
@@ -815,7 +817,8 @@ if 'code-reviewer' in (cls.get('selected') or {}):
                'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
                'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
                'runNonce': cls.get('runNonce'), 'reason': rc.get('reason'), 'fromNonce': rc.get('nonce')}
-        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['CC_ADAPTER']); import paths as _ccp  # 상태 경로 어댑터(lib.sh CC_ADAPTER)
+        with open(_ccp.log_path(), 'a') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
     except Exception:
         pass
@@ -828,7 +831,7 @@ review_gate "$top" "$tmp/cls.json" "$tmp/review.json" "$tmp/prior.json" \
 # 커밋 게이트에서 --review 로 고른 code-reviewer 가 PR 게이트에 재사용될 수 있는가 — 안내만 한다(출력 reviewReuseOutlook · 로그 event review-outlook).
 #  판정은 tests-evidence.py review_outlook 하나다. 선택·판정·기록에 쓰지 않고, 못 돌리거나 로그를 못 써도 넘어간다. 근거는 DECISIONS.md 2026-12-07.
 review_outlook() {
-    TEV="$P/tests-evidence.py" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" <<'PY'
+    TEV="$P/tests-evidence.py" CC_ADAPTER="$CC_ADAPTER" ENGVER="$(pf_engine_version)" python3 - "$1" "$2" "$3" <<'PY'
 import json, os, subprocess, sys, time
 top, clsf, outf = sys.argv[1:4]
 cls = json.load(open(clsf))
@@ -843,7 +846,8 @@ if isinstance(ol, dict):
                'kind': cls.get('mode'), 'repo': cls.get('repo'), 'branch': cls.get('branch'),
                'engineVersion': os.environ.get('ENGVER') or None, 'classificationId': cls.get('classificationId'),
                'runNonce': cls.get('runNonce'), 'reason': ol.get('reason')}
-        with open(os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl'), 'a') as f:
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['CC_ADAPTER']); import paths as _ccp  # 상태 경로 어댑터(lib.sh CC_ADAPTER)
+        with open(_ccp.log_path(), 'a') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
     except Exception:
         pass

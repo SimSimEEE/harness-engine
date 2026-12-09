@@ -40,11 +40,22 @@
 # Bash 편집(sed -i·리다이렉트)은 막지 않는다 — 우회할 수 있다. 그쪽은 edit-observe.sh 가 관측만 한다.
 input=$(cat 2>/dev/null) || exit 0
 
-PF_HOOK_INPUT="$input" python3 - 2>/dev/null <<'PY' || true
+PF_HOOK_INPUT="$input" CC_HOOK="${BASH_SOURCE[0]}" python3 - 2>/dev/null <<'PY' || true
 import json, os, re, subprocess, sys, time
 
 HOME = os.environ.get("HOME") or os.path.expanduser("~")
-LOG = os.path.expanduser(os.environ.get("PF_LOG") or "~/.claude/preflight-log.jsonl")
+
+# 관측 로그 자리는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다. 설치 루트는 이 훅의 부모다.
+# 어댑터를 못 읽으면 LOG 가 None 이라 log() 의 open 이 실패하고 삼켜진다 — 판정은 그대로 간다.
+def _log_path():
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+        import paths as _ccp
+        return _ccp.log_path()
+    except Exception:
+        return None
+LOG = _log_path()
 CFG = os.environ.get("PF_CONFIG") or os.path.join(HOME, ".claude/skills/preflight/config.json")
 MODES = ("off", "warn", "enforce")
 

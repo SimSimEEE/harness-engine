@@ -20,6 +20,7 @@
 #   meta-test/run-tests.sh                    결정론 테스트 실행(run-tests.sh start|wait) — 실행기 자신의 판정·입출력
 #   meta-test/tests-evidence.sh               결정론 테스트 실행의 증거 검증(receipt.sh record · tests-evidence.py)
 #   meta-test/evidence-adapter.sh             증거 어댑터(adapters/claude-code/transcript.py) 데이터 계약 · 코어가 전사 형식을 직접 읽지 않는 경계
+#   meta-test/state-paths.sh                  상태 경로 어댑터(adapters/claude-code/paths.py·paths.sh) 값 동일성 · 코어가 Claude Code 홈을 직접 적지 않는 경계 · 훅 로그 자리
 #   meta-test/tests-wire.sh                   결정론 테스트 실행을 게이트에 잇기 — prepare run-tests · after-tests · preflight.js 합성 lane · 기록의 표시 요구
 #   meta-test/plan-tests.sh                   계획 닫힘 사전 점검 — 계획 test 지목·inventory 대조·plan-test-not-run·tracer 입력·보고 닫힘 수(tests-wire.sh 다음)
 #   meta-test/tests-reuse.sh                  커밋 게이트 결정론 실행 결과를 PR 게이트가 재사용 — 조건·기록 재계산·스위치·적중 집계(tests-wire.sh 다음)
@@ -34,7 +35,7 @@ set -uo pipefail
 
 # 스크립트가 중간에 cd 하므로 **시작 시점에** 절대경로를 잡는다.
 MT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh jest-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh tests-evidence.sh evidence-adapter.sh tests-wire.sh plan-tests.sh tests-reuse.sh gate-token-measure.sh lane-value-measure.sh review-reuse.sh pr-precheck.sh deny-terms.sh)
+_mt_engine=(lib.sh engine.sh category-hook.sh edit-observe.sh edit-guard.sh jest-guard.sh profile-init.sh profile-measure.sh overlay.sh run-tests.sh tests-evidence.sh evidence-adapter.sh state-paths.sh tests-wire.sh plan-tests.sh tests-reuse.sh gate-token-measure.sh lane-value-measure.sh review-reuse.sh pr-precheck.sh deny-terms.sh)
 for _f in "$MT_DIR"/meta-test/*.sh; do
     case " ${_mt_engine[*]} " in *" ${_f##*/} "*) ;; *) echo "meta-test: 목록에 없는 파일 — 드라이버에 넣거나 지워라: $_f" >&2; exit 2 ;; esac
 done
@@ -53,7 +54,7 @@ if [ -n "$MT_OVERLAY" ] && [ -f "$MT_OVERLAY/categories/categories.json" ]; then
         [ -f "$MT_OVERLAY/categories/$_c/meta-test.sh" ] && MT_FILES+=("$MT_OVERLAY/categories/$_c/meta-test.sh")
     done <<< "$_mt_ocats"
 fi
-MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/jest-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh" "$MT_DIR/meta-test/tests-evidence.sh" "$MT_DIR/meta-test/evidence-adapter.sh" "$MT_DIR/meta-test/tests-wire.sh" "$MT_DIR/meta-test/plan-tests.sh" "$MT_DIR/meta-test/tests-reuse.sh" "$MT_DIR/meta-test/gate-token-measure.sh" "$MT_DIR/meta-test/lane-value-measure.sh" "$MT_DIR/meta-test/review-reuse.sh" "$MT_DIR/meta-test/pr-precheck.sh" "$MT_DIR/meta-test/deny-terms.sh")
+MT_FILES+=("$MT_DIR/meta-test/category-hook.sh" "$MT_DIR/meta-test/edit-observe.sh" "$MT_DIR/meta-test/edit-guard.sh" "$MT_DIR/meta-test/jest-guard.sh" "$MT_DIR/meta-test/profile-init.sh" "$MT_DIR/meta-test/profile-measure.sh" "$MT_DIR/meta-test/overlay.sh" "$MT_DIR/meta-test/run-tests.sh" "$MT_DIR/meta-test/tests-evidence.sh" "$MT_DIR/meta-test/evidence-adapter.sh" "$MT_DIR/meta-test/state-paths.sh" "$MT_DIR/meta-test/tests-wire.sh" "$MT_DIR/meta-test/plan-tests.sh" "$MT_DIR/meta-test/tests-reuse.sh" "$MT_DIR/meta-test/gate-token-measure.sh" "$MT_DIR/meta-test/lane-value-measure.sh" "$MT_DIR/meta-test/review-reuse.sh" "$MT_DIR/meta-test/pr-precheck.sh" "$MT_DIR/meta-test/deny-terms.sh")
 if [ -n "$MT_OVERLAY" ] && [ -d "$MT_OVERLAY/meta-test.d" ]; then
     for _f in "$MT_OVERLAY"/meta-test.d/*.sh; do [ -f "$_f" ] && MT_FILES+=("$_f"); done
 fi

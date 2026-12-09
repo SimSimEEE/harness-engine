@@ -154,7 +154,8 @@ def _log(event, outcome, **kw):
         if os.environ.get('VIA'):
             rec['via'] = os.environ['VIA']
         rec.update(kw)
-        path = os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
+        import paths as _ccp  # 상태 경로 어댑터 — 위 EVIDENCE_ADAPTER 가 sys.path 에 올린 디렉터리
+        path = _ccp.log_path()
         with open(path, 'a') as f:
             f.write(_json_out(rec) + '\n')
     except Exception:
@@ -1732,7 +1733,7 @@ verify)
     if [ -f "$receipt" ]; then it=$(index_tree); else it=""; fi
     branch=$(pf_branch "$dir")
     head=$(git -C "$dir" rev-parse --verify -q HEAD 2>/dev/null || echo '')
-    KIND="$kind" OKMODES="$(pf_ok_modes "$kind")" IT="$it" BRANCH="$branch" HEAD_SHA="$head" R="$receipt" DIR="$dir" REPO_TOP="$repo_top" python3 - <<'PY'
+    KIND="$kind" OKMODES="$(pf_ok_modes "$kind")" IT="$it" BRANCH="$branch" HEAD_SHA="$head" R="$receipt" DIR="$dir" REPO_TOP="$repo_top" CC_ADAPTER="$CC_ADAPTER" python3 - <<'PY'
 import json, os, sys, time
 
 # CONTRACT: json-out-is-one-function — 위 record 블록과 같은 이유다 (비UTF-8 경로).
@@ -1750,7 +1751,8 @@ def _log(outcome, **kw):
                'kind': os.environ.get('KIND'), 'repo': os.environ.get('REPO_TOP') or os.environ.get('DIR'),
                'branch': os.environ.get('BRANCH')}
         rec.update(kw)
-        path = os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
+        sys.dont_write_bytecode = True; sys.path.insert(0, os.environ['CC_ADAPTER']); import paths as _ccp  # 상태 경로 어댑터(lib.sh CC_ADAPTER)
+        path = _ccp.log_path()
         with open(path, 'a') as f:
             f.write(_json_out(rec) + '\n')
     except Exception:

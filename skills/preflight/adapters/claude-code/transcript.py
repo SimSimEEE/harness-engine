@@ -48,10 +48,12 @@ import json
 import os
 import time
 
+import paths  # 같은 디렉터리 — 상태 경로 어댑터
+
 
 def projects_root():
-    """전사 루트 — CLAUDE_CONFIG_DIR 가 있으면 그 아래, 없으면 ~/.claude 아래 projects."""
-    return os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
+    """전사 루트 — paths.projects_root(CLAUDE_CONFIG_DIR 가 있으면 그 아래, 없으면 ~/.claude 아래 projects)."""
+    return paths.projects_root()
 
 
 def workflow_dirs_with(needle, max_age):

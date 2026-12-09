@@ -321,10 +321,16 @@ pf_hook_log() {
     PF_OUTCOME="$1" PF_REASON="${2:-}" PF_KIND="$kind" \
     PF_DIR="$(git -C "${dir:-${CWD:-$PWD}}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${dir:-${CWD:-$PWD}}")" \
     PF_BRANCH="$(git -C "${dir:-${CWD:-$PWD}}" symbolic-ref --short -q HEAD 2>/dev/null || git -C "${dir:-${CWD:-$PWD}}" rev-parse --abbrev-ref HEAD 2>/dev/null)" \
+    CC_HOOK="${BASH_SOURCE[0]}" \
     python3 -c '
-import json, os, time
+import json, os, sys, time
 try:
-    path = os.path.expanduser(os.environ.get("PF_LOG") or "~/.claude/preflight-log.jsonl")
+    # 상태 경로는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다. 설치 루트는 이 훅의 부모다.
+    #  PF_ROOT(receipt 고장 흉내용 override)를 따르지 않는다 — receipt 를 못 찾는 순간도 로그에 남아야 한다.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+    import paths as _ccp
+    path = _ccp.log_path()
     with open(path, "a") as f:
         rec = {"ts": int(time.time()), "event": "hook",
                "outcome": os.environ["PF_OUTCOME"],

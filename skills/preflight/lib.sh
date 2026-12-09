@@ -65,7 +65,12 @@ pf_index_digest() {
 # append-only 관측 로그의 위치. **판정에 관여하지 않는다.**
 # 이 로그가 없거나 못 써도 게이트 동작은 조금도 달라지지 않아야 한다 —
 # 관측 장치가 관측 대상을 막으면 그건 관측이 아니다.
-PF_LOG="${PF_LOG:-$HOME/.claude/preflight-log.jsonl}"
+# 기본 자리는 Claude Code 어댑터(adapters/claude-code/paths.sh)가 정한다. CC_ADAPTER 는 export 하지 않는다 —
+# 파이썬 heredoc 에는 호출 줄에서 넘긴다(paths.py 를 import 하는 자리).
+CC_ADAPTER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/adapters/claude-code"
+# shellcheck source=adapters/claude-code/paths.sh
+. "$CC_ADAPTER/paths.sh"
+pf_cc_resolve_log
 export PF_LOG
 
 # 엔진 버전 — 같은 디렉터리의 `ENGINE_VERSION` 첫 줄. 손으로 올린다(근거: DECISIONS.md 「엔진 버전 표식」).
