@@ -147,7 +147,7 @@ def _row_events(o):
 
 
 def events(path, keep_line=None, splitlines=False):
-    """전사 한 개 → 이벤트 열(위 「행 → 이벤트」). 파일 열기·읽기 실패는 이 호출에서 OSError 등으로 난다 — 이벤트는 순회하며 만든다.
+    """전사 한 개 → 이벤트 열(위 「행 → 이벤트」). 파일 열기 실패는 이 호출에서 OSError 로 난다. 읽기 실패는 splitlines=True 면 이 호출에서, 아니면 순회 중에 난다.
     keep_line(원문 줄) 가 거짓이면 그 줄을 파싱하지 않는다(splitlines=False 에서만 — 큰 메인 세션 전사를 훑을 때)."""
     if splitlines:
         lines = open(path, errors='ignore').read().splitlines()
