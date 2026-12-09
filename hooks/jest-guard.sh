@@ -26,10 +26,11 @@
 # 모드(off|warn|enforce, 그 밖의 값은 off): 환경변수 `PF_JEST_GUARD`(설정돼 있으면) > 설치본 config.json 의
 # `jestGuard`(머신 로컬 탈출구, 비었으면 다음) > 오버레이 루트의 `edit-guard.json` 의 `jestGuard` > 기본 off.
 # 엔진은 공개라 기본은 끈다 — 켜는 것은 오버레이·머신 몫이다(main-edit-guard 와 같은 원칙·같은 해석).
-# config.json 위치는 `PF_CONFIG`(테스트 주입점)가 있으면 그것, 아니면 ~/.claude/skills/preflight/config.json.
+# config.json 위치는 `PF_CONFIG`(테스트 주입점)가 있으면 그것, 아니면 ~/.claude/skills/preflight/config.json(어댑터 paths.installed_config).
+# 훅 입력 필드·출력 꼴은 어댑터 hookio.py 머리의 데이터 계약이다 — 이 파일은 필드 이름을 적지 않는다.
 # 로그는 `PF_LOG`(없으면 ~/.claude/preflight-log.jsonl) 에 event=jest-guard 한 줄. **명령 문자열은 쓰지 않는다**(형태 `form` 만).
 #
-# fail-open: 입력 파싱 실패·셸 파싱 실패(짝 없는 따옴표 등)·예외는 출력 없이 통과한다. 이 훅이 고장 나 모든 Bash 가
+# fail-open: 입력 파싱 실패·셸 파싱 실패(짝 없는 따옴표 등)·어댑터(adapters/claude-code) 읽기 실패·예외는 출력 없이 통과한다. 이 훅이 고장 나 모든 Bash 가
 # 막히면 고칠 수단(Bash)까지 막힌다.
 #
 # CONTRACT: hook-emits-bytes-not-str (정본 hooks/preflight-gate.sh) — 출력은 `print` 가 아니라 바이트로 쓴다.
@@ -47,18 +48,20 @@ PF_HOOK_INPUT="$input" CC_HOOK="${BASH_SOURCE[0]}" python3 - 2>/dev/null <<'PY' 
 import json, os, re, shlex, sys, time
 
 HOME = os.environ.get("HOME") or os.path.expanduser("~")
-# 관측 로그 자리는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다. 설치 루트는 이 훅의 부모다.
-# 어댑터를 못 읽으면 LOG 가 None 이라 log() 의 open 이 실패하고 삼켜진다 — 판정은 그대로 간다.
-def _log_path():
+# 상태 경로(paths)와 훅 프로토콜(hookio)은 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다.
+# 설치 루트는 이 훅의 부모다. 어댑터를 못 읽으면 둘 다 None 이다 — LOG·CFG 가 None 이라 로그 open·설정 읽기가 실패하고 삼켜지며,
+# 모드가 off 가 아니면 입력을 읽는 자리에서 예외가 나 아래 fail-open(출력 없음, exit 0)으로 간다.
+def _adapter():
     try:
         sys.dont_write_bytecode = True
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
-        import paths as _ccp
-        return _ccp.log_path()
+        import paths as _ccp, hookio as _io
+        return _ccp, _io
     except Exception:
-        return None
-LOG = _log_path()
-CFG = os.environ.get("PF_CONFIG") or os.path.join(HOME, ".claude/skills/preflight/config.json")
+        return None, None
+_ccp, io = _adapter()
+LOG = _ccp.log_path() if _ccp else None
+CFG = os.environ.get("PF_CONFIG") or (_ccp.installed_config(HOME) if _ccp else None)
 MODES = ("off", "warn", "enforce")
 
 def expand(p):
@@ -461,16 +464,16 @@ try:
     mode, src = resolve_mode()
     if mode == "off":
         raise SystemExit(0)
-    tool = d.get("tool_name")
-    if tool not in (None, "", "Bash"):
+    tool = io.tool_name(d)
+    if tool not in (None, "", io.BASH):
         raise SystemExit(0)
-    ti = d.get("tool_input") or {}
-    cmd = ti.get("command") if isinstance(ti, dict) else None
+    ti = io.tool_input(d)
+    cmd = io.command(ti) if isinstance(ti, dict) else None
     if not isinstance(cmd, str) or not cmd.strip():
         raise SystemExit(0)
-    cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and d.get("cwd") else os.getcwd()
-    rec.update(mode=mode, modeSource=src, tool="Bash", agentType=d.get("agent_type") or None,
-               sessionId=d.get("session_id") or None)
+    cwd = io.cwd(d) if isinstance(io.cwd(d), str) and io.cwd(d) else os.getcwd()
+    rec.update(mode=mode, modeSource=src, tool=io.BASH, agentType=io.agent_type(d) or None,
+               sessionId=io.session_id(d) or None)
 
     found = []
     analyze(cmd, cwd, 0, found)
@@ -484,7 +487,7 @@ try:
                      "ts-jest 워커는 개당 1.5~2.5GB 라 메모리를 넘긴다(551개 테스트 실측: 기본 6,686MB, `--maxWorkers=2` 2,282MB). "
                      "`--maxWorkers=2` 를 붙여 다시 실행하라(npm·yarn·pnpm 의 test 는 `npm test -- --maxWorkers=2`). "
                      "`--runInBand`·`--watch`·`--listTests` 도 통과한다. 끄려면 jestGuard 를 off 로 둔다"
-                     "(PF_JEST_GUARD 환경변수 > ~/.claude/skills/preflight/config.json > 오버레이 edit-guard.json).")
+                     "(PF_JEST_GUARD 환경변수 > " + _ccp.installed_config_label() + " > 오버레이 edit-guard.json).")
     if pk:
         notes.append("`pkill`·`killall` 로 jest 를 죽이면 부모만 죽고 워커(`jest-worker/build/workers/processChild.js`)가 고아로 남아 "
                      "수 GB 를 쥔 채 살아 있다. `pkill -f jest-worker` 도 함께 실행하라.")
@@ -499,16 +502,14 @@ try:
     if unb:
         rec.update(reason="unbounded-jest", form=unb[0][1], pkill=pk)
         if mode == "enforce":
-            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                          "permissionDecisionReason": msg}}
+            out = io.deny(msg)
             rec["outcome"] = "deny"
         else:
-            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                          "additionalContext": "[jest-guard warn — 차단하지 않았다] " + msg}}
+            out = io.context("[jest-guard warn — 차단하지 않았다] " + msg)
             rec["outcome"] = "warn"
     else:
         rec.update(reason="pkill-parent-only", outcome="context", pkill=True)
-        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "[jest-guard] " + msg}}
+        out = io.context("[jest-guard] " + msg)
     s = jdump(out)
     log()
     sys.stdout.buffer.write((s + "\n").encode("utf-8", "backslashreplace"))

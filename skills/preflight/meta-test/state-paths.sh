@@ -8,33 +8,26 @@ SPA="$HOME/.claude/skills/preflight/adapters/claude-code"
 SPT="$T/state-paths"; rm -rf "$SPT"; mkdir -p "$SPT"
 
 # ── SP1 경계 — 코어 코드에 Claude Code 홈 리터럴이 없다. 줄 전체 주석은 허용한다(lib.sh _nocode 기준).
-#  예외는 이 단계 범위 밖인 자리뿐이다. 새 참조가 생기거나 예외 자리가 사라지면 깨진다(예외 목록도 같이 줄인다).
+#  예외는 없다 — 훅의 설치본 config.json 자리·안내 문구·메모리 허용 경로도 paths.py(installed_config·installed_config_label·
+#  edit_allow_globs)로 옮겼다. 새 참조가 생기면 깨진다. 예외가 필요해지면 (파일, 고정 문자열, 이유) 목록을 되살리고 개수를 문구에 적는다.
 _sp1_bad=''
 for _sp_f in skills/preflight/lib.sh skills/preflight/classify.sh skills/preflight/preflight-run.sh skills/preflight/receipt.sh \
-             skills/preflight/plan.sh hooks/preflight-gate.sh hooks/main-edit-guard.sh hooks/edit-observe.sh hooks/jest-guard.sh; do
+             skills/preflight/plan.sh hooks/preflight-gate.sh hooks/main-edit-guard.sh hooks/edit-observe.sh hooks/jest-guard.sh \
+             hooks/category-context.sh; do
     _r=$(_nocode "$HOME/.claude/$_sp_f" | python3 -c '
 import re, sys
-f = sys.argv[1]
-# 범위 밖으로 남긴 자리 — (파일, 줄에 든 고정 문자열, 이유)
-EXC = [
-    ("hooks/main-edit-guard.sh", "os.path.join(HOME, \".claude/skills/preflight/config.json\")", "설치 배치(install.sh) 몫"),
-    ("hooks/main-edit-guard.sh", "\"~/.claude/projects/*/memory/**\"", "차단 어댑터 몫 — 메모리 허용 경로"),
-    ("hooks/main-edit-guard.sh", "~/.claude/skills/preflight/config.json > 오버레이", "차단 어댑터 몫 — 안내 문구"),
-    ("hooks/jest-guard.sh", "os.path.join(HOME, \".claude/skills/preflight/config.json\")", "설치 배치(install.sh) 몫"),
-    ("hooks/jest-guard.sh", "~/.claude/skills/preflight/config.json > 오버레이", "차단 어댑터 몫 — 안내 문구"),
-]
-exc = [e[1] for e in EXC if e[0] == f]
-hits = [l for l in sys.stdin.read().splitlines() if re.search(r"\.claude|CLAUDE_CONFIG_DIR", l)]
-stray = [l.strip() for l in hits if not any(x in l for x in exc)]
-stale = [x for x in exc if sum(x in l for l in hits) != 1]
-print("ok" if not stray and not stale else "stray=%r stale=%r" % (stray, stale))
-' "$_sp_f" 2>"$T/py.err")
+hits = [l.strip() for l in sys.stdin.read().splitlines() if re.search(r"\.claude|CLAUDE_CONFIG_DIR", l)]
+print("ok" if not hits else "stray=%r" % hits[:3])
+' 2>"$T/py.err")
     _pytb $LINENO
     [ "$_r" = ok ] || _sp1_bad="$_sp1_bad [$_sp_f: $_r]"
 done
-[ -z "$_sp1_bad" ] \
-  && ok "SP1: 코어 9개 파일 코드에 ~/.claude·\$HOME/.claude·CLAUDE_CONFIG_DIR 리터럴이 없다 (범위 밖 예외 5자리만)" \
-  || ng "SP1: 코어가 Claude Code 홈을 직접 적는다:$_sp1_bad" "0 — adapters/claude-code/paths.py·paths.sh 로 옮긴다"
+# 검사기 자기시험 — 코드 줄의 홈 리터럴은 잡고 주석 줄은 잡지 않는다.
+printf '%s\n' '# ~/.claude 주석' 'CFG = os.path.join(HOME, ".claude/x")' > "$SPT/sp1-self.sh"
+_sp1_self=$(_nocode "$SPT/sp1-self.sh" | grep -cE '\.claude|CLAUDE_CONFIG_DIR')
+[ -z "$_sp1_bad" ] && [ "$_sp1_self" = 1 ] \
+  && ok "SP1: 코어 10개 파일 코드에 ~/.claude·\$HOME/.claude·CLAUDE_CONFIG_DIR 리터럴이 없다 (예외 0)" \
+  || ng "SP1: 코어가 Claude Code 홈을 직접 적는다:$_sp1_bad (자기시험 $_sp1_self)" "0 — adapters/claude-code/paths.py·paths.sh 로 옮긴다"
 
 # ── SP2 값 동일성 — 환경 조합마다 어댑터(파이썬·셸) = 옮기기 전 식.
 #  조합: HOME 2(공백 든 것 포함) × PF_LOG 4 × PF_PLANS 4 × CLAUDE_CONFIG_DIR 5. U = 설정 안 함, E = 빈 값
@@ -67,7 +60,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1]); import paths, transcript
 combos = [l.rstrip('\n').split('\t') for l in open(sys.argv[2])]
 shell = [l.rstrip('\n').split('\t') for l in open(sys.argv[3])]
-# 옮기기 전 식 — classify.sh · preflight-run.sh · receipt.sh · plan.sh · 훅 · transcript.py 에 있던 그대로.
+# 옮기기 전 식 — classify.sh · preflight-run.sh · receipt.sh · plan.sh · 훅 · transcript.py 에 있던 그대로(아래 got 의 훅 식 포함).
 ORIG_LOG = lambda: os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
 ORIG_PLANS = lambda: os.path.expanduser(os.environ.get('PF_PLANS') or '~/.claude/plans')
 ORIG_AGENTS = lambda: Path(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')) / 'agents'
@@ -86,6 +79,12 @@ for (h, l, p, c), (sh_adapter, sh_orig) in zip(combos, shell):
         'shell': sh_adapter == sh_orig,
         # 셸은 expanduser 하지 않고 PF_LOG 를 넘긴다 — 읽는 파이썬이 펼친 값이 파이썬 어댑터 값과 같아야 한다.
         'shell=py': os.path.expanduser(sh_adapter) == paths.log_path(),
+        # 훅(main-edit-guard·jest-guard)에 있던 식 — HOME = os.environ.get("HOME") or expanduser("~")
+        'config': paths.installed_config(os.environ.get('HOME') or os.path.expanduser('~'))
+                  == os.path.join(os.environ.get('HOME') or os.path.expanduser('~'), '.claude/skills/preflight/config.json'),
+        'label': paths.installed_config_label() == '~/.claude/skills/preflight/config.json',
+        'allow': paths.edit_allow_globs() == ['~/.claude/projects/*/memory/**',
+                                              '~/Library/Application Support/Claude/side-session-notes/**'],
     }
     if not all(got.values()):
         bad.append(((h, l, p, c), sorted(k for k, v in got.items() if not v)))
@@ -93,7 +92,7 @@ print('all' if not bad else repr(bad[:3]) + ' … %d' % len(bad))
 PY
 _pytb $LINENO
 [ "$(cat "$SPT/sp2.out")" = all ] \
-  && ok "SP2: 160개 환경 조합에서 log·plans·agents·projects(파이썬)와 log(셸)가 옮기기 전 식과 같다" \
+  && ok "SP2: 160개 환경 조합에서 log·plans·agents·projects·설치본 config·안내 표기·편집 허용 경로(파이썬)와 log(셸)가 옮기기 전 식과 같다" \
   || ng "SP2: 어댑터 값이 옮기기 전 식과 다르다 ($(cat "$SPT/sp2.out"))" "all"
 
 # ── SP3 배선 — lib.sh 를 source 하면 PF_LOG 가 어댑터 값이고 CC_ADAPTER 는 paths.py 가 있는 디렉터리다. CC_ADAPTER 는 export 하지 않는다.
