@@ -15,11 +15,13 @@
 # skills/preflight/config.json 이 없으면 config.example.json 에서 만든다.
 # 훅은 hooks/*.sh 를 통째로 배치하고 settings.hooks.json 의 등록을 병합하므로 새 훅에 이 파일을 고칠 필요가 없다:
 #   PreToolUse        Bash                                   preflight-gate.sh    커밋·PR 게이트
+#   PreToolUse        Bash                                   jest-guard.sh        Bash 로 직접 돌리는 jest 의 워커 수 제한·부모만 죽이는 pkill 안내(기본 off)
 #   PreToolUse        Edit|Write|MultiEdit|NotebookEdit      main-edit-guard.sh   메인 세션의 레포 직접 편집 차단(기본 off)
 #   PostToolUse       Edit|Write|MultiEdit|NotebookEdit|Bash edit-observe.sh      편집 관측
 #   UserPromptSubmit  *                                      category-context.sh  카테고리 표시
 # main-edit-guard 의 모드는 config.json 의 mainEditGuard(머신 탈출구, 비면 다음) > 오버레이 <dir>/edit-guard.json
 # 의 mainEditGuard > off 다(PF_MAIN_EDIT_GUARD 환경변수가 가장 앞). 엔진은 켜지 않는다 — 켜는 것은 오버레이·머신 몫이다.
+# jest-guard 의 모드도 같은 순서다(PF_JEST_GUARD > config.json 의 jestGuard > 오버레이 edit-guard.json 의 jestGuard > off).
 # 기존 항목을 치울 때는 ~/.claude/backups/harness-engine-<ts>/ 로 옮긴다. 삭제하지 않는다.
 set -euo pipefail
 
