@@ -350,8 +350,8 @@ PY
 
 # RT15 — jest 에 --maxWorkers 가 붙는다: 기본 2, PF_JEST_WORKERS=25% 면 25%. 틀린 값은 mkdir 앞에서 거부(exit 2, 결과 디렉터리 없음)
 _rt_jsyn w2; _rt_jsyn w25
-_rt_jstart w2 JEST_TRACE="$RTW/jt-w2" JEST_SLEEP=0; _rt15a=$(_rt_jwait w2)
-_rt_jstart w25 JEST_TRACE="$RTW/jt-w25" JEST_SLEEP=0 PF_JEST_WORKERS=25%; _rt15c=$(_rt_jwait w25)
+mkdir -p "$RTW/home-w2"; _rt_jstart w2 HOME="$RTW/home-w2" JEST_TRACE="$RTW/jt-w2" JEST_SLEEP=0; _rt15a=$(_rt_jwait w2)
+_rt_jstart w25 JEST_TRACE="$RTW/jt-w25" JEST_SLEEP=0 PF_JEST_WORKERS=25% PF_JEST_LOCK="$RTW/jlock-w25"; _rt15c=$(_rt_jwait w25)
 _rt15n2=$(grep -c -- ' --maxWorkers=2$' "$RTW/jt-w2" 2>"$T/py.err"); _rt15n25=$(grep -c -- ' --maxWorkers=25%$' "$RTW/jt-w25" 2>"$T/py.err")
 _rt15r=$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-w2/cls.json")" 'd["runner"]["maxWorkers"]')/$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-w25/cls.json")" 'd["runner"]["maxWorkers"]')
 case "$(_rt_tail "$_rt15a")|$(_rt_tail "$_rt15c")|$_rt15n2|$_rt15n25|$_rt15r" in *" status=PASS "*"|"*" status=PASS "*"|2|2|2/25%")
@@ -359,16 +359,23 @@ case "$(_rt_tail "$_rt15a")|$(_rt_tail "$_rt15c")|$_rt15n2|$_rt15n25|$_rt15r" in
   *) ng "RT15: 워커 수 플래그가 다르다 [$(_rt_tail "$_rt15a") | $(_rt_tail "$_rt15c") | 2:$_rt15n2 25%:$_rt15n25 | $_rt15r]" "PASS · PASS · 2 · 2 · 2/25%";; esac
 # RT15 — 기본 락 경로는 TMPDIR 이 아니라 홈 기준이다(샌드박스 세션은 TMPDIR 을 세션마다 다르게 준다)
 _rt15lk=$(_rt_q "$(dirname "$(_rt_result "$RTW/jr" "$RTW/jc-w2/cls.json")")/meta.json" 'd["jestLock"]')
-[ "$_rt15lk" = "$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$HOME/.cache/harness-engine/jest.lock")" ] && ok "RT15: PF_JEST_LOCK 이 없으면 락은 \$HOME/.cache/harness-engine/jest.lock 이다 (TMPDIR 무관)" \
+[ "$_rt15lk" = "$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$RTW/home-w2/.cache/harness-engine/jest.lock")" ] && ok "RT15: PF_JEST_LOCK 이 없으면 락은 \$HOME/.cache/harness-engine/jest.lock 이다 (TMPDIR 무관, 격리 HOME 에서 잰다)" \
   || ng "RT15: 기본 락 경로가 다르다 [$_rt15lk]" "\$HOME/.cache/harness-engine/jest.lock"
 _rt15bad=""
 for _v in 0 abc 150% 0% 1.5; do
   _rt_jsyn bad; _rt15d="$(dirname "$(_rt_result "$RTW/jr" "$RTW/jc-bad/cls.json")")"
-  PF_JEST_WORKERS="$_v" bash "$RT" start "$RTW/jr" "$(_rt_q "$RTW/jc-bad/cls.json" 'd["runNonce"]')" --snapshots="$RTW/jc-bad/snaps.json" --classify="$RTW/jc-bad/cls.json" >/dev/null 2>"$RTW/jc-bad/start.err"; _rt15rc=$?
+  PF_JEST_LOCK="$RTW/jlock-bad" PF_JEST_WORKERS="$_v" bash "$RT" start "$RTW/jr" "$(_rt_q "$RTW/jc-bad/cls.json" 'd["runNonce"]')" --snapshots="$RTW/jc-bad/snaps.json" --classify="$RTW/jc-bad/cls.json" >/dev/null 2>"$RTW/jc-bad/start.err"; _rt15rc=$?
   [ "$_rt15rc" = 2 ] && [ ! -e "$_rt15d" ] && grep -q PF_JEST_WORKERS "$RTW/jc-bad/start.err" || _rt15bad="$_rt15bad $_v(rc=$_rt15rc)"
 done
 [ -z "$_rt15bad" ] && ok "RT15: PF_JEST_WORKERS 가 0·abc·150%·0%·1.5 이면 start 가 exit 2 로 거부하고 결과 디렉터리를 만들지 않는다" \
   || ng "RT15: 틀린 PF_JEST_WORKERS 처리가 다르다 —$_rt15bad" "exit 2 · 디렉터리 없음"
+# RT15 — 기본 락 디렉터리를 만들 수 없으면(읽기 전용 HOME) start 가 exit 2 로 거부하고 결과 디렉터리를 만들지 않는다
+_rt_jsyn ro; _rt15rod="$(dirname "$(_rt_result "$RTW/jr" "$RTW/jc-ro/cls.json")")"; mkdir -p "$RTW/home-ro"; chmod 500 "$RTW/home-ro"
+HOME="$RTW/home-ro" bash "$RT" start "$RTW/jr" "$(_rt_q "$RTW/jc-ro/cls.json" 'd["runNonce"]')" --snapshots="$RTW/jc-ro/snaps.json" --classify="$RTW/jc-ro/cls.json" >/dev/null 2>"$RTW/jc-ro/start.err"; _rt15roc=$?
+chmod 700 "$RTW/home-ro"
+[ "$_rt15roc" = 2 ] && [ ! -e "$_rt15rod" ] && grep -q PF_JEST_LOCK "$RTW/jc-ro/start.err" \
+  && ok "RT15: 기본 락 디렉터리를 만들 수 없으면 start 가 exit 2 로 거부하고 결과 디렉터리를 만들지 않는다" \
+  || ng "RT15: 읽기 전용 HOME 처리가 다르다 [rc=$_rt15roc $(head -c 160 "$RTW/jc-ro/start.err")]" "exit 2 · 디렉터리 없음 · PF_JEST_LOCK 안내"
 
 # RT16 — 한 실행 안에서 jest target 과 baseline 은 겹치지 않는다(차례로 돈다)
 _rt_jsyn ser; _rt_jstart ser JEST_TRACE="$RTW/jt-ser" JEST_SLEEP=1 PF_JEST_LOCK="$RTW/jlock-ser"; _rt16=$(_rt_jwait ser)

@@ -1637,6 +1637,7 @@ for k in ('implementer','change-planner','plan-reviewer'):
   `ENGINE_VERSION` 은 그대로(2.10): 프로필·카테고리 계약과 무관한 실행기 동작 변경이다. PR 게이트의 결과 재사용은 버전이 아니라 `run-tests.py` 코드 해시로 끊긴다(2026-12-03).
 - **한계**: 세션이 게이트 밖에서 jest 를 직접 돌리는 것은 막지 못한다. tsc 의 target·baseline 은 아직 병렬이다. 락 파일이 홈 기준이라 사용자가 다르면
   락을 공유하지 않는다. `PF_JEST_LOCK` 을 따로 준 실행은 그 경로를 쓰는 실행끼리만 막는다. 워커 2 일 때 큰 레포의 소요 증가는 재지 않았다
-  (느려지면 PF_JEST_WORKERS 로 올린다).
+  (느려지면 PF_JEST_WORKERS 로 올린다). RT16(target·baseline 비겹침)은 한 실행 안에서도 락이 직렬화하므로 (B) 만의 회귀 단언은 아니다 —
+  (B) 는 락을 못 연 경우에도 직렬을 지키는 이중 방어다. 기본 락 디렉터리를 만들 수 없으면(읽기 전용 HOME) start 가 exit 2 로 거부한다.
 - **어디**: `run-tests.py` `cmd_start`(검증·meta.json)·`Worker.runner_cmd`·`Worker.run_locked`·`Worker.main` 의 실행 묶음, `run-tests.sh` 환경 절,
   검증은 meta-test `run-tests.sh` RT15~RT17.

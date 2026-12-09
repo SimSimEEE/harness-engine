@@ -154,7 +154,10 @@ def cmd_start(argv):
         die(f'PF_JEST_WORKERS 는 양의 정수 또는 1%~100% 다: {os.environ.get("PF_JEST_WORKERS")!r}')
     jest_lock = os.path.abspath(os.environ.get('PF_JEST_LOCK') or jest_lock_default())
     if not os.environ.get('PF_JEST_LOCK'):
-        os.makedirs(os.path.dirname(jest_lock), exist_ok=True)   # 기본 자리만 만든다 — 준 경로의 디렉터리는 부르는 쪽 몫이다
+        try:
+            os.makedirs(os.path.dirname(jest_lock), exist_ok=True)   # 기본 자리만 만든다 — 준 경로의 디렉터리는 부르는 쪽 몫이다
+        except OSError as e:
+            die(f'기본 jest 락 디렉터리를 만들지 못했다 — PF_JEST_LOCK 으로 쓸 수 있는 경로를 준다: {jest_lock!r} ({type(e).__name__})')
     if not os.path.isdir(os.path.dirname(jest_lock)) or os.path.isdir(jest_lock):
         die(f'PF_JEST_LOCK 은 디렉터리가 있는 곳의 파일 경로다: {jest_lock!r}')
     root = results_root(repo)
