@@ -57,9 +57,14 @@ out="$gitdir/claude-preflight.classify.json"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" GITDIR="$gitdir" ENGINE_VER="$(pf_engine_version)" OVERLAY="$(pf_overlay_dir)" \
-PF_BRANCH="$(pf_branch "$dir")" DIR="$dir" MODE="$mode" CAT_ONLY="$cat_only" QA="$qa" REVIEW="$review" OUT="$out" BODY_FILE="$body_file" MSG_FILE="$msg_file" python3 - <<'PY'
+PF_BRANCH="$(pf_branch "$dir")" DIR="$dir" MODE="$mode" CAT_ONLY="$cat_only" QA="$qa" REVIEW="$review" OUT="$out" BODY_FILE="$body_file" MSG_FILE="$msg_file" CC_ADAPTER="$CC_ADAPTER" python3 - <<'PY'
 import ast, json, os, posixpath, re, shlex, subprocess, sys, time
 from pathlib import Path
+
+# 상태 경로(관측 로그·에이전트 정의)는 Claude Code 어댑터가 정한다(lib.sh CC_ADAPTER). 바이트코드를 쓰지 않는다.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ['CC_ADAPTER'])
+import paths as _ccp  # noqa: E402
 
 DIR = os.environ['DIR']; MODE = os.environ['MODE']; QA = os.environ['QA'] == '1'
 REVIEW = os.environ['REVIEW'] == '1'
@@ -1525,7 +1530,7 @@ def _pf_log(what, rec):
     """
     try:
         import time as _t
-        _p = os.path.expanduser(os.environ.get('PF_LOG') or '~/.claude/preflight-log.jsonl')
+        _p = _ccp.log_path()
         with open(_p, 'a') as _f:
             _f.write(_json_out({'ts': int(_t.time()), **rec}) + '\n')
     except Exception as _e:
@@ -1649,7 +1654,7 @@ def _lane_inputs():
             return '-'
         return (index_tree or '-') if rev == '' else (_gs('rev-parse', '--verify', '-q', f'{rev}^{{tree}}').strip() or '-')
     eng = _fh(Path(os.environ['SELFDIR']) / 'ENGINE_VERSION')
-    agents = Path(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')) / 'agents'
+    agents = Path(_ccp.agents_dir())
     base_id = (base_merge or '-') if MODE == 'pr' else (head_sha or '-')
     out = {}
     for lane in sorted(selected):

@@ -16,8 +16,8 @@
 # `sessionId` 로 세션을 가를 수는 있지만 어느 세션이 최상위인지는 훅 입력에 없다.
 input=$(cat 2>/dev/null) || exit 0
 
-PF_HOOK_INPUT="$input" python3 - >/dev/null 2>&1 <<'PY' || true
-import json, os, re, subprocess, time
+PF_HOOK_INPUT="$input" CC_HOOK="${BASH_SOURCE[0]}" python3 - >/dev/null 2>&1 <<'PY' || true
+import json, os, re, subprocess, sys, time
 try:
     d = json.loads(os.environ.get("PF_HOOK_INPUT") or "")
     tool = d.get("tool_name") or ""
@@ -72,7 +72,11 @@ try:
         s.encode("utf-8")
     except UnicodeEncodeError:
         s = json.dumps(rec, ensure_ascii=True)
-    with open(os.path.expanduser(os.environ.get("PF_LOG") or "~/.claude/preflight-log.jsonl"), "a") as f:
+    # 상태 경로는 Claude Code 어댑터(<설치 루트>/skills/preflight/adapters/claude-code)가 정한다. 설치 루트는 이 훅의 부모다.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(os.environ["CC_HOOK"]))), "skills", "preflight", "adapters", "claude-code"))
+    import paths as _ccp
+    with open(_ccp.log_path(), "a") as f:
         f.write(s + "\n")
 except SystemExit:
     pass

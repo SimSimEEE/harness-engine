@@ -392,7 +392,7 @@ def plan_tests(cls, res):
 REUSE_TM_KEYS = ('testCommand', 'tscOnly', 'eslintConfig', 'conventionCheck', 'conventionScope')
 LINT_EXT = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs')   # run-tests.py LINT_EXT 와 같은 값
 # 결과(result.json)를 만드는 코드와 그 결과를 증거로 받는 코드. 하나라도 바뀌면 같은 트리여도 다시 돈다.
-ENGINE_CODE_FILES = ('ENGINE_VERSION', 'run-tests.py', 'run-tests.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py')
+ENGINE_CODE_FILES = ('ENGINE_VERSION', 'run-tests.py', 'run-tests.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py', 'adapters/claude-code/paths.py')
 REUSE_REASONS = ('disabled', 'not-pr', 'not-selected', 'no-receipt', 'receipt-not-run-tests', 'tree-differs', 'reaped',
                  'result-sha-differs', 'result-not-clean', 'engine-differs', 'classification-unbound', 'mutation',
                  'inputs-differ', 'suites-missing')
@@ -605,7 +605,7 @@ def verify_reuse(repo, cls, lane, rts):
 #      commit·all 라운드는 세지 않는다 — 스테이징 diff(HEAD→인덱스)를 본 라운드이고, 그 라운드가 새 커밋 기록을 남기면 커밋 게이트 기록 자체가 바뀐다.
 REVIEW_LANE = 'code-reviewer'
 # 리뷰 프롬프트를 만드는 코드(preflight.js)와 리뷰 결과를 증거로 받는 코드(receipt.sh·이 파일). 하나라도 바뀌면 같은 d 여도 다시 리뷰한다.
-REVIEW_ENGINE_FILES = ('ENGINE_VERSION', 'preflight.js', 'receipt.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py')
+REVIEW_ENGINE_FILES = ('ENGINE_VERSION', 'preflight.js', 'receipt.sh', 'tests-evidence.py', 'adapters/claude-code/transcript.py', 'adapters/claude-code/paths.py')
 # 리뷰 지시 입력에서 빼는 laneMeta 키 — 모드가 정하는 범위 표시(diffRange·reason: 커밋 게이트는 키가 없고 PR 은 merge-base 다. 범위 자체는 d 가
 #  기준 blob 으로 덮는다)와 선택 경위(forcedBy: 프롬프트에 "강제 실행됐다" 한 줄만 싣고 무엇을 보라는 지시가 아니다).
 REVIEW_META_SKIP = ('diffRange', 'reason', 'forcedBy')

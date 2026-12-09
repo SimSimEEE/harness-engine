@@ -14,7 +14,7 @@
 #   plan.sh mutations <repo>               계획 옆 변이 명세(<planId>.mutations.json)를 검사해 경로·명령·닫을 참조를 낸다
 #   plan.sh claims  <repo>                 결속된 계획의 claim ID 목록 (requirements 다음 invariants 순) + claim 별 검증 참조(refs)
 #
-# 본체:   ${PF_PLANS:-~/.claude/plans}/<org>/<repo>/<planId>.json   (origin 이 없으면 _local/<디렉터리명>)
+# 본체:   ${PF_PLANS:-~/.claude/plans}/<org>/<repo>/<planId>.json   (origin 이 없으면 _local/<디렉터리명>. 기본 자리는 adapters/claude-code/paths.py plans_root)
 # 포인터: <git-common-dir>/claude-plans/<branch>.json = {"kind":"pointer","planId":"..."}
 #
 # CONTRACT: plan-resolve-is-one-function
@@ -33,8 +33,13 @@ if { [ "$cmd" = attach ] || [ "$cmd" = adopt ] || [ "$cmd" = approve ] || [ "$cm
 
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-PF_BRANCH="$(pf_branch "$dir")" CMD="$cmd" DIR="$dir" ARG="$arg" python3 - <<'PY'
+PF_BRANCH="$(pf_branch "$dir")" CMD="$cmd" DIR="$dir" ARG="$arg" CC_ADAPTER="$CC_ADAPTER" python3 - <<'PY'
 import hashlib, json, os, re, subprocess, sys, time
+
+# 계획 저장소의 기본 자리는 Claude Code 어댑터가 정한다(lib.sh CC_ADAPTER). 바이트코드를 쓰지 않는다.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ['CC_ADAPTER'])
+import paths as _ccp  # noqa: E402
 
 _DEC = {'encoding': 'utf-8', 'errors': 'surrogateescape'}
 
@@ -75,7 +80,7 @@ common = _abs(git('rev-parse', '--git-common-dir') or gitdir)
 _m = re.search(r'[:/]([^/:]+)/([^/]+?)(?:\.git)?$', git('remote', 'get-url', 'origin'))
 _home = os.path.dirname(common) if os.path.basename(common) == '.git' else common
 slug = (_m.group(1), _m.group(2)) if _m else ('_local', os.path.basename(_home))
-store = os.path.join(os.path.expanduser(os.environ.get('PF_PLANS') or '~/.claude/plans'), *slug)
+store = os.path.join(_ccp.plans_root(), *slug)
 
 # planId 는 파일 이름이 된다. 경로 구분자·`..` 를 받으면 저장소 밖을 가리킨다.
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
