@@ -10,6 +10,25 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### 같은 `PF_CLS_DIR` 로 두 레포 게이트를 겹쳐 돌리면 앞 게이트의 분류 데이터 스크립트가 덮인다
+위치: `skills/preflight/adapters/claude-code/cls-data-script.py`(`NAME = 'claude-preflight.classify.wf.js'`) · `preflight-run.sh` prepare.
+
+데이터 스크립트 이름이 레포·분류와 상관없이 고정이라, 같은 폴더로 다른 레포를 prepare 하면 뒤 prepare 가 앞 것의 파일을 바꿔 쓴다.
+앞 게이트의 워크플로는 내용 sha256 대조에서 멈춘다 — 다른 분류로 lane 이 돌지는 않는다(닫힌 쪽 실패).
+잃는 것은 그 라운드의 결정론 테스트 실행 한 번이다.
+
+```bash
+$ D=$(mktemp -d)
+$ PF_CLS_DIR=$D preflight-run.sh prepare <레포 A> commit   # args.classificationSha256 = a…
+$ PF_CLS_DIR=$D preflight-run.sh prepare <레포 B> commit   # 같은 $D/claude-preflight.classify.wf.js 를 B 분류로 바꿔 쓴다
+$ # A 의 args 로 Workflow → "적재한 분류 내용의 sha256(…)이 classify.sh 가 낸 값(a…)과 다르다 — lane 을 돌리지 않는다"
+```
+
+- 2026-12-10 엔진·오버레이 게이트를 한 세션에서 겹쳐 돌릴 때 한 번 일어났다. 레포마다 폴더를 따로 주자 다시 일어나지 않았다.
+
+→ 닫는 방법: 데이터 스크립트 이름에 분류의 `runNonce`(또는 sha256 앞자리)를 넣고, 같은 폴더의 오래된 사본은 기존 정리 단계에서 지운다.
+→ 먼저 셀 지표: 이 sha256 불일치로 멈춘 워크플로 수. 워크플로 안에서 멈춰 관측 로그에 남지 않으므로 세려면 먼저 그 이벤트를 남겨야 한다. 반복되지 않으면 SKILL.md 에 "레포마다 다른 폴더" 한 줄로 충분하다.
+
 ### 상태 경로의 홈 결정이 둘로 갈린다 — 로그·계획은 `CLAUDE_CONFIG_DIR` 를 안 따른다
 위치: `skills/preflight/adapters/claude-code/paths.py`.
 
