@@ -29,6 +29,7 @@ mode: 신호 셋을 차례로 본다. 어느 것을 썼는지는 modeSource 로 
   ephemeral_5m·ephemeral_1h 가 있으면 나눠 각 TTL 단가로, 없으면 cache_creation_input_tokens 전부를 5m 단가로 센다. Haiku 5.5 는 그 응답의
   프롬프트(input + cache_read + cache_creation)가 longPrompt.over 를 넘으면 longPrompt 단가를 쓴다. 단가표에 없는 모델(model 필드가 없는
   응답 포함)은 0원으로 더하지 않고 unpriced 응답 수로 센다. 단가표는 코드가 아니라 token-prices.json 이다 — 가격이 바뀌면 그 파일만 고친다.
+  비용은 API 단가 기준이라 구독 사용량 한도의 실제 소비와 다를 수 있다 — 금액이 아니라 lane·구간 사이의 상대적 무게로 읽는다(한도가 캐시 읽기·모델별 토큰을 API 단가와 같은 비율로 세는지는 알 수 없다). 단가표의 asOf 가 오래됐으면 출처에서 다시 확인한다.
 """
 import argparse
 import collections
@@ -329,7 +330,7 @@ def report(res):
         if w['unpriced']:
             out.append(f"  단가 없는 응답 {w['unpriced']} (모델: {', '.join(w['unpricedModels'])})")
     if res.get('prices'):
-        out.append(f"\n단가표: {res['prices']['source']} (asOf {res['prices']['asOf']})")
+        out.append(f"\n단가표: {res['prices']['source']} (asOf {res['prices']['asOf']}) — 비용은 API 단가 기준이라 구독 사용량 한도의 실제 소비와 다를 수 있다 — 금액이 아니라 lane·구간 사이의 상대적 무게로 읽는다")
     for c in res['changes']:
         out.append(f"\n변화 {c['from']} → {c['to']}: " + ' · '.join(f'{lab} {_pct(c[k])}' for k, lab in CHANGE_KEYS))
     return '\n'.join(out)
