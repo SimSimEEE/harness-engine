@@ -80,8 +80,8 @@
   게이트 에이전트 집합은 classify.sh·preflight.js 에서 파생한다. 분모 정의는 출력 첫 줄에 나온다.
   그 짝으로 lane 별 **실적**(돈 횟수·FAIL/WARNING 비율·blocking·참고 지적 수·blocking 상위 rule)은 워크플로 기록(`workflows/wf_*.json`)에서 센다 —
   `python3 $P/lane-value-measure.py --window NAME:START:END [--window …] [--tokens] [--json]`. `--tokens` 는 같은 창의 lane 별 총토큰과 blocking 1건당 토큰을 붙인다. 역시 관측 전용이다.
-  두 도구 모두 실행 기록의 `workflowName` 이 `preflight` 가 아닌 run — `eval/flip.sh` 의 `flip-run` 처럼 preflight 를 감싸 돈 측정 래퍼 — 은
-  게이트로 세지 않고 `skipped.measurement` 로 따로 낸다. `lane-cache-measure.py` 는 해당이 없다 — flip.sh 는 `PF_LOG` 를 측정 디렉터리로 돌려 이 로그에 쓰지 않는다.
+  두 도구 모두 `eval/flip.sh` 의 `flip-run` 처럼 preflight 를 감싸 돈 측정 래퍼 run 을 게이트로 세지 않고 `skipped.measurement` 로 따로 낸다 —
+  gate-token 은 label 이 게이트 집합인 run 중 실행 기록의 `workflowName` 이 `preflight` 가 아닌 것, lane-value 는 비 preflight 기록 중 result 에 lanes 가 있는 것. `lane-cache-measure.py` 는 해당이 없다 — flip.sh 는 `PF_LOG` 를 측정 디렉터리로 돌려 이 로그에 쓰지 않는다.
 
 위 두 이벤트는 `receipt.sh` 도 훅도 아닌 **`classify.sh`** 가 직접 남긴다 — 게이트 통과를
 기다리지 않아야 하는 것들이다. `event: hook` 셋은 훅이 남긴다.

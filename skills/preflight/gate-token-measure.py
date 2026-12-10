@@ -17,7 +17,8 @@ usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) 
   재라운드는 각자 한 run 이다 — "변경 하나당" 이 아니라 "게이트 실행 하나당" 이다.
   측정 run 도 뺀다: 같은 세션의 실행 기록 <프로젝트>/<세션>/workflows/wf_*.json 의 workflowName 이 preflight 가 아니면
   preflight 를 감싸 돈 래퍼다(eval/flip.sh 의 flip-run 등). label 은 게이트와 같아도 영수증을 남기지 않는 측정이다 —
-  lane-value-measure.py 와 같은 규칙이다. 실행 기록이 없는 run 은 가릴 수 없어 게이트로 세고 noRunRecord 로 수를 낸다.
+  lane-value-measure.py 도 이 run 들을 게이트로 세지 않는다(거기서는 비 preflight 기록 중 lanes 가 있는 것만 measurement 로
+  따로 센다 — 여기서는 label 판별을 먼저 통과한 run 만 이 검사에 오므로 비 preflight 이면 모두 measurement 다). 실행 기록이 없는 run 은 가릴 수 없어 게이트로 세고 noRunRecord 로 수를 낸다.
 게이트 에이전트 집합 = lane(classify.sh 의 `selected['<lane>']` 리터럴) ∪ 워크플로 보조 에이전트(preflight.js 의
   `label: '<이름>'` 리터럴 — record·baseline·claim-remeasurer·remeasure-snapshot·remeasure-cleanup) ∪ HISTORICAL_LABELS.
   같은 디렉터리의 두 파일에서 실행할 때마다 읽는다. 못 읽으면 rc=2.
