@@ -16,6 +16,10 @@ usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) 
 게이트 1회(분모): 모든 label 이 게이트 에이전트 집합 안에 있고 하나 이상 있는 워크플로 run 하나. 집합 밖 label 이 하나라도 있으면
   preflight 가 아닌 워크플로로 보고 뺀다. 에이전트 전사가 하나도 없거나 assistant 줄이 없어 시각을 못 정한 run 도 뺀다.
   재라운드는 각자 한 run 이다 — "변경 하나당" 이 아니라 "게이트 실행 하나당" 이다.
+  측정 run 도 뺀다: 같은 세션의 실행 기록 <프로젝트>/<세션>/workflows/wf_*.json 의 workflowName 이 preflight 가 아니면
+  preflight 를 감싸 돈 래퍼다(eval/flip.sh 의 flip-run 등). label 은 게이트와 같아도 영수증을 남기지 않는 측정이다 —
+  lane-value-measure.py 도 이 run 들을 게이트로 세지 않는다(거기서는 비 preflight 기록 중 lanes 가 있는 것만 measurement 로
+  따로 센다 — 여기서는 label 판별을 먼저 통과한 run 만 이 검사에 오므로 비 preflight 이면 모두 measurement 다). 실행 기록이 없는 run 은 가릴 수 없어 게이트로 세고 noRunRecord 로 수를 낸다.
 게이트 에이전트 집합 = lane(classify.sh 의 `selected['<lane>']` 리터럴) ∪ 워크플로 보조 에이전트(preflight.js 의
   `label: '<이름>'` 리터럴 — record·baseline·claim-remeasurer·remeasure-snapshot·remeasure-cleanup) ∪ HISTORICAL_LABELS.
   같은 디렉터리의 두 파일에서 실행할 때마다 읽는다. 못 읽으면 rc=2.
@@ -47,6 +51,8 @@ USAGE_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_t
 # b00ba28 (feat(preflight): create gate snapshots in prepare instead of agents) 에서 prepare 로 옮겼다.
 HISTORICAL_LABELS = ('snapshot', 'snapshot-cleanup')
 NO_MODEL = '(model 없음)'
+# 게이트 워크플로 이름(preflight.js 의 meta.name). 실행 기록의 workflowName 이 이것이 아니면 측정 래퍼 run 이다
+PREFLIGHT_WORKFLOW = 'preflight'
 MODE_RE = re.compile(r'게이트 모드: (commit|pr|all)\b')
 # record 에이전트 프롬프트의 기록 명령(`receipt.sh' record <kind> …`). all 분류도 commit 으로 기록하므로 MODE_RE 다음 신호다
 REC_RE = re.compile(r"receipt\.sh'?\s+record\s+(commit|pr)\b")
@@ -172,8 +178,19 @@ def read_agent(path):
     return tot, len(msgs), ts0, (mode, rec), list(msgs.values())
 
 
+def workflow_name(wf):
+    """전사 디렉터리 <세션>/subagents/workflows/wf_X 와 짝인 실행 기록 <세션>/workflows/wf_X.json 의 workflowName. 없거나 못 읽으면 None."""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(wf))), 'workflows', os.path.basename(wf) + '.json')
+    try:
+        with open(p, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return d.get('workflowName') if isinstance(d, dict) else None
+
+
 def collect(root, labels, prices):
-    """게이트 run 목록과 뺀 것의 수."""
+    """게이트 run 목록과 뺀 것의 수(skipped 의 noRunRecord 는 뺀 것이 아니라 실행 기록 없이 센 run 수)."""
     runs, skipped = [], collections.Counter()
     for wf in sorted(glob.glob(os.path.join(root, '*', '*', 'subagents', 'workflows', 'wf_*'))):
         j = os.path.join(wf, 'journal.jsonl')
@@ -190,6 +207,10 @@ def collect(root, labels, prices):
         labs = set(started.values())
         if not labs or not labs <= labels:
             skipped['notPreflight'] += 1
+            continue
+        name = workflow_name(wf)
+        if name is not None and name != PREFLIGHT_WORKFLOW:
+            skipped['measurement'] += 1
             continue
         agents, ts0, modes, recs = [], None, set(), set()
         for aid, lab in started.items():
@@ -217,6 +238,8 @@ def collect(root, labels, prices):
         if not agents or not ts0:
             skipped['noUsage'] += 1
             continue
+        if name is None:
+            skipped['noRunRecord'] += 1
         if len(modes) == 1:
             mode, src = modes.pop(), 'prompt'
         elif not modes and len(recs) == 1:
@@ -298,7 +321,7 @@ def changes(windows):
 
 
 DENOMINATOR = ('분모: 게이트 1회 = label 이 모두 게이트 에이전트 집합(lane ∪ 워크플로 보조 에이전트)인 워크플로 run 하나(재라운드는 각자 1회) · '
-               '뺀 것: 집합 밖 label 이 섞인 워크플로, 에이전트 usage 가 없는 run · 토큰은 message.id 로 중복 제거 · '
+               '뺀 것: 집합 밖 label 이 섞인 워크플로, 실행 기록의 워크플로 이름이 preflight 가 아닌 측정 run(flip-run 등), 에이전트 usage 가 없는 run · 토큰은 message.id 로 중복 제거 · '
                '시각은 첫 assistant 응답(KST) · mode 는 프롬프트의 「게이트 모드」→ record 명령의 kind → pr-quality 유무 근사 순 · '
                '비용은 token-prices.json(asOf) 단가로 응답마다 계산')
 
@@ -313,7 +336,8 @@ def _pct(v):
 
 def report(res):
     out = [DENOMINATOR,
-           f"워크플로 run: 게이트 {res['runs']} · 뺀 것 비 preflight {res['skipped'].get('notPreflight', 0)} · usage 없음 {res['skipped'].get('noUsage', 0)}"]
+           f"워크플로 run: 게이트 {res['runs']} · 뺀 것 비 preflight {res['skipped'].get('notPreflight', 0)} · 측정 run {res['skipped'].get('measurement', 0)} · "
+           f"usage 없음 {res['skipped'].get('noUsage', 0)} · 실행 기록 없이 센 것 {res['skipped'].get('noRunRecord', 0)}"]
     for w in res['windows']:
         gpd = 'n/a' if w['gatesPerDay'] is None else f"{w['gatesPerDay']:.1f}"
         ms = ' · '.join(f'{k} {v}' for k, v in sorted(w['modeSource'].items())) or '-'
