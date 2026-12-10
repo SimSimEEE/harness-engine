@@ -106,3 +106,14 @@ _rc=$(python3 "$BM" --log "$BMR/없는-로그.jsonl" >/dev/null 2>&1; echo $?)
 _bm=$(bm); _first=$(head -1 "$BMR/out.txt")
 case "$_first" in "훅 결정 = verify allowed(기록 확인 통과) + hook bypassed(사유 붙은 우회). 거부"*"시도마다 센다") ok "BM9: 첫 줄이 분모 설명이다" ;;
   *) ng "BM9: 첫 줄이 분모 설명이 아니다 ($_first)" "훅 결정 = …" ;; esac
+
+# BM10: 시각으로 못 바꾸는 ts(NaN·Infinity·범위 밖 큰 수)는 예외로 끝나지 않고 깨진 줄로 건너뛴다 — rc=1(우회율 초과)과 섞이지 않는다
+printf '%s\n' '{"ts": NaN, "event": "hook", "outcome": "bypassed", "kind": "commit", "repo": "/tmp/x/repo-a", "reason": "nan case"}' \
+  '{"ts": Infinity, "event": "hook", "outcome": "bypassed", "kind": "commit", "repo": "/tmp/x/repo-a", "reason": "inf case"}' \
+  '{"ts": 1e30, "event": "hook", "outcome": "bypassed", "kind": "pr", "repo": "/tmp/x/repo-a", "reason": "big case"}' \
+  '{"ts": 1767225600, "event": "verify", "outcome": "allowed", "kind": "commit", "repo": "/tmp/x/repo-a"}' > "$BMR/bad-ts.jsonl"
+_rc=$(python3 "$BM" --log "$BMR/bad-ts.jsonl" --json --max-rate 0.5 >"$BMR/out.json" 2>"$BMR/err"; echo $?)
+_v=$(bmq "(r['skipped']['malformed'], r['total']['allowed'], r['total']['bypassed'])")
+[ "$_rc" = 0 ] && [ "$_v" = "(3, 1, 0)" ] \
+  && ok "BM10: NaN·Infinity·1e30 ts 는 깨진 줄 3 으로 건너뛰고 rc=0(통과 1·우회 0)" \
+  || ng "BM10: 잘못된 ts 처리가 다르다 (rc=$_rc · $_v)$(_diag "$BMR/err")" "rc=0 · (3, 1, 0)"

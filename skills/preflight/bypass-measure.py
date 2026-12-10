@@ -131,13 +131,18 @@ def read_events(path, since, until):
             if isinstance(ts, bool) or not isinstance(ts, (int, float)) or d.get('kind') not in KINDS:
                 skipped['malformed'] += 1
                 continue
+            try:  # NaN·Infinity·범위 밖 큰 수도 json 은 받는다 — 시각으로 못 바꾸면 깨진 줄이다(예외로 끝나 rc=1 과 섞이지 않게)
+                month = month_of(ts)
+            except (ValueError, OverflowError, OSError):
+                skipped['malformed'] += 1
+                continue
             if (since is not None and ts < since) or (until is not None and ts >= until):
                 skipped['outOfRange'] += 1
                 continue
             kind = d['kind']
             cnt[(kind, name)] += 1
             if name in ('allowed', 'bypassed'):
-                months[month_of(ts)][name] += 1
+                months[month][name] += 1
             if name == 'bypassed':
                 repos[repo_name(d.get('repo'))] += 1
                 h = reason_head(d.get('reason'))
