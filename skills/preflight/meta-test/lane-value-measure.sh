@@ -14,7 +14,7 @@ LVR="$T/lvm"; rm -rf "$LVR"; mkdir -p "$LVR"
 #  w3  commit r1 · result 가 JSON 문자열: test-runner PASS · code-reviewer FAIL(blocking contract 2)
 #  w4  args 없음 → result 의 mode pr · round 3 · UTC 12-01 16:00 = KST 12-02 01:00 → B: test-runner ERROR
 #  w5  UTC 11-30 15:00 = KST 12-01 00:00 → A(END 배타)에도 B 에도 없다: test-runner FAIL(blocking 1)
-#  x1  비 preflight 워크플로(lanes 있음) → 뺀다 · x2 result None(실패 run) → 뺀다 · x3 verdict MEASUREMENT_ONLY → 뺀다
+#  x1  비 preflight 워크플로(lanes 있음 — flip-run 같은 측정 래퍼) → measurement 로 뺀다 · x4 비 preflight(lanes 없음) → notPreflight · x2 result None(실패 run) → 뺀다 · x3 verdict MEASUREMENT_ONLY → 뺀다
 python3 - "$LVR/root" <<'PY' 2>"$T/py.err"
 import json, os, sys
 root = sys.argv[1]
@@ -53,6 +53,7 @@ wf('w5', '2026-11-30T15:00:00.000Z', 'commit', 1, {'test-runner': lane('FAIL', [
 wf('x1', '2026-11-20T01:00:00.000Z', 'commit', 1, {'test-runner': lane('FAIL', [fnd('x', True)])}, workflow='flip-run')
 wf('x2', '2026-11-20T01:00:00.000Z', 'commit', 1, None, fmt='none')
 wf('x3', '2026-11-20T01:00:00.000Z', 'commit', 1, {'test-runner': lane('MEASUREMENT_ONLY')}, verdict='MEASUREMENT_ONLY')
+wf('x4', '2026-11-20T01:00:00.000Z', 'commit', 1, None, fmt='none', workflow='review-changes')
 # 토큰 전사 — gate-token-measure.py 가 읽는 모양. test-runner 1000 · code-reviewer 2000 · vault-linter 300 (A 구간)
 T0 = os.path.join(root, 'p1', 's1', 'subagents', 'workflows', 'wf_t1'); os.makedirs(T0)
 with open(os.path.join(T0, 'journal.jsonl'), 'w') as j:
@@ -67,11 +68,12 @@ _lvrc=$(python3 "$LVM" --root "$LVR/root" --window A:2026-11-17:2026-12-01 --win
 # JSON 에서 식 하나를 뽑는다 — <python 식(r=결과, W=구간 이름→구간)>
 lvq(){ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); W={w["name"]: w for w in r["windows"]}; print(eval(sys.argv[2]))' "${2:-$LVR/out.json}" "$1" 2>"$T/py.err"; _pytb $LINENO; }
 
-# ── LV1 게이트 run 판별 — 비 preflight 워크플로·결과 없는 run·측정 전용 run 은 빼고 lanes 가 있는 preflight 기록만 센다
+# ── LV1 게이트 run 판별 — 비 preflight 워크플로·결과 없는 run·측정 전용 run 은 빼고 lanes 가 있는 preflight 기록만 센다.
+#  비 preflight 중 lanes 가 있는 것(측정 래퍼)은 measurement, 없는 것은 notPreflight 로 나눠 센다
 _lv1=$(lvq '(r["runs"], sorted(r["skipped"].items()), W["A"]["gates"], W["B"]["gates"])')
-[ "$_lvrc" = 0 ] && [ "$_lv1" = "(5, [('measurementOnly', 1), ('noResult', 1), ('notPreflight', 1)], 3, 1)" ] \
-  && ok "LV1: 게이트 run 판별 — 비 preflight·결과 없음·측정 전용을 빼고 5회(A 3 · B 1)" \
-  || ng "LV1: 판별이 다르다 (rc=$_lvrc · $_lv1)$(_diag "$LVR/err")" "(5, [measurementOnly 1, noResult 1, notPreflight 1], 3, 1)"
+[ "$_lvrc" = 0 ] && [ "$_lv1" = "(5, [('measurement', 1), ('measurementOnly', 1), ('noResult', 1), ('notPreflight', 1)], 3, 1)" ] \
+  && ok "LV1: 게이트 run 판별 — 측정 래퍼·비 preflight·결과 없음·측정 전용을 빼고 5회(A 3 · B 1)" \
+  || ng "LV1: 판별이 다르다 (rc=$_lvrc · $_lv1)$(_diag "$LVR/err")" "(5, [measurement 1, measurementOnly 1, noResult 1, notPreflight 1], 3, 1)"
 
 # ── LV2 구간 분할 — KST 날짜·END 배타: UTC 12-01 16:00(KST 12-02 01:00) 은 B, KST 12-01 00:00 은 어느 구간에도 없다
 _lv2=$(lvq '(W["A"]["lanes"]["test-runner"]["ran"], W["B"]["lanes"]["test-runner"]["ran"], W["A"]["days"], W["B"]["days"])')

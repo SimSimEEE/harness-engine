@@ -13,6 +13,8 @@ usage: lane-value-measure.py --window NAME:START:END [--window …] [--root <dir
   result['lanes'][<lane>] = {status, reason, findings:[{id, rule, blocking, …}]} (정본: preflight.js 집계부).
 게이트 1회(분모): workflowName == 'preflight' 이고 result 가 lanes 를 가진 dict 이며 verdict 가 MEASUREMENT_ONLY 가 아닌 워크플로 run 하나
   (runId 로 중복 제거). 재라운드는 각자 1회다. 뺀 것 — 비 preflight 워크플로 · 결과 없음(실패·중단 run, 파싱 불가) · 측정 전용 run.
+  비 preflight 중 result 에 lanes 가 있는 것은 preflight 를 감싸 돈 측정 래퍼(eval/flip.sh 의 flip-run 등)라 measurement 로 따로 센다.
+  gate-token-measure.py 도 같은 규칙으로 측정 run 을 뺀다.
 lane 이 돈 것: status 가 SKIPPED(분류기가 고르지 않음)가 아닌 것 — PASS · FAIL · WARNING · ERROR · NOT_APPLICABLE.
   WARNING 은 게이트 판정 NEEDS_CONFIRM 을 만드는 lane 상태다. 비율 = (FAIL + WARNING) / 돈 횟수.
   ERROR(에이전트 사망·열거 밖 verdict)와 NOT_APPLICABLE 은 돈 횟수에는 들지만 FAIL·WARNING 은 아니다.
@@ -103,7 +105,8 @@ def collect(root):
             skipped['unreadable'] += 1
             continue
         if not isinstance(d, dict) or d.get('workflowName') != 'preflight':
-            skipped['notPreflight'] += 1
+            wrapped = merge_compact(parse_literal(d.get('result')), d) if isinstance(d, dict) else None
+            skipped['measurement' if isinstance(wrapped, dict) and isinstance(wrapped.get('lanes'), dict) else 'notPreflight'] += 1
             continue
         rid = d.get('runId') or p
         if rid in seen:
@@ -197,7 +200,7 @@ def run_tokens(wins_args, root):
 
 
 DENOMINATOR = ('분모: 게이트 1회 = lanes 가 있는 preflight 워크플로 기록(wf_*.json) 하나(runId 중복 제거, 재라운드는 각자 1회) · '
-               '뺀 것: 비 preflight · 결과 없음(실패·중단·파싱 불가) · 측정 전용 run · '
+               '뺀 것: 비 preflight(lanes 가 있으면 측정 래퍼 run) · 결과 없음(실패·중단·파싱 불가) · 측정 전용 run · '
                'lane 이 돈 것 = status 가 SKIPPED 가 아닌 것 · 비율 = (FAIL + WARNING) / 돈 횟수 · '
                '시각은 기록 timestamp(KST) · blocking = findings 의 blocking true')
 
@@ -209,7 +212,7 @@ def _k(v):
 def report(res):
     sk = res['skipped']
     out = [DENOMINATOR,
-           f"워크플로 기록: 게이트 {res['runs']} · 뺀 것 비 preflight {sk.get('notPreflight', 0)} · 결과 없음 {sk.get('noResult', 0)} · "
+           f"워크플로 기록: 게이트 {res['runs']} · 뺀 것 비 preflight {sk.get('notPreflight', 0)} · 측정 래퍼 run {sk.get('measurement', 0)} · 결과 없음 {sk.get('noResult', 0)} · "
            f"측정 전용 {sk.get('measurementOnly', 0)} · 중복 {sk.get('duplicate', 0)} · 읽기 실패 {sk.get('unreadable', 0)}"]
     for w in res['windows']:
         m = ' · '.join(f'{k} {v}' for k, v in sorted(w['modes'].items())) or '-'
