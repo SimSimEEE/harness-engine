@@ -1285,6 +1285,26 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
   ```
 
   - 절감 추정: 재사용 기록 16회 × code-reviewer 호출당 평균 1465k ≈ 23M, 같은 기간 게이트 토큰 748.5M 의 약 3%.
+  - **정정 (2026-12-10, 8c1e194 뒤)**: 위 C 구간 출력은 `eval/flip.sh` 측정 run 을 게이트로 셌다 — 12-04 의 측정 run 은 code-reviewer 단독
+    run 이라 호출당 평균을 낮췄다. 측정 run 을 빼고 다시 잰 출력과 절감 추정이 아래다. 적중률은 영향이 없다 — lane-cache-measure 는 관측 로그를 읽고
+    flip.sh 는 그 로그에 쓰지 않는다(used 수가 위와 다른 것은 그 뒤 쌓인 PR 게이트다). 결정(유지·동결)과 다시 여는 조건은 그대로다.
+
+  ```bash
+  $ python3 skills/preflight/lane-cache-measure.py --since 2026-12-04
+  code-reviewer 재사용(pr) = used 22/153 (14.4%) · 안 쓴 사유 has-notes 15, inputs-differ 9, later-review-round 3, no-receipt 5, plan-review 67, receipt-not-pass 32
+  리뷰 재사용으로 기록된 record 18
+  $ python3 skills/preflight/gate-token-measure.py --window C:2026-12-04:2026-12-11
+  워크플로 run: 게이트 4296 · 뺀 것 비 preflight 144 · 측정 run 290 · usage 없음 0 · 실행 기록 없이 센 것 5
+  == C (2026-12-04 ~ 2026-12-11 배타, KST)  게이트 440회 (62.9/일) · mode 출처 prompt 388 · record 52
+    *      n= 440  에이전트/회 2.89  총토큰/회 중앙 968k 평균 1788k  비캐시/회 평균 222k  출력/회 평균 12.0k  총합 786.6M  비용/회 평균 $0.79 · 비용 합 $348.4
+      code-reviewer         256 (0.58)   1662k   109k  425.5M  $  130.09
+  ```
+  - 절감 추정(정정): 재사용 기록 18회 × code-reviewer 호출당 평균 1662k ≈ 29.9M, 같은 기간 게이트 토큰 786.6M 의 약 3.8%.
+
+  ```bash
+  $ python3 -c 'print(round(18*1662/1e3,1), round(18*1662/1e3/786.6*100,1))'   # 위 출력의 재사용 기록 × 호출당 평균(M), C 총합 대비 %
+  29.9 3.8
+  ```
   - 유지하는 이유: 재사용은 리뷰 한 번과 검증 수준이 같고, 같은 기간 관측 로그에 `review-reuse-invalid` 거부가 0건이다. 걷어내는 것도 엔진 변경이라 동결 전에 변경을 하나 더 만든다.
   - 동결: 적중률을 올리는 확장은 하지 않는다 — 계획 리뷰 항목 PR 재사용(`plan-review` 63)·참고 지적이 있던 PASS 재사용(`has-notes` 12) 모두 새 기능이다.
   - 다시 여는 조건: 다음 재측정에서 used 비율이 10% 아래이거나, 리뷰 재사용 때문에 수정 PR 이 다시 생기면 철회를 다시 판단한다. 도입 뒤 후속 수정은 5건이었다.

@@ -293,7 +293,32 @@ $ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-0
 - 안 쓴 사유의 대부분은 `result-not-clean`(80)이다. `tests-evidence.py _result_unclean` 은 실패·지적·변이뿐 아니라 기준선에 있던 실패(`preexisting`)·기준선 exit≠0 도 깨끗하지 않다고 본다.
   관측 로그 `tests-reuse` 이벤트에는 세부 사유가 없어 이 80건이 어느 쪽인지 세지 못했다. 이벤트는 서비스 레포 워크트리에 몰려 있다(상위 6곳이 38건).
   → 먼저 셀 지표: 세부 사유(`_result_unclean` 의 첫 줄)를 이벤트에 남긴 뒤의 분포. 기준선 실패가 대부분이면 "기준선 실패만 있는 PASS" 를 재사용할지 판단한다 — 동결 중이라 그때 연다.
-- 게이트 1회당 토큰은 A 대비 평균 -45.4%다. B 의 code-reviewer 는 게이트 토큰의 54%(523.4/976.2)로 여전히 최대 비용이다.
+- 게이트 1회당 토큰 변화와 code-reviewer 비중은 아래 정정 출력이 정본이다.
+
+**정정 (2026-12-10, #103 뒤)**: 위 gate-token 출력은 `eval/flip.sh` 측정 run 을 게이트로 셌다 — 헤드리스 `flip-run` 래퍼가 preflight 를
+감싸 돌아 label 이 게이트와 같았다. 실행 기록의 `workflowName` 이 `preflight` 가 아닌 run 을 빼고(8c1e194) 다시 잰 값이 아래다.
+B 의 게이트 수가 819 → 599, 1회당 총토큰 평균 변화가 -45.4% → -24.4% 로 바뀐다. 측정 run 은 lane 하나만 도는 작은 run 이라 평균을 끌어내렸다.
+test-runner 재사용 줄(lane-cache-measure)은 영향이 없다 — flip.sh 는 `PF_LOG` 를 측정 디렉터리로 돌려 관측 로그에 쓰지 않는다.
+
+```bash
+$ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-01 --window B:2026-12-02:2026-12-11
+워크플로 run: 게이트 4296 · 뺀 것 비 preflight 144 · 측정 run 290 · usage 없음 0 · 실행 기록 없이 센 것 5
+== A (2026-11-17 ~ 2026-12-01 배타, KST)  게이트 943회 (67.4/일) · mode 출처 heuristic 3 · prompt 917 · record 23
+  *      n= 943  에이전트/회 4.99  총토큰/회 중앙 1263k 평균 2182k  비캐시/회 평균 372k  출력/회 평균 15.2k  총합 2058.0M  비용/회 평균 $0.95 · 비용 합 $897.2
+    code-reviewer         476 (0.50)   1306k   111k  621.5M  $  435.92
+== B (2026-12-02 ~ 2026-12-11 배타, KST)  게이트 599회 (66.6/일) · mode 출처 prompt 530 · record 69
+  *      n= 599  에이전트/회 2.90  총토큰/회 중앙 918k 평균 1650k  비캐시/회 평균 223k  출력/회 평균 11.1k  총합 988.4M  비용/회 평균 $0.80 · 비용 합 $480.3
+    code-reviewer         331 (0.55)   1585k   111k  524.6M  $  201.43
+변화 A → B: 총토큰/회 평균 -24.4% · 총토큰/회 중앙 -27.3% · 비캐시/회 평균 -40.1% · 에이전트/회 -42.0% · 비용/회 평균 -15.7%
+```
+- B 의 code-reviewer 는 여전히 최대 비용이다 — B 총합 988.4M 중 524.6M(53%).
+
+```bash
+$ python3 -c 'print(round(524.6/988.4*100))'   # 위 출력의 B code-reviewer 총합 / B 게이트 총합
+53
+```
+
+- 하루 게이트 수는 정정 출력에서 A·B 가 거의 같다. 측정 run 을 섞은 첫 출력에서 보이던 하루 게이트 증가는 측정 run 이었다.
 
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
