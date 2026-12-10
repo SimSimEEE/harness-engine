@@ -67,6 +67,44 @@ categories/generic/               기본(fallback) — 다른 카테고리에 �
 이어 쓰므로 카테고리 파일만 따로 돌리지 않는다. 카테고리 규칙 훅을 거쳐야 드러나는 단언은 그 규칙을 가진 카테고리의
 스위트에 둔다 — 엔진 스위트의 공용 픽스처는 기본 카테고리다.
 
+### 어댑터 경계 — Claude Code 의존
+
+Claude Code 에 기대는 코드는 `skills/preflight/adapters/claude-code/` 에 모은다. 코어(분류·기록·훅)는 어댑터 함수와
+데이터만 쓴다. 코어 코드 줄에 Claude Code 참조(설치 루트 `.claude`·전사 형식·`Workflow`·워크플로 런타임 호출)가 없다는 단언은
+`meta-test/exec-adapter.sh` EX2 다 — 제외(어댑터·회귀 스위트·`eval/`·`*-measure.py`)와 사유가 단언 안에 있다.
+
+| 어댑터 | 파일 | 계약이 적힌 곳 · 단언 |
+|---|---|---|
+| 증거 | `transcript.py` | 파일 머리 데이터 계약 · `meta-test/evidence-adapter.sh` |
+| 상태 경로 | `paths.py` · `paths.sh` | 파일 머리 · `meta-test/state-paths.sh` |
+| 차단 지점(훅) | `hookio.py` | 파일 머리 · `meta-test/hook-adapter.sh` |
+| 실행 | `preflight.js` · `cls-data-script.py` | 아래 · `meta-test/exec-adapter.sh` |
+
+**실행 어댑터**는 분류 결과로 lane 을 돌리고 집계하는 Workflow 스크립트(`preflight.js`)와, 큰 분류를 Workflow 가 읽을 데이터
+스크립트로 쓰는 `cls-data-script.py` 다.
+
+- 입력 — `preflight-run.sh prepare`(test-runner 를 고른 분류는 `after-tests`)가 내는 `{"action":"workflow", scriptPath, args}`.
+  `scriptPath` 는 심링크를 푼 `adapters/claude-code/preflight.js`, `PF_CLS_DIR` 가 있으면 그 폴더의 같은 바이트 사본 `preflight.js` 다.
+  `args` 는 `repo`·`mode`·`round`·`classificationScript`·`classificationSha256`(인라인이면 `classification`)과, 조건에 따라
+  `prBodyFile`·`priorFindings`·`snapshots`·`snapshotError`·`reviewReuse`·`tests`|`testsFallback` 이다. prepare 가 내지 않고 손으로
+  더하는 것은 `runId`·`autoRecord`·`fullResult`·`baseline`·`qaFocus`·`qaSessionFile`·측정 전용 `laneModel`·`laneEffort` 다.
+  키의 뜻은 SKILL.md § 2 와 `reference/workflow-args.md`.
+- 출력 — 워크플로 결과 `{repo, mode, round, verdict, lanes, receiptLanes, blocking, warnings, notes, findingIds, baseline, report,
+  next, recorded, …}`(정본: `preflight.js` 머리 주석). `receiptLanes` 는 `receipt.sh record` 가 검증하고, PASS 면 워크플로 안의 기록
+  에이전트가 그 record 를 부른 결과가 `recorded` 다. `findingIds` 는 다음 라운드 `priorFindings` 의 입력이다.
+- `receipt.sh` 는 분류의 `engineDir`(classify.sh 의 자리)로 찾는다 — 스크립트 자기 자리에 기대지 않아 사본으로 돌아도 같은 엔진을 쓴다.
+
+실행 어댑터가 Claude Code 에 기대는 것:
+
+| 기대는 것 | 쓰는 자리 |
+|---|---|
+| Workflow 런타임 `agent()` | lane · 보조 에이전트(재측정·기준선·기록) 호출 |
+| `parallel()` · `phase()` | lane 병렬 실행 · 진행 구간 표시 |
+| `workflow({scriptPath})` 자식 호출 | 분류·결정론 테스트 데이터 스크립트를 바이트 그대로 적재(중첩 한 단계) |
+| `agentType` = `agents/<이름>.md` | lane 이름이 에이전트 정의 파일 이름이다 |
+| `model` 별칭(`haiku`·`sonnet`·`opus`) | 에이전트 정의 프런트매터, 보조 에이전트의 `model: 'haiku'`, 측정 전용 `laneModel` |
+| 결정론 제약(난수·시각 호출 금지) | resume 이 같은 값을 재현해야 한다 — 난수는 분류의 `runNonce` 에서 온다 |
+
 ### 순서
 
 ```
@@ -333,7 +371,7 @@ LLM 판단에서 결정론으로 내린 검사 셋. 셋 다 **전수 실측으�
 | `skills/preflight/SKILL.md` · `skills/preflight/reference/*.md` | 진입점 · 순서 · 하드 규칙 (SKILL.md) / 조건 목록 · 규칙을 넣는 기준 · 관측 로그 · 근거 (reference) |
 | `skills/preflight/classify.sh` | 무엇을 검사할지 정하는 곳 — 판단이 여기 다 있다 |
 | `skills/preflight/receipt.sh` | 절차 검증 — 이 하네스의 특징적인 부분 |
-| `skills/preflight/preflight.js` | lane 병렬 실행과 집계 |
+| `skills/preflight/adapters/claude-code/preflight.js` | lane 병렬 실행과 집계 (실행 어댑터) |
 | `skills/preflight/DECISIONS.md` | 왜 그렇게 됐나 |
 | `agents/*.md` | 각 lane 의 판정 기준 |
 

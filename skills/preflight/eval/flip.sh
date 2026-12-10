@@ -174,6 +174,10 @@ def valid(p):
     return isinstance(d, dict) and isinstance(d.get('lanes'), dict)
 
 wf = man['workflow']; wfdir = os.path.dirname(wf); tag = os.path.basename(OUT)
+# preflight.js 는 실행 어댑터(adapters/claude-code/) 안에 있다 — 엔진 스크립트(preflight-run.sh·snapshot.sh)는 두 단계 위다.
+engdir = os.path.dirname(os.path.dirname(wfdir)) if wfdir.endswith(os.path.join('adapters', 'claude-code')) else wfdir
+if not all(os.path.isfile(os.path.join(engdir, f)) for f in ('preflight-run.sh', 'snapshot.sh')):
+    die(f'엔진 스크립트를 찾지 못했다 — {engdir} 에 preflight-run.sh·snapshot.sh 가 없다 (manifest workflow {wf})')
 todo = []
 for n in names:
     for i in range(1, k + 1):
@@ -194,7 +198,7 @@ def run_one(job):
     if (cls.get('snapshot') or {}).get('checkout'):
         cf = os.path.join(base, f'run-{i}.cls.json')
         json.dump(cls, open(cf, 'w'), ensure_ascii=False)
-        sp = subprocess.run(['bash', os.path.join(wfdir, 'preflight-run.sh'), 'snapshots', cls['repo'], cf], capture_output=True, text=True)
+        sp = subprocess.run(['bash', os.path.join(engdir, 'preflight-run.sh'), 'snapshots', cls['repo'], cf], capture_output=True, text=True)
         try:
             got = json.loads(sp.stdout) if sp.returncode == 0 else {}
         except ValueError:
@@ -223,7 +227,7 @@ def run_one(job):
             lf.write(f'\nexit={rc}\n')
     finally:
         for sp in made:
-            subprocess.run(['bash', os.path.join(wfdir, 'snapshot.sh'), 'remove', cls['repo'], sp], capture_output=True)
+            subprocess.run(['bash', os.path.join(engdir, 'snapshot.sh'), 'remove', cls['repo'], sp], capture_output=True)
     return n, i, res, log, valid(res)
 
 print(f'실행 {len(todo)}건 (입력 {len(names)}개 × k={k}, 읽히는 결과 제외) · 동시 {jobs} · 모델 {model}'
@@ -317,7 +321,7 @@ if CMD == 'remeasure-prepare':
         fixtures[n] = {'repo': cls['repo'], 'expect': exp, 'targets': len(rm['targets']), 'args': os.path.join(base, 'args.json')}
     head, _ = harness_state(engine_checkout())
     man = {'created': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'harness': head, 'agent': sha(AGENT),
-           'workflow': os.path.join(PF, 'preflight.js'), 'fixtures': fixtures}
+           'workflow': os.path.join(PF, 'adapters', 'claude-code', 'preflight.js'), 'fixtures': fixtures}
     json.dump(man, open(os.path.join(OUT, 'manifest.json'), 'w'), ensure_ascii=False, indent=1)
     print(f'준비됨: {OUT}')
     for n, f in fixtures.items():
@@ -511,7 +515,7 @@ if CMD == 'prepare':
     man = {'created': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'harness': head, 'harnessDirty': dirty,
            'agents': agent_digests(lanes_all), 'agentSources': agent_provenance(lanes_all),
            'conventionDocs': {d: sha(d) for d in sorted(docs)},
-           'workflow': os.path.join(PF, 'preflight.js'), 'overrides': {f: m for f, m in ovr.items() if m} or None,
+           'workflow': os.path.join(PF, 'adapters', 'claude-code', 'preflight.js'), 'overrides': {f: m for f, m in ovr.items() if m} or None,
            'fixtures': fixtures}
     json.dump(man, open(os.path.join(OUT, 'manifest.json'), 'w'), ensure_ascii=False, indent=1)
     print(f'준비됨: {OUT}' + (f'  (측정 전용 override {json.dumps(man["overrides"])})' if man['overrides'] else ''))

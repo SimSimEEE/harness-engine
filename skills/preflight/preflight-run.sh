@@ -473,7 +473,7 @@ gate-args)
     "$P/snapshot.sh" reap "$top" "--older-than=${PF_SNAP_MAX_AGE:-86400}" >&2   # prepare 와 같은 정리(아래 prepare 주석)
     classify_once "$repo" "$@" || exit $?
     [ "$(tests_det "$tmp/cls.json")" = 1 ] && { echo "test-runner 를 고른 분류다 — gate-args 가 아니라 prepare 로 돌려라(run-tests 를 거친다)" >&2; exit 2; }
-    python3 "$P/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}" > "$tmp/keys.json" || exit $?
+    python3 "$P/adapters/claude-code/cls-data-script.py" "$repo" "$gd/claude-preflight.classify.json" "$sha" "${PF_CLS_DIR:-$gd}" > "$tmp/keys.json" || exit $?
     # 스냅숏도 prepare 와 같이 싣는다 — 이 경로로 만든 args 에 스냅숏이 없으면 체크아웃이 필요한 lane 이 ERROR 다.
     make_snapshots "$top" "$tmp/cls.json" > "$tmp/snaps.json" 2>"$tmp/snap.err" \
         || { echo "스냅숏 단계를 실행하지 못했다 — args 를 만들지 않는다: $(tail -2 "$tmp/snap.err")" >&2; exit 1; }
@@ -859,8 +859,8 @@ if [ "$mode" = commit ]; then
 fi
 
 dir="${PF_CLS_DIR:-$gd}"
-python3 "$P/cls-data-script.py" "$top" "$gd/claude-preflight.classify.json" "$sha" "$dir" > "$tmp/keys.json" || exit $?
-wf=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$P/preflight.js") || exit 1
+python3 "$P/adapters/claude-code/cls-data-script.py" "$top" "$gd/claude-preflight.classify.json" "$sha" "$dir" > "$tmp/keys.json" || exit $?
+wf=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$P/adapters/claude-code/preflight.js") || exit 1
 if [ -n "${PF_CLS_DIR:-}" ]; then
     # 데이터 스크립트와 같은 폴더 — 위 cls-data-script.py 가 이 폴더를 이미 검사했다(작업 트리 밖).
     _real=$(cd "$dir" && pwd -P) || exit 1
