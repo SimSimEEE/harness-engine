@@ -113,7 +113,7 @@ _gt8s=$(python3 "$GTM" --root "$GTR/root" --since 2026-11-01 --json 2>"$GTR/err"
 #  preflight.js 의 gateAgent 호출마다 label 이 리터럴이거나 lane 변수여야 한다 — 그래야 새 보조 에이전트가 파생 집합에 자동으로 들어간다.
 #  옛 전사용 HISTORICAL_LABELS(snapshot·snapshot-cleanup)는 지금 preflight.js 에 없어야 한다(있으면 상수가 아니라 파생으로 들어온다).
 _gt9=$(python3 "$GTM" --labels 2>"$GTR/err")
-_gt9c=$(python3 - "$HOME/.claude/skills/preflight/preflight.js" <<'PY' 2>"$T/py.err"
+_gt9c=$(python3 - "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" <<'PY' 2>"$T/py.err"
 import re, sys
 # 줄 전체 주석은 뺀다 — 주석의 "gateAgent() 를 지나고" 같은 언급은 호출이 아니다
 s = ''.join(l for l in open(sys.argv[1], encoding='utf-8') if not l.lstrip().startswith('//'))

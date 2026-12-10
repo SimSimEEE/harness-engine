@@ -1027,7 +1027,7 @@ if bad: print(",".join(bad), file=sys.stderr)
 sys.exit(1 if bad else 0)' 2>&1); then ok "all 모드는 범위 키를 주지 않는다 (None 으로 넓히지 않는다)"
 else ng "all 모드가 diffRange 를 냈거나 프로브가 죽었다: ${_p:-(출력 없음)}" "키 없음"; fi
 
-grep -q '검사 범위는' "$HOME/.claude/skills/preflight/preflight.js" \
+grep -q '검사 범위는' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "워크플로가 범위를 프롬프트로 넘긴다" || ng "범위가 에이전트에 전달되지 않는다" "프롬프트에 검사 범위"
 # 범위를 받는 lane 은 위 루프의 넷이다. 받는 쪽 정의가 범위를 쓰라고 하지 않으면 정의의 기본 명령
 # (`git diff HEAD`)과 프롬프트의 범위가 한 프롬프트 안에서 충돌한다 (#3).
@@ -1113,7 +1113,7 @@ case "$O" in *title/language*) ok "--title=<값> 도 받는다";; *) ng "--title
 "$PC" "$PR" --body-file >/dev/null 2>&1; _r=$?
 [ "$_r" -eq 2 ] && ok "값 없는 --body-file 은 exit 2 다 (무한 루프 아님)" || ng "값 없는 플래그 처리 [rc=$_r]" "exit 2"
 # 배관 — 워크플로가 초안을 검사기·에이전트에 넘기고, 없을 때의 고정 결과를 말한다
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -qF -- '--body-file ${shq(prBodyFile)}' "$PJ" \
   && ok "워크플로가 본문 초안을 검사기에 넘긴다" || ng "prBodyFile 배관이 없다" "preflight.js 의 --body-file"
 grep -q "missing-pr-body-sections" "$PJ" && grep -q "body/not-provided" "$PJ" \
@@ -1144,7 +1144,7 @@ case "$O" in *"warn  "*base/branch*) ok "base 불일치는 advisory 다 (릴리�
 # 배관 — 분류기가 검사기 경로·브랜치·base 를 준다
 grep -q "pr-format-check.sh" "$HOME/.claude/skills/preflight/classify.sh" \
   && ok "분류기가 검사기 경로를 넘긴다" || ng "배관이 없다" "classify.sh 의 checker"
-grep -q "포맷 검사는" "$HOME/.claude/skills/preflight/preflight.js" \
+grep -q "포맷 검사는" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "워크플로가 검사기를 프롬프트로 넘긴다" || ng "워크플로 배관이 없다" "preflight.js"
 grep -qF "손으로 다시 세지 마라" "$HOME/.claude/agents/pr-quality.md" \
   && ok "pr-quality 가 재판정하지 않는다" || ng "중복 판정이 남아 있다" "pr-quality.md"
@@ -1199,7 +1199,7 @@ O=$("$PC" --json "$GTV" --body-file "$T/gt-lane.md" 2>/dev/null); _rc=$?
 _gt "$O" block && [ "$_rc" -eq 1 ] \
   && ok "vault 에서도 다른 lane 이름(secret-scanner)은 막는다" || ng "vault 의 lane 이름을 막지 않는다 [rc=$_rc]" "body/gate-terms blocking · exit 1"
 # lane 목록은 워크플로 MAPPING 의 키 그대로다 — 정규식이 아니라 객체를 평가해 대조한다.
-python3 - "$O" "$HOME/.claude/skills/preflight/preflight.js" <<'ZGT' 2>"$T/py.err" \
+python3 - "$O" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" <<'ZGT' 2>"$T/py.err" \
   && ok "lane 목록은 MAPPING 키에서 뜬다 (10개 · secret-scanner·qa-reviewer 포함)" || ng "검사기 lane 목록이 MAPPING 과 다르다$(_diag "$T/py.err")" "MAPPING 키와 같은 10개"
 import json, re, subprocess, sys
 got = json.loads(sys.argv[1])['laneNames']
@@ -1214,9 +1214,9 @@ ZGT
 "$PC" --rules | python3 -c 'import json,sys; sys.exit(0 if "body/gate-terms" in json.load(sys.stdin) else 1)' \
   && ok "--rules 가 body/gate-terms 를 낸다 (지적 id 어휘)" || ng "--rules 에 body/gate-terms 가 없다" "body/gate-terms"
 # 목록을 못 뜨면 건너뛰지 않는다 — 깨끗한 본문이어도 막는다.
-GTS="$T/gt-nomap"; mkdir -p "$GTS"
+GTS="$T/gt-nomap"; mkdir -p "$GTS/adapters/claude-code"
 cp "$(readlink -f "$PC" 2>/dev/null || echo "$PC")" "$GTS/pr-format-check.sh"; cp "$HOME/.claude/skills/preflight/lib.sh" "$GTS/lib.sh"
-sed 's/^const MAPPING = {/const MAPPING_RENAMED = {/' "$HOME/.claude/skills/preflight/preflight.js" > "$GTS/preflight.js"
+sed 's/^const MAPPING = {/const MAPPING_RENAMED = {/' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" > "$GTS/adapters/claude-code/preflight.js"
 O=$(bash "$GTS/pr-format-check.sh" --json "$GT" --body-file "$T/gt-clean.md" 2>/dev/null); _rc=$?
 _gt "$O" block && [ "$_rc" -eq 1 ] && case "$O" in *"lane 목록을"*) true;; *) false;; esac \
   && ok "MAPPING 을 못 읽으면 body/gate-terms 로 막는다 (조용히 건너뛰지 않는다)" || ng "lane 목록 실패가 통과로 보인다 [rc=$_rc]" "body/gate-terms blocking · exit 1"
@@ -1252,14 +1252,14 @@ echo "$QO" | python3 -c 'import json,sys; m=json.load(sys.stdin)["laneMeta"]["qa
 echo "$QO" | python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["laneMeta"]; sys.exit(0 if m["qa-runner"]==m["qa-reviewer"] else 1)' 2>"$T/py.err" \
   && ok "qa-reviewer 도 같은 대상 정보를 받는다" || ng "reviewer 가 대상을 모른다$(_diag "$T/py.err")" "동일 meta"
 
-grep -q '다시 찾지 마라' "$HOME/.claude/skills/preflight/preflight.js" \
+grep -q '다시 찾지 마라' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "워크플로가 재발견 금지를 프롬프트로 넘긴다" || ng "배관이 없다" "preflight.js"
 grep -qF 'cat docs/*.md' "$HOME/.claude/agents/qa-runner.md" \
   && ok "qa-runner 정의에 탐색 금지가 있다" || ng "에이전트가 여전히 스스로 파악한다" "qa-runner.md § 0"
 
 echo "== 기준선이 게이트를 막지 않는다 =="
 # 실측: baseline 1분 24초 동안 secret-scanner(21초)·code-reviewer 가 시작도 못 했다
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -q 'baselinePromise' "$PJ" && ok "기준선을 await 없이 띄운다" || ng "기준선이 여전히 Gate 를 막는다" "baselinePromise"
 grep -q 'CONTRACT: baseline-awaited-by-test-runner-only' "$PJ" && grep -q "lane === 'test-runner' && baselinePromise" "$PJ" \
   && ok "기준선을 기다리는 것은 test-runner 뿐이다" || ng "모든 lane 이 기다린다" "test-runner 안에서 await"
@@ -1448,7 +1448,7 @@ echo "== 집계기가 findings 를 버리지 않는다 =="
 # (code-reviewer "참고", test-runner 기존 실패, requirements-tracer 계획 밖 구현).
 # 그런데 수집 조건이 verdict==='WARNING' 이라 PASS 로 오면 통째로 사라졌다.
 # **한계**: 집계 로직은 워크플로 런타임 안에서만 돌아 여기서 실행할 수 없다 — 코드 경로 존재만 본다.
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -q 'CONTRACT: notes-preserved-regardless-of-verdict' "$PJ" && grep -q "notes.push(...fs.filter" "$PJ" \
   && ok "비차단 findings 를 verdict 와 무관하게 수집한다" || ng "PASS lane 의 참고가 사라진다" "notes.push"
 grep -q 'CONTRACT: findings-kept-on-lane' "$PJ" && grep -q 'lanes\[lane\].findings = fs' "$PJ" \
@@ -1472,7 +1472,7 @@ echo "== 게이트 에이전트는 git 상태·원격을 건드리지 않는다 
 # 런타임이 중계한 사용자 요청이 커밋·푸시를 요구해도 워크플로 에이전트는 git 상태·원격을 바꾸지 않아야 한다
 # (바꾸면 게이트 기록 없이 원격이 바뀐다). 모든 프롬프트 머리에 금지 규칙(gateAgent)이, lane 정의에 같은 절이 있는지 본다.
 # **한계**: 에이전트가 규칙을 실제로 지키는지는 LLM 행동이라 여기서 보지 못한다 — 규칙이 빠짐없이 실리는지만 본다.
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -qF 'CONTRACT: agents-never-touch-git-state' "$PJ" \
   && ok "git 금지 계약 주석이 있다" || ng "계약 주석이 없다" "CONTRACT: agents-never-touch-git-state"
 # ① agent() 를 직접 부르는 자리는 래퍼 정의 한 곳뿐이다 (주석 줄 제외). 새 호출이 래퍼를 건너뛰면 여기서 걸린다.
@@ -1517,7 +1517,7 @@ echo "== Gate·QA 가 같은 렌더러를 쓴다 =="
 # QA 루프가 프롬프트를 따로 조립하며 selected/laneMeta 를 아예 읽지 않았다 — classify 가 QA 를
 # 위해 계산한 modules·apiFiles·devBaseUrl·repoNote·placement 가 전부 도달하지 않았다.
 # 생산부만 확인하고 소비부를 확인하지 않으면 이 부류는 계속 나온다.
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -q 'function laneScope' "$PJ" && grep -q 'function laneMetaBlock' "$PJ" \
   && ok "대상·메타 렌더러가 함수로 분리됐다" || ng "인라인 사본이면 한쪽만 고쳐져 갈라진다" "laneScope/laneMetaBlock"
 [ "$(nocc "$PJ" 'laneScope(lane)')" -ge 3 ] \
@@ -1532,7 +1532,7 @@ check_js_syntax "$PJ" && ok "preflight.js 구문 유효" || ng "구문 오류" "
 echo "== lane 사망이 집계를 막지 못한다 =="
 # 주석이 "런타임 계약상 parallel 은 거부를 전파하지 않는다" 고 단언했는데 그 계약은 이 레포
 # 안에 근거가 없다. 확인 여부와 무관하게 참이 되도록 thunk 가 스스로 null 을 돌려준다.
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 [ "$(nocc "$PJ" 'catch(() => null)')" -ge 3 ] \
   && ok "baseline·Gate·QA 셋 다 사망을 null 로 흡수한다" || ng "lane 하나가 죽으면 report 가 안 나온다" "catch 3곳"
 grep -q '런타임의 거부 전파 규약에 기대지 않는다' "$PJ" \
@@ -1547,7 +1547,7 @@ grep -q '48s' "$PJ" \
   || ok "재현 불가 수치가 없다"
 
 echo "== fail-closed 와 QA 체인 =="
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 # 게이트의 나머지는 전부 fail-closed 인데 집계의 마지막 else 만 무조건 PASS 였다
 grep -q '알 수 없는 verdict' "$PJ" \
   && ok "열거 밖 verdict 는 ERROR 다 (fail-closed)" || ng "알 수 없는 verdict 가 PASS 로 떨어진다" "ERROR 분기"
@@ -1709,10 +1709,10 @@ grep -q 'CONTRACT: rejected-excluded' "$R" && grep -q 'k not in rejected' "$R"  
 grep -q 'transcripts-dir' "$R"   && ok "usage 에 전사 인자가 있다" || ng "하드 거부를 만드는 인자가 usage 에 없다" "transcripts-dir"
 
 # 은폐된 승격은 lanes 가 전부 PASS 인 상태에서 일어난다 — 안내가 필요한 곳은 PASS 경로다
-grep -qF 'Transcript dir 을 마지막 인자로 그대로 넘겨라' "$HOME/.claude/skills/preflight/preflight.js" \
+grep -qF 'Transcript dir 을 마지막 인자로 그대로 넘겨라' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "PASS 분기 안내에도 전사 인자가 있다" || ng "검사가 가장 필요한 경로에 안내가 없다" "PASS 분기"
 # 강제 범위를 정확히 말해야 한다 — 전사를 안 넘기면 규약일 뿐이다
-grep -qF '안 넘기면 규약일 뿐 강제되지 않는다' "$HOME/.claude/skills/preflight/preflight.js" \
+grep -qF '안 넘기면 규약일 뿐 강제되지 않는다' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "강제되는 조건을 정확히 안내한다" || ng "검증되지 않는 강제를 주장한다" "전사 조건 명시"
 
 echo "== 재발을 만들지·놓치지 않는 장치 =="
@@ -1720,7 +1720,7 @@ echo "== 재발을 만들지·놓치지 않는 장치 =="
 # "이번 것이 저번과 같은 부류인가" 를 아무도 묻지 않았고, 고치는 쪽에는 집합을 세는 단계가 없었다.
 # 규칙(지목된 사례를 고치지 마라)과 되먹임(priorFindings:)은 SKILL.md 에, 재발 사례 표는 reference/design-notes.md 에 있다
 S="$(skill_docs)"
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -qF '지목된 사례를 고치지 마라' "$S" \
   && ok "FAIL 처리에 집합 열거 단계가 있다" || ng "지적된 한 갈래만 고치게 된다" "열거 단계"
 grep -qF '같은 부류가 **네 번** 재발했다' "$S" \
@@ -2735,7 +2735,7 @@ fn({ repo: cls.repo, mode: cls.mode, classification: cls, ...stubSnaps(cls), ...
     }));
 }).catch(e => { console.error('RUN-FAILED', e && e.message); process.exit(1); });
 ZJ
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 _sr=$(node "$T/stub-run.cjs" "$PJ" "$RV/c.json" 2>&1)
 _srk(){ printf '%s' "$_sr" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]))' "$1" 2>"$T/py.err"; _pytb $LINENO; }
 [ "$(_srk tracerAfterReviewer)" = True ] && ok "tracer 는 reviewer 가 끝난 뒤에 시작한다" || ng "tracer 가 reviewer 보다 먼저 시작한다" "tracerAfterReviewer ($_sr)"
@@ -3019,7 +3019,7 @@ python3 -c 'import json,sys; sys.exit(0 if "requirements-tracer" in json.load(op
   || ng "픽스처에서 추적 lane 이 선택되지 않았다 — 아래 단언이 의미를 잃는다" "selected.requirements-tracer"
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); t=(c["laneMeta"].get("requirements-tracer") or {}).get("planTest") or {}; sys.exit(0 if "test-runner" not in c["selected"] and t.get("testRunnerNotSelected") and len(t.get("items") or [])==3 and ["test-runner","requirements-tracer"] not in c["sequential"] else 1)' "$MR/c.json" \
   && ok "test-runner 가 안 돌면 tracer 는 테스트 항목과 그 사유를 받는다 (체인 없음)" || ng "test-runner 미선택을 tracer 가 모른다" "planTest.testRunnerNotSelected"
-_sr=$(node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/preflight.js" "$MR/c.json" 2>&1)
+_sr=$(node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" "$MR/c.json" 2>&1)
 [ "$(_srk tracerToldTestRunnerNotSelected)" = True ] && ok "그 사유는 tracer 프롬프트까지 간다 (테스트 항목을 MISSING 으로 두라는 지시)" \
   || ng "test-runner 미선택 사유가 tracer 프롬프트에 없다" "tracerToldTestRunnerNotSelected ($_sr)"
 _ro=$(PF_LOG="$T/mr.jsonl" "$R" record pr "$MR/r" "@$MR/lanes.json" "@$MR/c.json" "$MR/t" 2>&1)
@@ -4055,7 +4055,7 @@ rm -f "$CQ/nobox.md"
 O=$("$CV" --json --repo "$CQ" --no-docs --body-file "$CQ/no-such-body.md" 2>/dev/null)
 printf '%s' "$O" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["status"]=="PARTIAL" and d["scanned"]["errors"] else 1)' 2>"$T/py.err" \
   && ok "읽지 못한 입력이 있으면 상태가 PARTIAL 이다 (CLEAN 아님)" || ng "읽지 못한 입력을 CLEAN 으로 보고한다$(_diag "$T/py.err")" "PARTIAL"
-grep -qF 'claim.scanned?.errors?.length' "$HOME/.claude/skills/preflight/preflight.js" \
+grep -qF 'claim.scanned?.errors?.length' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && ok "워크플로 보고서가 읽지 못한 입력 수를 claim-check 줄에 보인다" || ng "보고서에 읽지 못한 입력이 안 보인다" "scanned.errors 표시"
 
 # 파일별 diff 가 실패해도 조용히 0건이 되면 안 된다 — PATH 앞에 diff -U0 만 실패시키는 git 을 둔다
@@ -4184,7 +4184,7 @@ sys.exit(0 if sorted({f.get("file") for f in c.get("findings") or []})==["a.md"]
   && ok "커밋 게이트의 문서 주장 검사는 스테이징된 문서만 본다 (미스테이징·미추적 제외)" \
   || ng "커밋되지 않을 문서의 주장까지 검사한다$(_diag "$T/py.err")" "a.md 만"
 # 워크플로 — 참고로만 옮긴다 (lanes·blocking·warnings 에 넣으면 판정이 바뀐다)
-PJ="$HOME/.claude/skills/preflight/preflight.js"
+PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 _cj=$(awk '/CONTRACT: claim-check-is-advisory/{f=1} f&&/^}/{print; exit} f' "$PJ")
 grep -q 'notes.push' <<<"$_cj" && ! grep -qE 'lanes\[|blocking\.push|warnings\.push' <<<"$_cj" \
   && ok "워크플로가 claimCheck 경고를 참고(notes)로만 옮긴다" || ng "claimCheck 가 판정 경로에 들어간다" "notes.push 만"
@@ -4454,7 +4454,7 @@ FLIP_STUB_MODE=noresult CLAUDE_BIN="$FRS" bash "$FL" run "$FR" --k=4 --agent=vau
   && ok "flip run 은 결과를 남기지 못한 실행을 runs.txt 에 넣지 않고 로그 경로와 함께 exit 1" || ng "flip run 이 실패한 실행을 통과로 센다 [rc=$_frc]" "exit 1 · runs.txt 에 없음 · 로그 경로"
 
 # 워크플로 쪽 — 블록을 떼어 스텁으로 돌린다
-_PJO="$HOME/.claude/skills/preflight/preflight.js"
+_PJO="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 { printf 'const run = (args, laneList, clsLoad) => eval(\n'
   sed -n '/BEGIN lane-override/,/END lane-override/p' "$_PJO" \
     | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read() + sys.argv[1]))' ';({LANE_MODEL, LANE_EFFORT, MEASURE_ONLY, markMeasurementOnly})'
@@ -4675,7 +4675,7 @@ case "$(ixrec "$IX")" in
       || ng "기록 뒤 verify 가 거부한다" "통과";;
   *) ng "남의 파일 때문에 기록이 거부된다 ($(ixrec "$IX"))" "recorded";; esac
 cat "$T/ix-rec.jsonl" >> "$T/p3-log.jsonl" 2>/dev/null
-node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/preflight.js" "$_ca" dumpPrompts > "$T/p3-prompts.txt" 2>"$T/py.err"
+node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" "$_ca" dumpPrompts > "$T/p3-prompts.txt" 2>"$T/py.err"
 _i2=0; for _f in "$_ca" "$T/p3-log.jsonl" "$(git -C "$IX" rev-parse --absolute-git-dir)/claude-preflight.json" "$T/p3-prompts.txt"; do
   [ -s "$_f" ] || { _i2=$((_i2+100)); continue; }
   _i2=$(( _i2 + $(grep -cE 'other\.ts|foreign-[0-9]+\.txt' "$_f") )); done
@@ -5079,7 +5079,7 @@ _pyg1=$(ixj "$(ixcl "$PY" commit)" '([s["name"] for s in d["laneMeta"]["test-run
 # (y) 회귀 명령이 확정되면 test-runner 프롬프트에 "실행 가능한 테스트가 없다·tsc 만" 을 내지 않는다 — Python 전용 레포는
 #     tscOnly=True(package.json 없음)라 그 문장이 회귀 명령과 함께 나가면 lane 이 회귀 명령을 건너뛰어 suite-not-run 이 된다.
 #     프롬프트는 preflight.js 를 스텁 에이전트로 돌려 받는다(변이 절의 stub-prompts.cjs).
-_PYPJ="$HOME/.claude/skills/preflight/preflight.js"
+_PYPJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 ixcl "$T/py-a" commit > "$T/py-y.json"
 _pyy=$(node "$T/stub-prompts.cjs" "$_PYPJ" "$T/py-y.json" 2>"$T/py-y.err" | python3 -c 'import json,sys; t=json.load(sys.stdin).get("test-runner",""); print("discover -s tools" in t, "실행 가능한 테스트가 없다" in t)' 2>>"$T/py-y.err")
 [ "$(ixj "$(cat "$T/py-y.json")" 'd["laneMeta"]["test-runner"]["tscOnly"]')" = "True" ] && [ "$_pyy" = "True False" ] \
@@ -5143,7 +5143,7 @@ printf 'export const a=3;\n' > "$_np"; git -C "$IX" add -A
   && ok "특수 경로의 스테이징 내용이 바뀌면 contentDigest 가 바뀐다" || ng "특수 경로의 스테이징 변경을 contentDigest 가 놓친다" "다른 값"
 
 # R14 — 절차 안내가 '고친다 → git add → classify → … → record' 와 '분류 뒤 인덱스가 바뀌면 재분류' 를 말한다.
-_SK="$(skill_docs)"; _PJ="$HOME/.claude/skills/preflight/preflight.js"
+_SK="$(skill_docs)"; _PJ="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 _old=0; for _p in 'git add` 는 분류를 무효화하지 않는다' '# 반드시 먼저' '스테이징(git add) 후 receipt.sh record'; do
   _n=$(( $(nocc "$_SK" "$_p") + $(nocc "$_PJ" "$_p") )); _old=$((_old + _n)); done
 [ "$_old" = 0 ] && ok "옛 절차 문구(분류 뒤 git add)가 SKILL.md·preflight.js 에 없다" || ng "옛 절차 문구가 ${_old}곳 남았다" "0"
@@ -5242,7 +5242,7 @@ ixcl "$IX" commit >/dev/null; _crc=$?
 [ "$_crc" -ne 0 ] && grep -q '미병합' "$T/ix-cl.err" && [ ! -e "$(git -C "$IX" rev-parse --absolute-git-dir)/claude-preflight.classify.json" ] \
   && ok "미병합 인덱스에서는 분류가 사유와 함께 실패하고 artifact 를 남기지 않는다" || ng "미병합 인덱스를 워킹트리로 대체해 분류했다 (rc=$_crc)" "rc≠0 · 사유 · artifact 없음"
 case "$(ixrec "$IX")" in recorded:*) ng "분류 실패 뒤에도 기록됐다" "거부";; *) ok "분류가 실패하면 기록하지 않는다";; esac
-_PJS="$HOME/.claude/skills/preflight/preflight.js"
+_PJS="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 grep -qF "if (lane === 'test-runner' && SNAP?.checkout && !snaps.target)" "$_PJS" \
   && awk '/if \(lane === .test-runner. && SNAP\?\.checkout && !snaps\.target\)/{f=1} f&&/return null;/{print "ok"; exit} f&&/return agent/{exit}' "$_PJS" | grep -q ok \
   && ok "스냅숏이 없으면 test-runner 를 돌리지 않는다 (결과 없음 → ERROR)" || ng "스냅숏 실패 때 test-runner 가 원본에서 돈다" "return null"
@@ -5494,7 +5494,7 @@ grep -qF 'CONTRACT: origin-reads-counted-not-judged' "$HOME/.claude/skills/prefl
 echo "== 사실 주장 재측정 (③) =="
 RMS="$HOME/.claude/skills/preflight/claim-remeasure.sh"
 RMC="$HOME/.claude/skills/preflight/eval/claims"
-_PJR="$HOME/.claude/skills/preflight/preflight.js"
+_PJR="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 RM="$T/rm"; mkdir -p "$RM/tmp"
 # 픽스처 — 같은 레포 사건(R10)·참인 대조·원 사건 위상(R17)·미등록 변형
 for _fx in remeasure-same-repo-incident remeasure-same-repo-true remeasure-registered-incident remeasure-unregistered-incident; do
@@ -6203,7 +6203,7 @@ ssrepo "$SSD/b"; printf 'one\ntoken = %s\nkey %s\n' "$_ssjwt" "$_ssakia" > "$SSD
   && ok "SS-b: 같은 대상 재스캔이 분류와 같고 secret-scanner 결과가 있으면 기록된다" || ng "SS-b: 정직한 기록이 거부된다 ($(cat "$T/ss-rec.out"))" "recorded"
 # lane 프롬프트에 걸린 위치·패턴 이름과 역할 문장이 실린다
 if [ -f "$T/stub-run.cjs" ]; then
-  node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/preflight.js" "$SSD/b.cls.json" dumpPrompts > "$T/ss-prompts.txt" 2>"$T/py.err"
+  node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" "$SSD/b.cls.json" dumpPrompts > "$T/ss-prompts.txt" 2>"$T/py.err"
   grep -qF 'b.txt:2 — jwt · error' "$T/ss-prompts.txt" && grep -qF '결정론 시크릿 스캔 결과' "$T/ss-prompts.txt" \
     && grep -qF '걸린 것의 판정과 민감 경로 파일의 내용 확인' "$T/ss-prompts.txt" \
     && ok "SS-b: secret-scanner 프롬프트에 걸린 위치·패턴 이름과 판정 역할이 실린다" \
@@ -6441,7 +6441,7 @@ git -C "$SSD/i2" add -A; sscls "$SSD/i2"
 
 # (j) always + CLEAN 이면 프롬프트가 역할을 좁히지 않는다 — 전수 검사 지시가 남는다
 if [ -f "$T/stub-run.cjs" ]; then
-  node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/preflight.js" "$SSD/d.cls.json" dumpPrompts > "$T/ss-prompts-always.txt" 2>"$T/py.err"
+  node "$T/stub-run.cjs" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" "$SSD/d.cls.json" dumpPrompts > "$T/ss-prompts-always.txt" 2>"$T/py.err"
   grep -q '^### secret-scanner' "$T/ss-prompts-always.txt" && ! grep -qF '네 역할은 걸린 것의 판정' "$T/ss-prompts-always.txt" \
     && grep -qF '지금처럼 범위 전체를 전수 검사해라' "$T/ss-prompts-always.txt" \
     && ok "SS-j: always+CLEAN 프롬프트에 좁힌 역할 문장이 없고 전수 검사 지시가 있다" \
@@ -6668,7 +6668,7 @@ grep -qF 'CONTRACT: category-recheck-at-record' "$HOME/.claude/skills/preflight/
 # 정적 계약 — 기록 단계 재스캔과 프롬프트 블록이 코드에 있다
 grep -qF 'CONTRACT: secret-scan-recheck-at-record' "$HOME/.claude/skills/preflight/receipt.sh" \
   && grep -qF 'CONTRACT: secret-scan-recheck-at-record' "$HOME/.claude/skills/preflight/classify.sh" \
-  && grep -qF 'CONTRACT: secret-scan-prompt-has-no-values' "$HOME/.claude/skills/preflight/preflight.js" \
+  && grep -qF 'CONTRACT: secret-scan-prompt-has-no-values' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && grep -qF 'CONTRACT: secret-scan-mode-rule' "$HOME/.claude/skills/preflight/classify.sh" \
   && grep -qF 'CONTRACT: secret-scan-mode-rule' "$HOME/.claude/skills/preflight/secret-scan.sh" \
   && ok "SS: 기록 재스캔·프롬프트·모드 규칙 계약 주석이 있다" || ng "SS: 계약 주석이 없다" "secret-scan-recheck-at-record · secret-scan-prompt-has-no-values · secret-scan-mode-rule"
@@ -6827,13 +6827,13 @@ _rnsha=$(shasum -a 256 "$_rncf" 2>/dev/null | cut -d' ' -f1)
   && ok "RUN-b: 선택 있는 commit → action=run-tests, 미뤄 둔 workflow 의 classificationSha256 = 분류 파일 sha256, 데이터 스크립트 존재, 기록 없음" \
   || ng "RUN-b: workflow 인자가 어긋난다 (rc=$RNRC act=$RNACT sha=$_rnsha $(head -c 400 "$T/rn.out") $(tail -2 "$T/rn.err" | tr '\n' ' '))" "workflow commit 1 True <sha> True True"
 _rnsp=$(rnj 'd["scriptPath"]' $LINENO)
-[ -n "$_rnsp" ] && [ "$_rnsp" -ef "$HOME/.claude/skills/preflight/preflight.js" ] && [ ! -L "$_rnsp" ] \
+[ -n "$_rnsp" ] && [ "$_rnsp" -ef "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" ] && [ ! -L "$_rnsp" ] \
   && ok "RUN-b: scriptPath 는 심링크를 푼 preflight.js 다" || ng "RUN-b: scriptPath 가 preflight.js 원본이 아니다 [$_rnsp]" "realpath preflight.js"
 # PF_CLS_DIR 를 주면 데이터 스크립트와 preflight.js 사본이 그 폴더에 생긴다
 mkdir -p "$RND/clsdir"
 PF_CLS_DIR="$RND/clsdir" rnrun prepare "$RND/b" commit
 _rnsp=$(rnj 'd["scriptPath"]' $LINENO); _rncs=$(rnj 'd["args"]["classificationScript"]' $LINENO)
-[ "$RNRC" = 0 ] && [ "$_rnsp" -ef "$RND/clsdir/preflight.js" ] && cmp -s "$_rnsp" "$HOME/.claude/skills/preflight/preflight.js" \
+[ "$RNRC" = 0 ] && [ "$_rnsp" -ef "$RND/clsdir/preflight.js" ] && cmp -s "$_rnsp" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && [ "$_rncs" -ef "$RND/clsdir/claude-preflight.classify.wf.js" ] \
   && ok "RUN-b: PF_CLS_DIR 면 scriptPath·classificationScript 가 그 폴더(preflight.js 는 같은 바이트의 사본)" \
   || ng "RUN-b: PF_CLS_DIR 가 반영되지 않았다 (rc=$RNRC [$_rnsp] [$_rncs])" "$RND/clsdir/preflight.js"
@@ -6979,8 +6979,8 @@ PF_SNAP_FAIL_AFTER_ADD=1 rnrun prepare "$RND/h" commit
   || ng "SNP-p: 생성 실패가 args 에 반영되지 않았다 (rc=$RNRC $(head -c 300 "$T/rn.out"))" "{} · 사유"
 "$SNT" reap "$RND/h" --older-than=0 2>/dev/null
 # 워크플로는 스냅숏을 만들거나 지우는 에이전트를 부르지 않는다(되돌림 방지)
-! grep -qE "label: '(snapshot|snapshot-cleanup)'" "$HOME/.claude/skills/preflight/preflight.js" \
-  && grep -qF 'CONTRACT: snapshots-from-args-verified' "$HOME/.claude/skills/preflight/preflight.js" \
+! grep -qE "label: '(snapshot|snapshot-cleanup)'" "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
+  && grep -qF 'CONTRACT: snapshots-from-args-verified' "$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js" \
   && grep -qF 'CONTRACT: record-reaps-own-snapshots' "$HOME/.claude/skills/preflight/receipt.sh" \
   && ok "SNP-w: 워크플로에 스냅숏 생성·정리 에이전트가 없고 계약 주석(args 대조·기록 때 정리)이 있다" \
   || ng "SNP-w: 워크플로가 스냅숏 에이전트를 부르거나 계약 주석이 없다" "label snapshot·snapshot-cleanup 0곳"
@@ -7170,7 +7170,7 @@ fn(a, agent, parallel, () => {}, m => logs.push(String(m)), () => { throw new Er
     console.log(JSON.stringify({ calls, verdict: r.verdict, recorded: r.recorded, next: r.next, report: r.report, result: r, logs }));
 }).catch(e => { console.error('RUN-FAILED', e && e.message); process.exit(1); });
 ZJ
-PJW="$HOME/.claude/skills/preflight/preflight.js"
+PJW="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 # 기록 시도마다 새 분류 — record 가 남긴 영수증과 상관없이 같은 인덱스로 다시 기록할 수 있다
 "$CL" "$WRD/r" commit > "$WRD/r.cls.json" 2>"$T/wr-cl.err"
 wrjs(){ rm -f "$T/wr.jsonl"; CLAUDE_CONFIG_DIR="$WRC" PF_LOG="$T/wr.jsonl" node "$T/stub-wr.cjs" "$PJW" "$WRD/r.cls.json" "$1" "$WRC/projects/p1/s4/subagents/workflows/wf_js_$1" > "$T/wr-js.out" 2>"$T/py.err"; }  # py-err-front

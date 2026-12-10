@@ -211,7 +211,7 @@ test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFa
 `round`·`priorFindings`·`prBodyFile` 은 prepare 의 `--round=N`·`--prior=<파일>`·`--body-file=<초안>` 에서 채워진다. 아래는 그 인자의 뜻이다.
 
 ```
-Workflow({ scriptPath: "$P/preflight.js" 의 절대경로 (심링크면 원본 경로; 읽을 수 있는 파일이어야 한다),
+Workflow({ scriptPath: "$P/adapters/claude-code/preflight.js" 의 절대경로 (심링크면 원본 경로; 읽을 수 있는 파일이어야 한다),
            args: { repo, mode, round, classification: <1번의 JSON 그대로>,
                    snapshots: <prepare 가 만든 체크아웃 {role: {path, tree, runNonce}}>, snapshotError: <만들지 못한 사유>,
                    priorFindings: <직전 라운드 결과의 findingIds>,

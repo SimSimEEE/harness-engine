@@ -44,7 +44,7 @@ skills/preflight/lane-value-measure.py:245:    ap.add_argument('--root', default
 → 먼저 셀 지표: 위 첫 항목과 같다 — `CLAUDE_CONFIG_DIR` 를 쓰는 설치가 없으면 지금 값의 차이는 0 이다.
 
 ### 기록 에이전트가 실행 표식을 줄 안에 섞으면 기록이 됐는데도 `NOT_RUN` 이 된다
-위치: `skills/preflight/preflight.js` `autoRecordStatus`.
+위치: `skills/preflight/adapters/claude-code/preflight.js` `autoRecordStatus`.
 
 워크플로 안 기록은 `pf-record-ran=<표식>` 이 **한 줄 전체**일 때만 실행으로 본다. 기록 에이전트가 출력을 `… / pf-record-ran=… / recorded: …` 처럼 한 줄로 이어 옮기면
 `receipt.sh` 는 영수증을 썼는데 워크플로 결과는 `NOT_RUN` 이고, 메인에게 다시 기록하라고 안내한다. 커밋 훅은 영수증을 보므로 막지는 않는다.
@@ -137,29 +137,30 @@ grep -n "else 'commit', '--terms'" skills/preflight/classify.sh
 grep -n '않던 것을 막는다\|CLEAN 이 됐다' skills/preflight/deny-terms.sh
 ```
 
-### 모델 이름의 등급 전환·Claude Code 참조 단언은 어댑터 경계 작업과 함께 한다
-위치: `agents/*.md` 프런트매터 `model:` · `skills/preflight/preflight.js` · `install.sh`.
+### 모델 이름의 등급 전환은 설치 방식이 바뀔 때 한다
+위치: `agents/*.md` 프런트매터 `model:` · `skills/preflight/adapters/claude-code/preflight.js` · `install.sh`.
 
-에이전트 정의의 모델 값을 등급(상·중·하)으로 바꾸고, 엔진 코어에 Claude Code 참조가 없다는 단언을 넣는 안이 있었다. 지금은 하지 않는다.
+에이전트 정의의 모델 값을 등급(상·중·하)으로 바꾸는 안이 있었다. 지금은 하지 않는다.
+함께 있던 "엔진 코어에 Claude Code 참조가 없다" 단언은 닫혔다 — `skills/preflight/meta-test/exec-adapter.sh` EX2 가
+코어 코드 줄(제외: `adapters/`·회귀 스위트·`eval/`·`*-measure.py`, 사유는 단언 안)의 참조 0 을 단언한다.
 
 ```bash
 $ grep -h '^model:' agents/*.md | sort | uniq -c
    3 model: haiku
    6 model: opus
    5 model: sonnet
-$ for p in '\.claude' 'agent-\*\.jsonl' 'Workflow'; do git grep -l -E "$p" -- skills/preflight hooks ':!skills/preflight/meta-test*' ':!*.md' | wc -l; done
-      15
-       2
-       5
+$ for p in '\.claude' 'agent-\*\.jsonl' 'Workflow'; do git grep -h -E "$p" -- skills/preflight hooks ':!skills/preflight/adapters' ':!skills/preflight/meta-test*' ':!skills/preflight/categories/*/meta-test.sh' ':!skills/preflight/eval' ':!*-measure.py' ':!*.md' ':!*.json' | grep -vcE '^[[:space:]]*(#|//)'; done
+0
+0
+0
 ```
 
 - 모델 값은 이미 별칭뿐이다. 별칭은 Claude Code 가 현재 세대 모델로 풀어 주므로 세대 교체에는 지금도 따라간다.
   실제로 돈 모델 ID 는 영수증 `procedure.runtime.laneModels` 에 남는다(2026-12-08).
 - `model:` 은 Claude Code 가 직접 읽는다. 등급으로 바꾸려면 설치 때 실제 모델로 바꿔 쓰는 단계가 필요하다.
   `--link` 설치는 심링크라 그 단계를 넣을 수 없다 — 설치 방식부터 바뀐다.
-- "참조가 없다"는 단언은 지금 넣으면 바로 실패한다 — 위 셈의 파일들이 아직 참조한다. 참조를 어댑터 뒤로 모은 뒤에야 지킬 수 있다.
 
-→ 여는 조건: 실행·증거·차단을 어댑터로 모으는 작업을 시작할 때 같은 PR 묶음에서 연다.
+→ 여는 조건: 설치 방식이 심링크에서 사본 쓰기로 바뀔 때.
 
 ### 전사 증거 0건 감시 장치는 아직 만들지 않는다 — 연속 거부가 생기면 연다
 위치: `skills/preflight/receipt.sh` record 의 전사 검사 · 관측 로그 `record` 이벤트.
@@ -405,7 +406,7 @@ git log --oneline -S'contentDigest' -- skills/preflight/classify.sh | wc -l
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### finding id 가 실행마다 달라진다
-`skills/preflight/preflight.js` 의 `findings[].id` 설명·`findingId`·`recurrence` · `agents/pr-quality.md`
+`skills/preflight/adapters/claude-code/preflight.js` 의 `findings[].id` 설명·`findingId`·`recurrence` · `agents/pr-quality.md`
 
 스키마와 에이전트 정의가 모두 "같은 결함이면 실행이 바뀌어도 **같은 값**" 을 요구하는데,
 같은 advisory 하나에 `pr-quality` 가 실행마다 다른 id 를 냈다(2026-09-18, 오버레이 시절 두 PR 게이트
@@ -668,7 +669,7 @@ grep -n 'pair-guard-self' skills/preflight/meta-test/*.sh   # 2026-11-26: 6줄
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 스냅숏 정리가 실패해도 아무도 모른다
-`skills/preflight/preflight.js` · `cleanupSnapshots` · 2026-11-10 PR 게이트 참고
+`skills/preflight/adapters/claude-code/preflight.js` · `cleanupSnapshots` · 2026-11-10 PR 게이트 참고
 
 정리는 에이전트 호출이고 `.catch(() => null)` 로 결과를 버린다. 정리 에이전트가 죽으면 원본 레포의
 `.git/worktrees/pf-snap.*` 등록과 `$TMPDIR` 디렉터리가 남고, `snapshot.sh` 는 의도적으로 prune 하지 않아 쌓인다.
@@ -717,13 +718,13 @@ grep -n "classificationId" skills/preflight/receipt.sh
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 기준선 수집 실패 안내가 lane 에게 스냅숏을 직접 만들라고 한다
-`skills/preflight/preflight.js` · test-runner 기준선 폴백 · 2026-11-10 PR 게이트 참고
+`skills/preflight/adapters/claude-code/preflight.js` · test-runner 기준선 폴백 · 2026-11-10 PR 게이트 참고
 
 기준선 수집이 실패하면 test-runner 프롬프트가 "merge-base 기준선을 네가 직접 잡거나" 라고 지시한다.
 스냅숏의 생성은 결정론 코드가 하고 lane 은 받은 경로만 쓴다는 원칙과 어긋난다.
 
 ```bash
-grep -n '네가 직접 잡거나' skills/preflight/preflight.js
+grep -n '네가 직접 잡거나' skills/preflight/adapters/claude-code/preflight.js
 ```
 
 → 닫는 방법: 폴백에서 회귀 판정을 하지 말고 "기준선 없음 — 새 실패와 기존 실패를 가르지 않았다" 를 보고하게 한다.
@@ -759,7 +760,7 @@ grep -n '_CMD_POS = ' skills/preflight/receipt.sh
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 워크플로를 재개하면 지워진 스냅숏 경로를 넘긴다
-`skills/preflight/preflight.js` · 스냅숏 생성 단계 · 2026-11-11
+`skills/preflight/adapters/claude-code/preflight.js` · 스냅숏 생성 단계 · 2026-11-11
 
 Workflow 재개는 바뀌지 않은 에이전트 호출을 캐시로 돌려준다. 스냅숏 생성도 에이전트 호출이라 재개하면 이전 실행의
 경로가 그대로 나오는데, 그 디렉터리는 이전 실행의 정리 단계가 이미 지웠다. 생성 직후 대조는 받은 경로의 **모양**과
@@ -812,7 +813,7 @@ BRE 패턴이 같은 줄을 찾지 못한다.
 ### 비결정론 가드가 설치본을 보고, 꼬리주석·공백 변형에 샌다
 `skills/preflight/meta-test/engine.sh` 의 R16 가드 · 2026-11-12
 
-가드는 커밋될 파일이 아니라 `$_PJR`(`$HOME/.claude/skills/preflight/preflight.js`)을 본다. 설치본이
+가드는 커밋될 파일이 아니라 `$_PJR`(`$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js`)을 본다. 설치본이
 이 체크아웃으로의 심링크면 스냅숏과 같지만, 설치본과 커밋 내용이 갈리는 환경(클라우드·CI·복사 설치)에서는
 금지 호출이 든 커밋을 통과시킨다.
 
@@ -830,14 +831,14 @@ grep -n '_PJR="\|noccE "\$_PJR"' skills/preflight/meta-test/engine.sh
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 같은 사실이 세 곳에 적혀 있다
-`skills/preflight/preflight.js` 의 `_rmNonce` 주석 블록 · 2026-11-12
+`skills/preflight/adapters/claude-code/preflight.js` 의 `_rmNonce` 주석 블록 · 2026-11-12
 
 "런타임이 비결정 호출을 금지한다" 가 그 블록 안에서 두 번, `meta-test/engine.sh` 의 가드 주석에서 세
 번째로 적힌다. 경위·디버깅 과정은 없고 나머지는 되돌림 방지라 남길 것이지만, 재진술 한 문장은
 블록을 늘리기만 한다.
 
 ```bash
-$ awk '/^\/\/ 이 실행의 등록 레포 스냅숏/,/^const _rmNonce/' skills/preflight/preflight.js | grep -c '런타임'
+$ awk '/^\/\/ 이 실행의 등록 레포 스냅숏/,/^const _rmNonce/' skills/preflight/adapters/claude-code/preflight.js | grep -c '런타임'
 2
 $ grep -c '워크플로 런타임은 비결정론 호출을' skills/preflight/meta-test/engine.sh
 1
@@ -955,7 +956,7 @@ $ python3 -c "import json; d=json.load(open('.git/claude-preflight.classify.json
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 재측정의 모집단 셈 오차가 측정 불가로 바뀐다
-`skills/preflight/preflight.js` · `remeasureJudge` 의 모집단 대조 · 2026-11-16
+`skills/preflight/adapters/claude-code/preflight.js` · `remeasureJudge` 의 모집단 대조 · 2026-11-16
 
 등록 레포 측정에서 lane 이 레포를 빠짐없이 셌는데 모집단 N 을 틀리게 내면, 코드는 그 N 이 주장의
 비율 전체 자리와 다르다는 것만 보고 "코퍼스 일부가 빠진 것과 구별되지 않는다" 로 측정 불가를 낸다.
@@ -964,7 +965,7 @@ $ python3 -c "import json; d=json.load(open('.git/claude-preflight.classify.json
 스냅숏이 지워져 확인하지 못했다.
 
 ```bash
-grep -n '코퍼스 일부가 빠진 것과 구별되지 않는다' skills/preflight/preflight.js
+grep -n '코퍼스 일부가 빠진 것과 구별되지 않는다' skills/preflight/adapters/claude-code/preflight.js
 ```
 
 → 닫는 방법: 먼저 셈이 틀리는 이유를 확인한다(스냅숏을 남기는 실행으로 lane 이 읽은 경로를 본다).
@@ -975,7 +976,7 @@ lane 의 N 과 대조하는 방법을 검토한다. 후자는 lane 에 주지 �
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 등록 레포 이름이 `target` 이면 대상 레포와 구별되지 않는다
-`skills/preflight/preflight.js` · `remeasureOffered`·`remeasureJudge` · 2026-11-16
+`skills/preflight/adapters/claude-code/preflight.js` · `remeasureOffered`·`remeasureJudge` · 2026-11-16
 
 코드는 대상 레포 스냅숏에 이름 `target` 을 붙이고, 등록 레포 측정인지를 "센 이름 중 `target` 이 아닌 것이
 있는가" 로 가른다. 등록 목록(`config.json` 의 `remeasureRepos`, `PF_REMEASURE_REPOS`)은 이름을 검사하지
@@ -983,7 +984,7 @@ lane 의 N 과 대조하는 방법을 검토한다. 후자는 lane 에 주지 �
 모집단 대조가 건너뛰어진다.
 
 ```bash
-grep -n "name: 'target'\|n !== 'target'" skills/preflight/preflight.js
+grep -n "name: 'target'\|n !== 'target'" skills/preflight/adapters/claude-code/preflight.js
 ```
 
 → 닫는 방법: 등록 목록을 읽을 때 `target` 이름을 거부하거나, 대상 레포 표식을 이름이 아닌 별도 필드로 둔다.
@@ -993,7 +994,7 @@ meta-test 에 그 이름의 등록 단언을 더한다.
 이관: 2026-11-26 오버레이 백로그에서.
 
 ### 스냅숏 도구 출력에서 빠진 등록 레포는 사용 불가로도 잡히지 않는다
-`skills/preflight/preflight.js` · `remeasureSnapshots` · 2026-11-16
+`skills/preflight/adapters/claude-code/preflight.js` · `remeasureSnapshots` · 2026-11-16
 
 `remeasureSnapshots` 는 `claim-remeasure.sh snapshot` 출력의 `repos` 중 등록 목록에 있는 이름만 남긴다.
 등록 목록에 있는데 출력에 없는 레포는 `rmRepos` 에 들어가지 않는다. 그 레포는 lane 프롬프트의 코퍼스
@@ -1001,7 +1002,7 @@ meta-test 에 그 이름의 등록 단언을 더한다.
 확인도 걸리지 않는다. 도구가 정상이면 등록 레포마다 한 줄을 내므로 지금 경로로는 생기지 않는다.
 
 ```bash
-grep -n 'rmRepos = got.repos.filter' skills/preflight/preflight.js
+grep -n 'rmRepos = got.repos.filter' skills/preflight/adapters/claude-code/preflight.js
 ```
 
 → 닫는 방법: 출력에 없는 등록 이름을 `unusable`(사유: 스냅숏 도구 출력에 없다)로 채운다. meta-test 에
@@ -1121,7 +1122,7 @@ $ python3 -c 'import json,os,datetime as D;M=D.datetime(2026,11,27,13,34,22,tzin
 2026-11-26.
 
 ### 기록 에이전트 미실행 비율을 다시 잰다 (#37 후속)
-위치: `skills/preflight/preflight.js` 기록 프롬프트·`autoRecordStatus`, `receipt.sh` 실행 표식(CONTRACT `record-ran-stamp`).
+위치: `skills/preflight/adapters/claude-code/preflight.js` 기록 프롬프트·`autoRecordStatus`, `receipt.sh` 실행 표식(CONTRACT `record-ran-stamp`).
 
 #38 에서 미실행을 `NOT_RUN` 으로 따로 표시하고 프롬프트에 "검증은 receipt.sh 가 한다" 를 더했다. 보강 전에는 212회 중 3회(모두 haiku)가
 명령을 돌리지 않았다. 보강 뒤 첫 반나절(2026-11-30)은 14회 중 1회 미실행이었고, 결과는 `NOT_RUN` 으로 제대로 표시됐다.
@@ -1401,26 +1402,26 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ```bash
 $ grep -cE 'nocc "\$PJ" .*-ge [0-9]' skills/preflight/meta-test/engine.sh
 6
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'gateAgent(' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'gateAgent(' | wc -l
 7
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneScope(lane)' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'laneScope(lane)' | wc -l
 3
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'laneMetaBlock(lane)' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'laneMetaBlock(lane)' | wc -l
 3
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'MAPPING[lane] ?? ' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'MAPPING[lane] ?? ' | wc -l
 2
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'priorBlock(lane)' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'priorBlock(lane)' | wc -l
 3
-$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/preflight.js | grep -oF -- 'catch(() => null)' | wc -l
+$ grep -vE '^[[:space:]]*(#|//)' skills/preflight/adapters/claude-code/preflight.js | grep -oF -- 'catch(() => null)' | wc -l
 8
-$ grep -c '/\*' skills/preflight/preflight.js
+$ grep -c '/\*' skills/preflight/adapters/claude-code/preflight.js
 1
-$ grep -cE '^[[:space:]]*(/\*|\*)' skills/preflight/preflight.js
+$ grep -cE '^[[:space:]]*(/\*|\*)' skills/preflight/adapters/claude-code/preflight.js
 0
 ```
 
 ### QA 체인이 병렬 lane 을 기다린다 — 닫힘 (2026-12-04)
-`skills/preflight/preflight.js` · CONTRACT: qa-chain-alongside-gate
+`skills/preflight/adapters/claude-code/preflight.js` · CONTRACT: qa-chain-alongside-gate
 
 `qa-runner` 프롬프트는 같은 라운드 Gate 결과를 받지 않고, Gate 결과로 QA 를 건너뛰는 분기도 없어 "Gate 뒤" 순서가 지키는 것이 없었다.
 실측(2026-09-10): 직렬 `code-reviewer 9m07 → qa-runner 9m44 → qa-reviewer 10m30` 로 29m25.
@@ -1636,7 +1637,7 @@ ZR
 닫힘: 표의 "1~2라운드 → 현행 유지 — 기준 변경은 이미 싸다" 에 해당한다. 기준 변경용 경로를 따로 만들지 않는다.
 
 ### 기준선 체크아웃의 HEAD 가 프롬프트의 기준 커밋과 달라 lane 이 기준선을 의심한다 — 닫힘 (2026-11-25)
-위치: `skills/preflight/preflight.js` 기준선 프롬프트("기준선 체크아웃 … 기준 커밋 …") · `skills/preflight/DECISIONS.md`
+위치: `skills/preflight/adapters/claude-code/preflight.js` 기준선 프롬프트("기준선 체크아웃 … 기준 커밋 …") · `skills/preflight/DECISIONS.md`
 2026-11-18 「측정 입력을 6개 더했다」의 측정.
 
 스냅숏은 트리 id 를 대조하므로 내용은 같은데, 프롬프트는 커밋만 준다. lane 이 HEAD 를 비교해 다르면 기준선을 버리고

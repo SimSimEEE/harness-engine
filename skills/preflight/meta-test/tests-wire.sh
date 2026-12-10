@@ -10,7 +10,7 @@ TW="$T/tw"; rm -rf "$TW"; mkdir -p "$TW/tmp"
 PFR="$HOME/.claude/skills/preflight/preflight-run.sh"
 TEVW="$HOME/.claude/skills/preflight/tests-evidence.py"
 SNW="$HOME/.claude/skills/preflight/snapshot.sh"
-PJT="$HOME/.claude/skills/preflight/preflight.js"
+PJT="$HOME/.claude/skills/preflight/adapters/claude-code/preflight.js"
 _twq(){ local f="$1" e="$2"; shift 2; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($e)" "$f" "$@" 2>"$T/py.err"; }
 _twcd(){ (cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P); }
 

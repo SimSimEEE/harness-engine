@@ -50,7 +50,7 @@ def gate_labels(src_dir=SELF_DIR):
     """(lanes, 보조 label) — 정본 두 파일에서 파생한다. 하나라도 비면 RuntimeError."""
     with open(os.path.join(src_dir, 'classify.sh'), encoding='utf-8') as f:
         lanes = set(re.findall(r"selected\['([a-z][a-z-]*)'\]\s*=", f.read()))
-    with open(os.path.join(src_dir, 'preflight.js'), encoding='utf-8') as f:
+    with open(os.path.join(src_dir, 'adapters', 'claude-code', 'preflight.js'), encoding='utf-8') as f:
         aux = set(re.findall(r"\blabel:\s*'([a-z][a-z-]*)'", f.read()))
     if not lanes or not aux:
         raise RuntimeError(f'정본에서 label 을 못 뽑았다 (lanes {len(lanes)} · 보조 {len(aux)})')

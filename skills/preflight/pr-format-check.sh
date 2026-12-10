@@ -173,7 +173,7 @@ else:
 # lane 목록은 워크플로의 MAPPING 키에서 뜬다 — 손으로 적으면 lane 이 늘 때 갈린다.
 def _lane_names():
     try:
-        src=open(os.path.join(os.environ.get('PF_SELF_DIR',''),'preflight.js'),encoding='utf-8').read()
+        src=open(os.path.join(os.environ.get('PF_SELF_DIR',''),'adapters','claude-code','preflight.js'),encoding='utf-8').read()
     except OSError:
         return []
     m=re.search(r'^const MAPPING = \{\n(.*?)^\};', src, re.M|re.S)
@@ -183,9 +183,9 @@ gate_fix=("도구 이름을 빼고 검증은 누구나 재현할 수 있는 형�
           "게이트가 결함을 찾았으면 결함과 수정만 적는다")
 if not lanes:
     # 목록을 못 뜨면 검사를 건너뛴 것을 통과로 보이게 하지 않는다 — 설치가 깨진 것이라 막는다.
-    add('body/gate-terms', f"lane 목록을 `{os.path.join(os.environ.get('PF_SELF_DIR',''),'preflight.js')}` 의 "
+    add('body/gate-terms', f"lane 목록을 `{os.path.join(os.environ.get('PF_SELF_DIR',''),'adapters','claude-code','preflight.js')}` 의 "
         "`const MAPPING = {` 에서 읽지 못했다 — 본문·제목의 lane 이름을 검사하지 못했다",
-        fix="preflight.js 가 검사기와 같은 디렉터리에 있고 MAPPING 선언 형태가 그대로인지 확인한다")
+        fix="adapters/claude-code/preflight.js 가 검사기 옆에 있고 MAPPING 선언 형태가 그대로인지 확인한다")
 else:
     texts=[]
     if TITLE: texts.append(('제목',TITLE))
