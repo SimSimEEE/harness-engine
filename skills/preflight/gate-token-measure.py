@@ -18,7 +18,6 @@ usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) 
   측정 run 도 뺀다: 같은 세션의 실행 기록 <프로젝트>/<세션>/workflows/wf_*.json 의 workflowName 이 preflight 가 아니면
   preflight 를 감싸 돈 래퍼다(eval/flip.sh 의 flip-run 등). label 은 게이트와 같아도 영수증을 남기지 않는 측정이다 —
   lane-value-measure.py 와 같은 규칙이다. 실행 기록이 없는 run 은 가릴 수 없어 게이트로 세고 noRunRecord 로 수를 낸다.
-  (12-10 실측: 12-02~12-10 구간에서 2026-12-03 flip 측정 253 run 이 게이트로 세져 일평균을 28.1 올렸다.)
 게이트 에이전트 집합 = lane(classify.sh 의 `selected['<lane>']` 리터럴) ∪ 워크플로 보조 에이전트(preflight.js 의
   `label: '<이름>'` 리터럴 — record·baseline·claim-remeasurer·remeasure-snapshot·remeasure-cleanup) ∪ HISTORICAL_LABELS.
   같은 디렉터리의 두 파일에서 실행할 때마다 읽는다. 못 읽으면 rc=2.
@@ -44,10 +43,10 @@ USAGE_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_t
 # 지금 preflight.js 에는 없지만 옛 전사에 남아 있는 보조 에이전트 label. 스냅숏 생성·정리를 에이전트가 하던 때의 것이다 —
 # b00ba28 (feat(preflight): create gate snapshots in prepare instead of agents) 에서 prepare 로 옮겼다.
 HISTORICAL_LABELS = ('snapshot', 'snapshot-cleanup')
-MODE_RE = re.compile(r'게이트 모드: (commit|pr|all)\b')
-# record 에이전트 프롬프트의 기록 명령(`receipt.sh' record <kind> …`). all 분류도 commit 으로 기록하므로 MODE_RE 다음 신호다
 # 게이트 워크플로 이름(preflight.js 의 meta.name). 실행 기록의 workflowName 이 이것이 아니면 측정 래퍼 run 이다
 PREFLIGHT_WORKFLOW = 'preflight'
+MODE_RE = re.compile(r'게이트 모드: (commit|pr|all)\b')
+# record 에이전트 프롬프트의 기록 명령(`receipt.sh' record <kind> …`). all 분류도 commit 으로 기록하므로 MODE_RE 다음 신호다
 REC_RE = re.compile(r"receipt\.sh'?\s+record\s+(commit|pr)\b")
 SELF_DIR = os.path.dirname(os.path.realpath(__file__))
 
