@@ -84,6 +84,10 @@
   `python3 $P/lane-value-measure.py --window NAME:START:END [--window …] [--tokens] [--json]`. `--tokens` 는 같은 창의 lane 별 총토큰과 blocking 1건당 토큰을 붙인다. 역시 관측 전용이다.
   두 도구 모두 `eval/flip.sh` 의 `flip-run` 처럼 preflight 를 감싸 돈 측정 래퍼 run 을 게이트로 세지 않고 `skipped.measurement` 로 따로 낸다 —
   gate-token 은 label 이 게이트 집합인 run 중 실행 기록의 `workflowName` 이 `preflight` 가 아닌 것, lane-value 는 비 preflight 기록 중 result 에 lanes 가 있는 것. `lane-cache-measure.py` 는 해당이 없다 — flip.sh 는 `PF_LOG` 를 측정 디렉터리로 돌려 이 로그에 쓰지 않는다.
+  게이트 **우회**(`PREFLIGHT_SKIP`)는 이 로그의 `hook bypassed` 를 센다 —
+  `python3 $P/bypass-measure.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--top N] [--max-rate R] [--json]`. 분모는 훅 결정 = `verify allowed`(통과) + `hook bypassed`(우회)이고
+  거부(`hook`·`verify denied`)는 분모 밖에서 따로 센다(같은 커밋을 여러 번 시도하면 시도마다). 전체·kind·월(KST)·레포(워크트리는 원 레포로 묶음)·사유 앞 단어별로 낸다.
+  `--max-rate` 를 주면 기간 우회율이 그 값을 넘을 때 rc=1(동결 기준용). 관측 전용이다.
 
 위 두 이벤트는 `receipt.sh` 도 훅도 아닌 **`classify.sh`** 가 직접 남긴다 — 게이트 통과를
 기다리지 않아야 하는 것들이다. `event: hook` 셋은 훅이 남긴다.
