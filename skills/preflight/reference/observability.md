@@ -78,6 +78,7 @@
   게이트 1회당 하위 에이전트 **토큰**은 이 로그가 아니라 워크플로 전사(`~/.claude/projects/*/*/subagents/workflows/wf_*/`)에서 센다 —
   `python3 $P/gate-token-measure.py --window NAME:START:END [--window …] [--json]`(또는 `--since`). 판정에 개입하지 않는 관측 도구이고,
   게이트 에이전트 집합은 classify.sh·preflight.js 에서 파생한다. 분모 정의는 출력 첫 줄에 나온다.
+  비용(USD)은 응답마다 모델별 단가로 계산한다 — 단가표는 `token-prices.json`(`--prices <file>` 로 바꾼다), 단가 없는 모델 응답은 0원이 아니라 `unpriced` 로 센다.
   그 짝으로 lane 별 **실적**(돈 횟수·FAIL/WARNING 비율·blocking·참고 지적 수·blocking 상위 rule)은 워크플로 기록(`workflows/wf_*.json`)에서 센다 —
   `python3 $P/lane-value-measure.py --window NAME:START:END [--window …] [--tokens] [--json]`. `--tokens` 는 같은 창의 lane 별 총토큰과 blocking 1건당 토큰을 붙인다. 역시 관측 전용이다.
 

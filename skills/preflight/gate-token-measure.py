@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """게이트 1회당 하위 에이전트 토큰 측정 — 워크플로 전사(subagents/workflows/wf_*)를 기간별로 센다. 판정·게이트에 쓰지 않는다.
 
-usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) [--root <dir>] [--json]
+usage: gate-token-measure.py (--window NAME:START:END ... | --since YYYY-MM-DD) [--root <dir>] [--prices <file>] [--json]
        gate-token-measure.py --labels      게이트 에이전트 label 집합(정본에서 파생한 것)을 JSON 으로 낸다
   --window  구간 하나. 날짜는 KST, END 배타. 여러 번 주면 그 순서대로 내고, 둘 이상이면 앞 구간 대비 변화율 줄을 낸다
   --since   그 날(KST 0시)부터 지금까지 한 구간. --window 와 함께 주지 않는다
   --root    기본 ~/.claude/projects. 그 아래 <프로젝트>/<세션>/subagents/workflows/wf_*/ 를 본다
+  --prices  단가표(기본: 이 스크립트 옆 token-prices.json). 못 읽거나 형식이 틀리면 rc=2
 
 입력: 워크플로 디렉터리마다
   journal.jsonl     `type: started` 줄의 agentId → label
@@ -24,6 +25,10 @@ mode: 신호 셋을 차례로 본다. 어느 것을 썼는지는 modeSource 로 
   heuristic  둘 다 없거나 값이 갈리면 근사 — label 에 pr-quality 가 있으면 pr, 아니면 commit(갈렸으면 heuristic-conflict).
              pr-quality 는 PR 게이트에서만 고르는 lane 이지만, 기록 단계 전에 끝난 PR 게이트에서 그 lane 이 없으면 commit 으로 잘못 들어간다
 비캐시 = input + cache_creation + output (cache_read 제외). 총토큰 = 넷의 합.
+비용(USD) = 응답(message.id 로 중복 제거한 단위) 하나마다 message.model 의 단가로 계산해 합한다. 캐시 쓰기는 usage.cache_creation 의
+  ephemeral_5m·ephemeral_1h 가 있으면 나눠 각 TTL 단가로, 없으면 cache_creation_input_tokens 전부를 5m 단가로 센다. Haiku 5.5 는 그 응답의
+  프롬프트(input + cache_read + cache_creation)가 longPrompt.over 를 넘으면 longPrompt 단가를 쓴다. 단가표에 없는 모델(model 필드가 없는
+  응답 포함)은 0원으로 더하지 않고 unpriced 응답 수로 센다. 단가표는 코드가 아니라 token-prices.json 이다 — 가격이 바뀌면 그 파일만 고친다.
 """
 import argparse
 import collections
@@ -40,10 +45,13 @@ USAGE_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_t
 # 지금 preflight.js 에는 없지만 옛 전사에 남아 있는 보조 에이전트 label. 스냅숏 생성·정리를 에이전트가 하던 때의 것이다 —
 # b00ba28 (feat(preflight): create gate snapshots in prepare instead of agents) 에서 prepare 로 옮겼다.
 HISTORICAL_LABELS = ('snapshot', 'snapshot-cleanup')
+NO_MODEL = '(model 없음)'
 MODE_RE = re.compile(r'게이트 모드: (commit|pr|all)\b')
 # record 에이전트 프롬프트의 기록 명령(`receipt.sh' record <kind> …`). all 분류도 commit 으로 기록하므로 MODE_RE 다음 신호다
 REC_RE = re.compile(r"receipt\.sh'?\s+record\s+(commit|pr)\b")
 SELF_DIR = os.path.dirname(os.path.realpath(__file__))
+PRICE_KEYS = ('input', 'cacheWrite5m', 'cacheWrite1h', 'cacheRead', 'output')
+DATE_SUFFIX_RE = re.compile(r'-\d{8}$')
 
 
 def gate_labels(src_dir=SELF_DIR):
@@ -55,6 +63,58 @@ def gate_labels(src_dir=SELF_DIR):
     if not lanes or not aux:
         raise RuntimeError(f'정본에서 label 을 못 뽑았다 (lanes {len(lanes)} · 보조 {len(aux)})')
     return lanes, aux | set(HISTORICAL_LABELS)
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
+
+def load_prices(path):
+    """단가표를 읽어 검증한다. 못 읽거나 형식이 틀리면 ValueError."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f'단가표를 못 읽었다 ({path}): {e}')
+    if not isinstance(d, dict) or not isinstance(d.get('models'), dict) or not d['models']:
+        raise ValueError(f'단가표 형식이 틀리다 ({path}): models 객체가 없다')
+    for k in ('source', 'asOf'):
+        if not isinstance(d.get(k), str) or not d[k]:
+            raise ValueError(f'단가표 형식이 틀리다 ({path}): {k} 문자열이 없다')
+    for name, p in d['models'].items():
+        if not isinstance(p, dict) or not all(_is_num(p.get(k)) for k in PRICE_KEYS):
+            raise ValueError(f'단가표 형식이 틀리다 ({path}): {name} 에 {"·".join(PRICE_KEYS)} 숫자(0 이상)가 다 있어야 한다')
+        lp = p.get('longPrompt')
+        if lp is not None and (not isinstance(lp, dict) or not _is_num(lp.get('over')) or not all(_is_num(lp.get(k)) for k in PRICE_KEYS)):
+            raise ValueError(f'단가표 형식이 틀리다 ({path}): {name}.longPrompt 에 over·{"·".join(PRICE_KEYS)} 숫자가 다 있어야 한다')
+    return d
+
+
+def price_of(model, prices):
+    """모델 id → 단가 dict. 정확 일치, 없으면 `-YYYYMMDD` 접미사를 떼고 한 번 더. 없으면 None."""
+    if not isinstance(model, str):
+        return None
+    ms = prices['models']
+    return ms.get(model) or ms.get(DATE_SUFFIX_RE.sub('', model))
+
+
+def response_cost(u, p):
+    """응답 하나의 usage → USD."""
+    def n(k):
+        v = u.get(k)
+        return v if isinstance(v, int) and not isinstance(v, bool) else 0
+    inp, cr, out, cc = n('input_tokens'), n('cache_read_input_tokens'), n('output_tokens'), n('cache_creation_input_tokens')
+    lp = p.get('longPrompt')
+    if lp and inp + cr + cc > lp['over']:
+        p = lp
+    split = u.get('cache_creation')
+    w5 = split.get('ephemeral_5m_input_tokens') if isinstance(split, dict) else None
+    w1 = split.get('ephemeral_1h_input_tokens') if isinstance(split, dict) else None
+    if isinstance(w5, int) or isinstance(w1, int):
+        w5, w1 = (w5 if isinstance(w5, int) else 0), (w1 if isinstance(w1, int) else 0)
+    else:
+        w5, w1 = cc, 0
+    return (inp * p['input'] + w5 * p['cacheWrite5m'] + w1 * p['cacheWrite1h'] + cr * p['cacheRead'] + out * p['output']) / 1e6
 
 
 def _loads(line):
@@ -76,7 +136,7 @@ def _user_text(e):
 
 
 def read_agent(path):
-    """(usage Counter, calls, 첫 assistant timestamp, (프롬프트의 게이트 모드|None, 기록 명령의 kind|None))"""
+    """(usage Counter, calls, 첫 assistant timestamp, (프롬프트의 게이트 모드|None, 기록 명령의 kind|None), [(message.model|None, usage)…])"""
     # 프롬프트는 첫 assistant 응답 **앞**의 user 줄들이다 — 하네스가 사용자 요청 중계를 먼저, 계산된 작업 텍스트를 그 다음 줄에 싣는다.
     # 앞 줄(사용자 요청)의 우연한 일치를 뒤 줄(작업 텍스트)이 덮도록 마지막 일치를 쓴다.
     msgs, ts0, mode, rec, prompt_done = {}, None, None, None, False
@@ -99,19 +159,19 @@ def read_agent(path):
             if not isinstance(u, dict):
                 continue
             prompt_done = True
-            msgs[m.get('id') or f'#line{i}'] = u
+            msgs[m.get('id') or f'#line{i}'] = (m.get('model') if isinstance(m.get('model'), str) else None, u)
             t = e.get('timestamp')
             if isinstance(t, str) and (ts0 is None or t < ts0):
                 ts0 = t
     tot = collections.Counter()
-    for u in msgs.values():
+    for _, u in msgs.values():
         for k in USAGE_KEYS:
             v = u.get(k)
             tot[k] += v if isinstance(v, int) else 0
-    return tot, len(msgs), ts0, (mode, rec)
+    return tot, len(msgs), ts0, (mode, rec), list(msgs.values())
 
 
-def collect(root, labels):
+def collect(root, labels, prices):
     """게이트 run 목록과 뺀 것의 수."""
     runs, skipped = [], collections.Counter()
     for wf in sorted(glob.glob(os.path.join(root, '*', '*', 'subagents', 'workflows', 'wf_*'))):
@@ -135,8 +195,18 @@ def collect(root, labels):
             p = os.path.join(wf, f'agent-{aid}.jsonl')
             if not os.path.isfile(p):
                 continue
-            u, calls, t, mode = read_agent(p)
-            agents.append({'label': lab, 'calls': calls, **{k: u[k] for k in USAGE_KEYS}})
+            u, calls, t, mode, resp = read_agent(p)
+            cost, unpriced, models, unpriced_models = 0.0, 0, collections.Counter(), collections.Counter()
+            for model, usage in resp:
+                models[model or NO_MODEL] += 1
+                pr = price_of(model, prices)
+                if pr is None:
+                    unpriced += 1
+                    unpriced_models[model or NO_MODEL] += 1
+                else:
+                    cost += response_cost(usage, pr)
+            agents.append({'label': lab, 'calls': calls, 'cost': cost, 'unpriced': unpriced, 'models': models,
+                           'unpricedModels': unpriced_models, **{k: u[k] for k in USAGE_KEYS}})
             if t and (ts0 is None or t < ts0):
                 ts0 = t
             if mode[0]:
@@ -174,8 +244,10 @@ def _group(rs):
     F = [sum(fresh(a) for a in r['agents']) for r in rs]
     O = [sum(a['output_tokens'] for a in r['agents']) for r in rs]
     N = [len(r['agents']) for r in rs]
+    C = [sum(a['cost'] for a in r['agents']) for r in rs]
     return {'n': len(rs), 'agentsPerGate': st.mean(N), 'totalMedian': st.median(T), 'totalMean': st.mean(T),
-            'freshMean': st.mean(F), 'outputMean': st.mean(O), 'totalSum': sum(T)}
+            'freshMean': st.mean(F), 'outputMean': st.mean(O), 'totalSum': sum(T),
+            'costMean': st.mean(C), 'costSum': sum(C)}
 
 
 def summarize(runs, name, start, end):
@@ -183,7 +255,17 @@ def summarize(runs, name, start, end):
     days = (end - start).total_seconds() / 86400
     res = {'name': name, 'start': start.isoformat(), 'end': end.isoformat(), 'days': round(days, 3),
            'gates': len(rs), 'gatesPerDay': (len(rs) / days) if days > 0 else None,
-           'modeSource': dict(collections.Counter(r['modeSource'] for r in rs)), 'modes': {}, 'lanes': {}}
+           'modeSource': dict(collections.Counter(r['modeSource'] for r in rs)), 'modes': {}, 'lanes': {},
+           'models': {}, 'unpriced': 0, 'unpricedModels': []}
+    mc, um, up = collections.Counter(), collections.Counter(), 0
+    for r in rs:
+        for a in r['agents']:
+            mc.update(a['models'])
+            um.update(a['unpricedModels'])
+            up += a['unpriced']
+    res['models'] = dict(mc.most_common())
+    res['unpriced'] = up
+    res['unpricedModels'] = sorted(um)
     for mode in ('commit', 'pr', 'all', '*'):
         x = [r for r in rs if mode == '*' or r['mode'] == mode]
         if x:
@@ -194,12 +276,13 @@ def summarize(runs, name, start, end):
             lane[a['label']].append(a)
     for lab, xs in sorted(lane.items(), key=lambda kv: -sum(tot(a) for a in kv[1])):
         res['lanes'][lab] = {'calls': len(xs), 'callsPerGate': len(xs) / len(rs), 'totalMean': st.mean(tot(a) for a in xs),
-                             'freshMean': st.mean(fresh(a) for a in xs), 'totalSum': sum(tot(a) for a in xs)}
+                             'freshMean': st.mean(fresh(a) for a in xs), 'totalSum': sum(tot(a) for a in xs),
+                             'costMean': st.mean(a['cost'] for a in xs), 'costSum': sum(a['cost'] for a in xs)}
     return res
 
 
 CHANGE_KEYS = (('totalMean', '총토큰/회 평균'), ('totalMedian', '총토큰/회 중앙'), ('freshMean', '비캐시/회 평균'),
-               ('agentsPerGate', '에이전트/회'))
+               ('agentsPerGate', '에이전트/회'), ('costMean', '비용/회 평균'))
 
 
 def changes(windows):
@@ -215,7 +298,8 @@ def changes(windows):
 
 DENOMINATOR = ('분모: 게이트 1회 = label 이 모두 게이트 에이전트 집합(lane ∪ 워크플로 보조 에이전트)인 워크플로 run 하나(재라운드는 각자 1회) · '
                '뺀 것: 집합 밖 label 이 섞인 워크플로, 에이전트 usage 가 없는 run · 토큰은 message.id 로 중복 제거 · '
-               '시각은 첫 assistant 응답(KST) · mode 는 프롬프트의 「게이트 모드」→ record 명령의 kind → pr-quality 유무 근사 순')
+               '시각은 첫 assistant 응답(KST) · mode 는 프롬프트의 「게이트 모드」→ record 명령의 kind → pr-quality 유무 근사 순 · '
+               '비용은 token-prices.json(asOf) 단가로 응답마다 계산')
 
 
 def _k(v):
@@ -236,12 +320,16 @@ def report(res):
         for mode, g in w['modes'].items():
             out.append(f"  {mode:6} n={g['n']:4}  에이전트/회 {g['agentsPerGate']:.2f}  총토큰/회 중앙 {_k(g['totalMedian'])} "
                        f"평균 {_k(g['totalMean'])}  비캐시/회 평균 {_k(g['freshMean'])}  출력/회 평균 {g['outputMean'] / 1e3:.1f}k  "
-                       f"총합 {g['totalSum'] / 1e6:.1f}M")
+                       f"총합 {g['totalSum'] / 1e6:.1f}M  비용/회 평균 ${g['costMean']:.2f} · 비용 합 ${g['costSum']:.1f}")
         if w['lanes']:
-            out.append('  lane별: 호출수(회당) · 총토큰 평균 · 비캐시 평균 · 총합')
+            out.append('  lane별: 호출수(회당) · 총토큰 평균 · 비캐시 평균 · 총합 · 비용 합(USD)')
             for lab, x in w['lanes'].items():
                 out.append(f"    {lab:20} {x['calls']:4} ({x['callsPerGate']:.2f}) {_k(x['totalMean']):>7} {_k(x['freshMean']):>6}  "
-                           f"{x['totalSum'] / 1e6:5.1f}M")
+                           f"{x['totalSum'] / 1e6:5.1f}M  ${x['costSum']:8.2f}")
+        if w['unpriced']:
+            out.append(f"  단가 없는 응답 {w['unpriced']} (모델: {', '.join(w['unpricedModels'])})")
+    if res.get('prices'):
+        out.append(f"\n단가표: {res['prices']['source']} (asOf {res['prices']['asOf']})")
     for c in res['changes']:
         out.append(f"\n변화 {c['from']} → {c['to']}: " + ' · '.join(f'{lab} {_pct(c[k])}' for k, lab in CHANGE_KEYS))
     return '\n'.join(out)
@@ -256,6 +344,7 @@ def _args(argv):
     ap.add_argument('--window', action='append', default=[], metavar='NAME:START:END')
     ap.add_argument('--since', metavar='YYYY-MM-DD')
     ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+    ap.add_argument('--prices', default=os.path.join(SELF_DIR, 'token-prices.json'))
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--labels', action='store_true')
     return ap.parse_args(argv)
@@ -287,10 +376,16 @@ def main(argv=None):
     except ValueError as e:
         print(f'구간 형식이 틀렸다 (NAME:YYYY-MM-DD:YYYY-MM-DD, START < END): {e}', file=sys.stderr)
         return 2
-    runs, skipped = collect(a.root, lanes | aux)
+    try:
+        prices = load_prices(a.prices)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    runs, skipped = collect(a.root, lanes | aux, prices)
     windows = [summarize(runs, *w) for w in wins]
     res = {'denominator': DENOMINATOR, 'root': a.root, 'runs': len(runs), 'skipped': dict(skipped),
-           'windows': windows, 'changes': changes(windows)}
+           'windows': windows, 'changes': changes(windows),
+           'prices': {'source': prices['source'], 'asOf': prices['asOf']}}
     print(json.dumps(res, ensure_ascii=False, indent=2) if a.json else report(res))
     return 0
 
