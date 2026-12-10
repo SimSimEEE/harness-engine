@@ -274,6 +274,27 @@ $ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-0
 - **code-reviewer 재사용 착수 (2026-12-03)** — 위 판단을 뒤집었다: 같은 d·리뷰 엔진·리뷰 지시·지적 0 인 커밋 게이트 PASS 를 PR 게이트가 재사용한다(DECISIONS.md
   2026-12-03 「커밋 게이트 리뷰 결과를 PR 게이트가 재사용」, 스위치 `PF_REVIEW_REUSE=0`). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의 `code-reviewer 재사용(pr)` 줄.
 
+**재측정 (2026-12-10)** — 결정은 DECISIONS.md 같은 절 「재측정과 결정 (2026-12-10)」: 리뷰 재사용은 유지하고 동결한다.
+
+```bash
+$ python3 skills/preflight/lane-cache-measure.py --since 2026-12-03 | grep 'test-runner 재사용(pr)'
+test-runner 재사용(pr) = used 79/185 (42.7%) · 안 쓴 사유 engine-differs 3, inputs-differ 5, no-receipt 5, result-not-clean 80, suites-missing 8, tree-differs 5
+$ python3 skills/preflight/gate-token-measure.py --window A:2026-11-17:2026-12-01 --window B:2026-12-02:2026-12-11
+== A (2026-11-17 ~ 2026-12-01 배타, KST)  게이트 969회 (69.2/일) · mode 출처 heuristic 3 · prompt 943 · record 23
+  *      n= 969  에이전트/회 5.19  총토큰/회 중앙 1201k 평균 2182k  비캐시/회 평균 370k  출력/회 평균 15.3k  총합 2114.5M
+    code-reviewer         476 (0.49)   1306k   111k  621.5M
+== B (2026-12-02 ~ 2026-12-11 배타, KST)  게이트 819회 (91.0/일) · mode 출처 prompt 754 · record 65
+  *      n= 819  에이전트/회 2.34  총토큰/회 중앙 525k 평균 1192k  비캐시/회 평균 164k  출력/회 평균 8.2k  총합 976.2M
+    code-reviewer         510 (0.62)   1026k    79k  523.4M
+변화 A → B: 총토큰/회 평균 -45.4% · 총토큰/회 중앙 -56.3% · 비캐시/회 평균 -55.7% · 에이전트/회 -55.0%
+```
+
+- test-runner 재사용은 PR 게이트 185회 중 79회(42.7%)다. 위 판단 기준의 두 갈래(`inputs-differ`, `no-receipt`·`tree-differs`)는 각각 5건이라 손댈 자리가 아니다.
+- 안 쓴 사유의 대부분은 `result-not-clean`(80)이다. `tests-evidence.py _result_unclean` 은 실패·지적·변이뿐 아니라 기준선에 있던 실패(`preexisting`)·기준선 exit≠0 도 깨끗하지 않다고 본다.
+  관측 로그 `tests-reuse` 이벤트에는 세부 사유가 없어 이 80건이 어느 쪽인지 세지 못했다. 이벤트는 서비스 레포 워크트리에 몰려 있다(상위 6곳이 38건).
+  → 먼저 셀 지표: 세부 사유(`_result_unclean` 의 첫 줄)를 이벤트에 남긴 뒤의 분포. 기준선 실패가 대부분이면 "기준선 실패만 있는 PASS" 를 재사용할지 판단한다 — 동결 중이라 그때 연다.
+- 게이트 1회당 토큰은 A 대비 평균 -45.4%다. B 의 code-reviewer 는 게이트 토큰의 54%(523.4/976.2)로 여전히 최대 비용이다.
+
 ### flip score 의 드리프트 검사가 prepare·score 사이의 재링크를 못 잡는다
 위치: `skills/preflight/eval/flip.sh` score 의 드리프트 계산.
 
