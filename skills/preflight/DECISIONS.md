@@ -1272,6 +1272,22 @@ a=70 a_sessions=13 b=62 main=202 home=45 norepo=78 path_outside_repo=9
 - **측정**: prepare 가 `event: review-reuse`(code-reviewer 를 고른 분류만)를 남기고 `lane-cache-measure.py` 가 `reviewReuse`(kind 별 used·사유별 notUsed)와
   `recordsReviewReused` 를 센다. tests-reuse 셈은 그대로다(이벤트별로 따로 센다). 다시 셀 것: `python3 skills/preflight/lane-cache-measure.py --since 2026-12-04` 의
   `code-reviewer 재사용(pr)` 줄 — `has-notes` 가 많으면 참고를 영수증에 남기는 확장을, `inputs-differ` 가 많으면 여러 커밋 PR 이다.
+- **재측정과 결정 (2026-12-10) — 유지하고 동결한다**(사용자 결정 2026-12-10). 적중은 추정(21.6%)보다 낮고 절감은 게이트 토큰의 약 3% 다:
+
+  ```bash
+  $ python3 skills/preflight/lane-cache-measure.py --since 2026-12-04
+  code-reviewer 재사용(pr) = used 20/140 (14.3%) · 안 쓴 사유 has-notes 12, inputs-differ 6, later-review-round 3, no-receipt 5, plan-review 63, receipt-not-pass 31
+  리뷰 재사용으로 기록된 record 16
+  $ python3 skills/preflight/gate-token-measure.py --window C:2026-12-04:2026-12-11
+  == C (2026-12-04 ~ 2026-12-11 배타, KST)  게이트 451회 (64.4/일) · mode 출처 prompt 403 · record 48
+    *      n= 451  에이전트/회 2.73  총토큰/회 중앙 867k 평균 1660k  비캐시/회 평균 205k  출력/회 평균 11.2k  총합 748.5M
+      code-reviewer         276 (0.61)   1465k    98k  404.4M
+  ```
+
+  - 절감 추정: 재사용 기록 16회 × code-reviewer 호출당 평균 1465k ≈ 23M, 같은 기간 게이트 토큰 748.5M 의 약 3%.
+  - 유지하는 이유: 재사용은 리뷰 한 번과 검증 수준이 같고, 같은 기간 관측 로그에 `review-reuse-invalid` 거부가 0건이다. 걷어내는 것도 엔진 변경이라 동결 전에 변경을 하나 더 만든다.
+  - 동결: 적중률을 올리는 확장은 하지 않는다 — 계획 리뷰 항목 PR 재사용(`plan-review` 63)·참고 지적이 있던 PASS 재사용(`has-notes` 12) 모두 새 기능이다.
+  - 다시 여는 조건: 다음 재측정에서 used 비율이 10% 아래이거나, 리뷰 재사용 때문에 수정 PR 이 다시 생기면 철회를 다시 판단한다. 도입 뒤 후속 수정은 5건이었다.
 - **어디**: `tests-evidence.py`(review_reuse_check·verify_review_reuse·review_stamp·review_key·lane_inputs·`_reuse_gate`·`_commit_entry`·`engine_code(files)`),
   `classify.sh`(laneInputs 사이드카·라운드 원장 줄), `preflight-run.sh`(review_gate·review-reuse 로그·args.reviewReuse), `preflight.js`(loadReviewReuse·합성·표시),
   `receipt.sh`(커밋 기록 리뷰 키·표시 검증·agent-ran·reviewVia 로그·원장 reused 표시), `lane-cache-measure.py`, `meta-test/review-reuse.sh`(RR0~RR8), SKILL.md § 1·§ 2·§ 4·관측 로그,
