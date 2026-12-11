@@ -615,7 +615,11 @@ if dt is not None and dt.get('status') != 'CLEAN':
         w = h.get('where')
         if w == 'binary':
             return f"binary {h.get('file')} (검사할 수 없는 내용(NUL 포함) — 텍스트(UTF-8)로 바꾸거나 이 레포에 넣지 않는다)"
+        if w == 'commit-binary':
+            return f"commit-binary {h.get('commit')} {h.get('file')} (그 커밋에만 남은 검사할 수 없는 내용(NUL 포함) — 이력에서 없앤다)"
         at = (f"{h.get('file')}:{h.get('line')}" if w == 'line' else h.get('file') if w == 'path'
+              else f"{h.get('commit')} {h.get('file')}:{h.get('line')}" if w == 'commit-line'
+              else f"{h.get('commit')} {h.get('file')}" if w == 'commit-path'
               else f"{h.get('commit')}:{h.get('line')}" if w == 'commit-msg' else f"{w}:{h.get('line')}")
         return f"{w} {at} (목록 {h.get('term')}번째 줄)"
     hits = [h for h in (dt.get('hits') or []) if isinstance(h, dict)]
@@ -625,10 +629,11 @@ if dt is not None and dt.get('status') != 'CLEAN':
                           'summary': f"프로필 {dt.get('file')}({dt.get('adjustment')})의 금지어가 변경에 들어갔다 — {len(hits) + (dt.get('hitsTruncated') or 0)}곳: "
                                      + '; '.join(_loc(h) for h in hits[:20]) + (f' 외 {more}곳' if more else ''),
                           'fix': '그 자리에서 금지어를 지우거나 일반 명칭으로 바꾼 뒤 스테이징해라(커밋 메시지·PR 본문이면 초안을 고친다). '
+                                 'commit-line·commit-path·commit-binary 는 지금 트리에는 없고 그 커밋에만 남은 것이다 — 브랜치 이력을 다시 써서(그 커밋을 고치거나 합쳐) 없앤다. '
                                  '목록은 프로필이 가리키는 파일이고 이 검사는 끌 수 없다'})
         dt_ids = list(dict.fromkeys(
             f"deny-terms:hit#binary:{h.get('file')}" if h.get('where') == 'binary' else
-            f"deny-terms:hit#{h.get('where')}:{h.get('file') or h.get('commit') or ''}:{h.get('line') if h.get('line') is not None else ''}:{h.get('term')}"
+            f"deny-terms:hit#{h.get('where')}:{h.get('commit') + '/' if h.get('file') and h.get('commit') else ''}{h.get('file') or h.get('commit') or ''}:{h.get('line') if h.get('line') is not None else ''}:{h.get('term')}"
             for h in hits))
     else:
         dt_failed.append({'lane': 'deny-terms', 'rule': 'deny-terms/scan-error', 'symbol': '',

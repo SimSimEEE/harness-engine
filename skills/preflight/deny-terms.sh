@@ -8,6 +8,8 @@
 # usage: deny-terms.sh <dir> commit|pr --terms <목록 파일> [--from <rev>] [--body-file <파일>] [--msg-file <파일>]
 #   commit : HEAD 대 인덱스의 추가 줄(HEAD 가 없으면 빈 트리 대 인덱스) + 추가된 경로 + --msg-file 내용.
 #   pr     : <from>..HEAD 의 추가 줄 + 추가된 경로 + 범위의 커밋 메시지 전부 + --body-file 내용.
+#            범위의 머지 아닌 커밋마다(첫 부모 대비) 추가 줄·추가 경로도 본다 — 중간 커밋에서 넣었다 지운 줄도 공개 이력에 남는다.
+#            최종 차이에서 이미 걸린 (파일, 목록 줄)은 커밋별로 다시 싣지 않는다. 나머지는 커밋·줄마다 싣는다.
 #            --from 이 없으면 secret-scan.sh 와 같은 규칙으로 base 를 해석한다(CONTRACT: pr-base-resolve-rule).
 #   --body-file·--msg-file 은 모드와 무관하게 주면 본다.
 #   경로는 --no-renames 기준 추가(A)된 것 — 이름이 바뀐 파일은 새 경로의 추가로 잡힌다.
@@ -21,7 +23,8 @@
 #   고정 문자열, NFC 정규화 뒤 대소문자 무시(casefold) 부분 일치 — 비교 양쪽이 같은 norm() 을 지난다. 금지어는 2자 이상, 유효 금지어 0개면 틀린 목록이다.
 #
 # stdout: {status: CLEAN|HITS|SCAN_ERROR, termsSha256, termCount, range, hits:[{where, file?, line?, commit?, term}], hitsTruncated?, reason?}
-#   where: line(추가 줄) · path(추가된 경로) · binary(검사할 수 없는 내용, term null) · commit-msg(범위의 커밋 메시지) · body(--body-file) · msg(--msg-file)
+#   where: line(추가 줄) · path(추가된 경로) · binary(검사할 수 없는 내용, term null) ·
+#          commit-line·commit-path·commit-binary(pr: 지금 트리에는 없고 범위의 커밋에만 있는 것, commit 에 sha7) · commit-msg(범위의 커밋 메시지) · body(--body-file) · msg(--msg-file)
 #   term 은 목록 파일의 **줄 번호**다. **금지어 문자열·일치한 줄 내용은 어디에도 내지 않는다** — 이 출력은 분류 JSON·lane
 #   프롬프트·로그로 가고 공개 레포 PR 본문으로 옮겨질 수 있다. 파일 경로에 금지어가 들어 있으면 그 자리를 ⟨줄 번호⟩ 로 가린다.
 #   같은 입력이면 같은 출력이다(정렬, 시각·난수 없음). hits 상한 200.
@@ -60,8 +63,11 @@ import hashlib, json, os, re, subprocess, sys, unicodedata
 
 EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 HITS_CAP = 200
+# pr 커밋별 검사 상한 — 넘으면 SCAN_ERROR(막는 쪽). 254커밋에 약 10초였고, 기록 단계는 120초에 끊는다.
+#  DT_PER_COMMIT_CAP 은 시험용이다 — 올리면 느려질 뿐이고 내리면 더 일찍 막는다.
+PER_COMMIT_CAP = int(os.environ.get('DT_PER_COMMIT_CAP') or 500)
 _DEC = {'encoding': 'utf-8', 'errors': 'surrogateescape'}
-WHERE_ORDER = {'path': 0, 'binary': 1, 'line': 2, 'commit-msg': 3, 'msg': 4, 'body': 5}
+WHERE_ORDER = {'path': 0, 'binary': 1, 'line': 2, 'commit-path': 3, 'commit-binary': 4, 'commit-line': 5, 'commit-msg': 6, 'msg': 7, 'body': 8}
 
 def out(obj):
     # CONTRACT: json-out-is-one-function — 정본은 lib.sh.
@@ -194,7 +200,11 @@ else:
     RANGE = {'from': frm, 'to': head}
 
 # ── 변경 경로와 추가 줄
-if rng is not None:
+# scan(rng, commit) — rng 범위의 추가 경로·추가 줄을 본다. commit 이 있으면 그 커밋 하나의 변경이고 hit 에 commit(sha7)을 단다.
+#  final 은 최종 차이에서 걸린 (where 종류, 파일, 목록 줄) — 그 파일·금지어는 지금 트리에서 고치면 되므로 커밋별로 다시 싣지 않는다.
+#  지금 트리에 없는 자리는 커밋마다·줄마다 싣는다 — 이력을 다시 쓰기 전에 고칠 자리가 한 번에 보여야 한다.
+final = set()
+def scan(rng, commit=None):
     rc, so, se = git('diff', '--no-renames', '--name-status', '-z', *rng)
     if rc != 0:
         fail(f'변경 목록을 구하지 못했다: {se[:160]}')
@@ -203,10 +213,18 @@ if rng is not None:
     i = 0
     while i + 1 < len(parts) and parts[i]:
         changed.append((parts[i][:1], parts[i + 1])); i += 2
+    pre = 'commit-' if commit else ''
+    def put(kind, n, path, **kw):
+        key = (kind, mask(path), n)
+        if commit and key in final:
+            return
+        if not commit:
+            final.add(key)
+        hit(pre + kind, n, file=mask(path), commit=commit, **kw)
     for st, path in sorted(changed, key=lambda x: x[1]):
         if st == 'A':
             for n in match(path):
-                hit('path', n, file=mask(path))
+                put('path', n, path)
         if st == 'D':
             continue
         # 파일마다 diff 를 따로 받는다 — 헤더를 파싱하지 않고 경로를 그대로 쓴다. 첫 `@@` 앞은 헤더, 뒤의 `+` 줄이 추가 줄이다.
@@ -228,11 +246,29 @@ if rng is not None:
                 nln += 1
         if any('\0' in t for _, t in added):
             # 검사할 수 없는 내용 — 금지어가 들어 있는지 모르므로 막는 쪽이다.
-            hit('binary', None, file=mask(path))
+            put('binary', None, path)
             continue
         for ln, t in added:
             for n in match(t):
-                hit('line', n, file=mask(path), line=ln)
+                put('line', n, path, line=ln)
+
+if rng is not None:
+    scan(rng)
+
+# ── 범위의 커밋마다(pr). CONTRACT: deny-terms-pr-per-commit
+#  최종 차이만 보면 한 커밋에서 넣고 다음 커밋에서 지운 줄이 빠진다 — 머지 커밋으로 합치면 그 줄은 공개 이력에 그대로 남는다.
+#  머지 커밋은 건너뛴다(base 쪽에서 들어온 내용은 이미 base 에 있다). 각 커밋은 첫 부모(뿌리 커밋은 빈 트리)와 비교한다.
+if MODE == 'pr' and head:
+    rc, so, se = git('rev-list', '--no-merges', '--reverse', *([f'{frm}..HEAD'] if frm != EMPTY_TREE else ['HEAD']))
+    if rc != 0:
+        fail(f'범위의 커밋 목록을 구하지 못했다: {se[:160]}')
+    shas = so.split()
+    if len(shas) > PER_COMMIT_CAP:
+        # 시간 초과로 기록 단계에서 막히는 것보다 지금 이유를 말하고 막는다. base 를 못 구해 빈 트리부터 훑는 경우가 대표다.
+        fail(f'범위의 커밋이 {len(shas)}개로 커밋별 검사 상한({PER_COMMIT_CAP})을 넘는다 — --from 으로 범위를 좁히거나 base 브랜치를 가져와라')
+    for sha in shas:
+        _rc, par, _ = git('rev-parse', '--verify', '-q', f'{sha}^1')
+        scan([par.strip() if _rc == 0 and par.strip() else EMPTY_TREE, sha], commit=sha[:7])
 
 # ── 커밋 메시지(pr)
 if MODE == 'pr' and head:

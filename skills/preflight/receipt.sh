@@ -564,8 +564,12 @@ if _dt_adj is not None:
         _dt_now = {'status': 'SCAN_ERROR', 'reason': 'deny-terms.sh 재실행 실패', 'hits': [], 'termsSha256': None}
     _dt_where = lambda h: (f"binary {h.get('file')} (검사할 수 없는 내용(NUL 포함) — 텍스트(UTF-8)로 바꾸거나 이 레포에 넣지 않는다)"
                            if h.get('where') == 'binary' else
+                           f"commit-binary {h.get('commit')} {h.get('file')} (그 커밋에만 남은 검사할 수 없는 내용(NUL 포함) — 이력에서 없앤다)"
+                           if h.get('where') == 'commit-binary' else
                            f"{h.get('where')} " + (f"{h.get('file')}:{h.get('line')}" if h.get('where') == 'line'
                            else str(h.get('file')) if h.get('where') == 'path'
+                           else f"{h.get('commit')} {h.get('file')}:{h.get('line')}" if h.get('where') == 'commit-line'
+                           else f"{h.get('commit')} {h.get('file')}" if h.get('where') == 'commit-path'
                            else f"{h.get('commit')}:{h.get('line')}" if h.get('where') == 'commit-msg'
                            else f"{h.get('where')}:{h.get('line')}") + f" (목록 {h.get('term')}번째 줄)")
     if _dt_now['status'] == 'HITS':
