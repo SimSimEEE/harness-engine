@@ -7284,16 +7284,23 @@ const cases = [
     ['표식+거부+1', { exitCode: 1, stdout: `${st}\n`, stderr: '게이트 기록 거부 — index-changed' }, 'REFUSED'],
     ['다른 표식', { exitCode: 0, stdout: 'pf-record-ran=pf-record:y:fedcba9876543210\nrecorded: commit main abc' }, 'NOT_RUN'],
     ['null', null, 'ERROR'],
+    // 실측 꼴(12-01~10): 에이전트가 출력을 한 줄로 이어 옮기거나 따옴표로 감쌌다 — 표식이 있으면 실행한 것이다
+    ['한 줄로 이은 recorded', { exitCode: 0, stdout: `receipt.sh record commit 실행함. 출력: ${st} / recorded: commit gate — indexTree 7ec2e771` }, 'RECORDED'],
+    ['따옴표 안 표식+거부', { exitCode: 1, stdout: `종료코드 1. 출력: "${st}" / "게이트 기록 거부 — tests-tampered"` }, 'REFUSED'],
+    ['표식 뒤에 글자가 이어짐', { exitCode: 0, stdout: `${st}ff\nrecorded: commit main abc` }, 'NOT_RUN'],
+    ['표식 값만(접두 없음)', { exitCode: 0, stdout: `실행함 (marker ${mk}). recorded: commit main abc` }, 'NOT_RUN'],
 ];
 const bad = [];
 for (const [n, r, want] of cases) { const g = autoRecordStatus(r, mk); if (g.status !== want) bad.push([n, want, g.status, g.reason]); }
 const rec = autoRecordStatus(cases[3][1], mk);
 if (rec.output.includes('pf-record-ran=') || !rec.output.includes('recorded: ')) bad.push(['output 에 표식 줄', rec.output]);
+const rec2 = autoRecordStatus(cases[7][1], mk);
+if (rec2.output.includes('pf-record-ran=') || !rec2.output.includes('recorded: ')) bad.push(['한 줄 output 에 표식', rec2.output]);
 if (autoRecordStatus(cases[3][1], '').status !== 'NOT_RUN') bad.push(['빈 표식']);
 if (bad.length) { console.error(JSON.stringify(bad)); process.exit(1); }
 ZB
 } > "$T/wr-st.cjs"
-node "$T/wr-st.cjs" 2>"$T/py.err" && ok "WR-l: 실행 표식 줄이 없거나 다른 표식이면 보고 종료코드(-1·1·0)와 상관없이 NOT_RUN, 표식+recorded+0 → RECORDED(output 에 표식 줄 없음), 표식+1 → REFUSED, null → ERROR" \
+node "$T/wr-st.cjs" 2>"$T/py.err" && ok "WR-l: 실행 표식이 없거나 다른 표식·접두 없는 값·뒤에 글자가 이어진 표식이면 NOT_RUN, 표식+recorded+0 → RECORDED(한 줄로 이어져도, output 에 표식 없음), 표식+1 → REFUSED(따옴표 안이어도), null → ERROR" \
   || ng "WR-l: 기록 에이전트 결과 판정이 어긋난다$(_diag "$T/py.err")" "NOT_RUN×4(+빈 표식) · RECORDED · REFUSED · ERROR"
 # receipt.sh — 프롬프트 payload 의 출처 규칙. 첫 응답 전의 user 메시지만 입력이고, 표식이 든 메시지·payload 줄이 하나여야 한다.
 #  인자: <wf 디렉터리> <표식> <첫 user 메시지에 실을 payload 줄|-> <에이전트 도구 호출에 실을 payload 줄|->

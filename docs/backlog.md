@@ -62,32 +62,6 @@ skills/preflight/lane-value-measure.py:245:    ap.add_argument('--root', default
 → 닫는 방법: 기본값을 `paths.projects_root()` 로 바꾸고, 전사 읽기를 `transcript.py` 를 거치게 한다.
 → 먼저 셀 지표: 위 첫 항목과 같다 — `CLAUDE_CONFIG_DIR` 를 쓰는 설치가 없으면 지금 값의 차이는 0 이다.
 
-### 기록 에이전트가 실행 표식을 줄 안에 섞으면 기록이 됐는데도 `NOT_RUN` 이 된다
-위치: `skills/preflight/adapters/claude-code/preflight.js` `autoRecordStatus`.
-
-워크플로 안 기록은 `pf-record-ran=<표식>` 이 **한 줄 전체**일 때만 실행으로 본다. 기록 에이전트가 출력을 `… / pf-record-ran=… / recorded: …` 처럼 한 줄로 이어 옮기면
-`receipt.sh` 는 영수증을 썼는데 워크플로 결과는 `NOT_RUN` 이고, 메인에게 다시 기록하라고 안내한다. 커밋 훅은 영수증을 보므로 막지는 않는다.
-
-```bash
-$ find ~/.claude/projects -path '*/workflows/wf_*/journal.jsonl' -newermt 2026-12-01 \
-    | xargs grep -h 'pf-record-ran=' | python3 -c '
-import json,re,sys
-n=own=0
-for l in sys.stdin:
-    for m in re.finditer(r"\"stdout\": \"((?:[^\"\\]|\\.)*)\"", json.dumps(json.loads(l), ensure_ascii=False)):
-        out = json.loads("\"" + m.group(1) + "\"")
-        if "pf-record-ran=" in out:
-            n += 1; own += any(x.strip().startswith("pf-record-ran=") and " " not in x.strip() for x in out.split("\n"))
-print(n, own, n - own)'
-426 413 13
-```
-
-- 2026-12-01 이후 기록 에이전트 출력 426건 중 13건이 표식을 한 줄로 내지 않았다.
-- 표식 줄을 한 줄 전체로 요구하는 것은 에이전트가 표식을 지어내지 못하게 하려는 것이다(지어낸 종료코드를 거부로 세지 않는다). 줄 안 어디서나 받으면 그 보호가 약해진다.
-
-→ 닫는 방법: 기록 에이전트에 stdout 을 고치지 말고 그대로 옮기라는 지시를 강화하거나, 판정을 에이전트 보고가 아니라 관측 로그의 `record` 이벤트(이번 분류의 runNonce)로 확인한다.
-→ 먼저 셀 지표: 위 명령의 세 번째 수(줄 안에 섞인 건수)를 주 단위로. 지시를 바꾼 뒤에도 0 이 아니면 로그 대조로 간다.
-
 ### 금지어 검사가 NUL 없는 비UTF-8 내용을 통과시킨다
 위치: `skills/preflight/deny-terms.sh` 추가 줄 검사 (`binary` 판정 바로 아래).
 
@@ -1447,6 +1421,29 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### 기록 에이전트가 실행 표식을 줄 안에 섞으면 기록이 됐는데도 `NOT_RUN` 이 된다 — 닫힘 (2026-12-11)
+`skills/preflight/adapters/claude-code/preflight.js` `autoRecordStatus` · 기록 프롬프트
+
+실측: 미실행으로 갈린 결과는 모두 표식이 있었다 — 에이전트가 출력을 `… / pf-record-ran=… / recorded: …` 처럼 한 줄로 잇거나 따옴표로 감쌌다.
+줄 전체 요구는 지어내기를 막지 않았다. 표식 값은 프롬프트에 있고, 막는 것은 `pf-record-ran=` 접두가 프롬프트에 없다는 점이다.
+→ 표식을 줄 안 어디서나 받되 앞뒤가 표식 글자가 아니어야 하고, `recorded: ` 도 공백·따옴표·`/` 뒤면 받는다. 프롬프트에 "출력만 원문 그대로" 한 줄을 더했다.
+→ 표식이 든 기록 에이전트 결과(2026-12-01 이후 journal, 중복 포함 500건)를 이전·이후 판정에 다시 넣으면 `NOT_RUN` 15 → 0, `RECORDED` 472 → 480, `REFUSED` 13 → 20 이다.
+→ 다시 볼 지표: 아래 명령의 세 번째 수는 줄 안에 섞인 건수다. 이제 판정에는 영향이 없고, 프롬프트 줄의 효과만 본다.
+
+```bash
+$ find ~/.claude/projects -path '*/workflows/wf_*/journal.jsonl' -newermt 2026-12-01 \
+    | xargs grep -h 'pf-record-ran=' | python3 -c '
+import json,re,sys
+n=own=0
+for l in sys.stdin:
+    for m in re.finditer(r"\"stdout\": \"((?:[^\"\\]|\\.)*)\"", json.dumps(json.loads(l), ensure_ascii=False)):
+        out = json.loads("\"" + m.group(1) + "\"")
+        if "pf-record-ran=" in out:
+            n += 1; own += any(x.strip().startswith("pf-record-ran=") and " " not in x.strip() for x in out.split("\n"))
+print(n, own, n - own)'
+426 413 13
+```
 
 ### `--body-file` 플래그 형식이 두 스크립트에서 다르고, 한쪽은 조용히 버린다 — 닫힘 (2026-12-04)
 `skills/preflight/pr-format-check.sh` · `classify.sh`
