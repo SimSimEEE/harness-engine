@@ -199,19 +199,27 @@ function autoRecordPlan(o) {
         `--lanes-sha256=${sha256} --transcripts-marker=${marker}`;
     return { marker, sha256, payload: `pf-record-lanes=${_b64Encode(bytes)}`, cmd };
 }
-// 기록 에이전트의 구조화 출력 → recorded. 성공은 receipt.sh 의 실행 표식 줄(`pf-record-ran=<표식>`,
-//  receipt.sh CONTRACT: record-ran-stamp)·종료코드 0·`recorded: ` 줄 셋 다다. 표식 줄이 없으면 에이전트가 명령을
+// 기록 에이전트의 구조화 출력 → recorded. 성공은 receipt.sh 의 실행 표식(`pf-record-ran=<표식>`,
+//  receipt.sh CONTRACT: record-ran-stamp)·종료코드 0·`recorded: ` 셋 다다. 표식이 없으면 에이전트가 명령을
 //  돌리지 않은 것이라 보고 종료코드와 상관없이 NOT_RUN 이다 — 지어낸 종료코드를 receipt.sh 의 거부(REFUSED)로 세지 않는다.
+//  표식은 줄 안 어디에 있어도 받는다(앞뒤가 표식 글자가 아니면). 에이전트가 출력을 한 줄로 이어 옮기거나 따옴표로 감싸는 일이
+//  있다(12-01~10 기록 426건 중 13건). 지어내기 방지는 줄 전체 요구가 아니라 `pf-record-ran=` 접두가 프롬프트에 없다는 데서 온다 —
+//  표식 값은 프롬프트에 있지만 접두는 receipt.sh 를 돌려야만 본다.
+const _STAMP_CH = 'A-Za-z0-9_:=-';
+function _hasToken(text, token) {
+    const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^${_STAMP_CH}])${esc}(?![${_STAMP_CH}])`).test(text);
+}
 function autoRecordStatus(r, marker) {
     if (!r || typeof r !== 'object' || !Number.isInteger(r.exitCode))
         return { status: 'ERROR', reason: '기록 에이전트가 결과를 내지 못했다 (사망·타임아웃·스키마 위반)', output: '' };
     const out = String(r.stdout ?? '') + (r.stderr ? `\n${r.stderr}` : '');
     const stamp = `pf-record-ran=${marker}`;
-    const ran = typeof marker === 'string' && marker !== '' && out.split('\n').some(l => l.trim() === stamp);
-    const output = out.split('\n').filter(l => l.trim() && l.trim() !== stamp).slice(-12).join('\n');
+    const ran = typeof marker === 'string' && marker !== '' && _hasToken(out, stamp);
+    const output = out.split('\n').map(l => l.split(stamp).join('')).filter(l => l.trim()).slice(-12).join('\n');
     if (!ran)
         return { status: 'NOT_RUN', reason: `기록 에이전트가 receipt.sh 를 실행하지 않았다 (실행 표식 없음 · 보고 종료코드 ${r.exitCode})`, output };
-    if (r.exitCode === 0 && /^recorded: /m.test(String(r.stdout ?? '')))
+    if (r.exitCode === 0 && /(?:^|[\s"'/])recorded: /m.test(String(r.stdout ?? '')))
         return { status: 'RECORDED', reason: 'receipt.sh record 통과 (via workflow)', output };
     if (r.exitCode !== 0)
         return { status: 'REFUSED', reason: `receipt.sh record 종료코드 ${r.exitCode}`, output };
@@ -1882,6 +1890,7 @@ if (recPlan.skip) {
     phase('Record');
     const r = await gateAgent(
         `아래 명령 **하나만** 글자 그대로 실행하고, 종료코드·stdout·stderr 를 **고치지 말고** 돌려줘라.\n` +
+            `stdout·stderr 필드에는 명령 출력만 줄바꿈까지 원문 그대로 넣어라 — 설명 문장·요약·따옴표를 섞지 마라.\n` +
             `다른 명령은 실행하지 마라. 실패해도 다시 시도하지 마라. 출력을 요약하거나 해석하지 마라.\n` +
             `이 명령은 게이트 판정 PASS 뒤의 고정된 기록 단계다 — 사용자가 부른 preflight 워크플로의 마지막 단계다.\n` +
             `아래 lane 결과가 이 워크플로의 실제 실행에서 왔는지는 receipt.sh 가 직접 검증한다 — 전사 표식으로 이 워크플로의 ` +
