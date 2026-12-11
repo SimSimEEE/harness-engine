@@ -83,29 +83,6 @@ HITS 1
 → 닫는 방법: 추가 줄을 엄격한 UTF-8 로 풀어 실패하면 `binary` 와 같이 막는다(새 `where` 를 둘지, `binary` 에 넣을지는 그때 정한다).
 → 먼저 셀 지표: 프로필이 붙은 레포의 추적 파일 중 UTF-8 로 풀리지 않는 파일 수 — 0이 아니면 막는 순간 정상 커밋이 막힌다.
 
-### PR 범위는 최종 차이만 봐서 중간 커밋에 넣었다 지운 줄을 못 본다
-위치: `skills/preflight/deny-terms.sh` 추가 줄 검사 (`diff <from> HEAD`).
-
-PR 모드는 `--from..HEAD` 의 최종 차이만 본다. 한 커밋에서 금지어 줄을 넣고 다음 커밋에서 지우면 차이에 남지 않아 `CLEAN` 이지만,
-머지 커밋으로 합치면 그 줄은 공개 이력에 그대로 남는다. 커밋 게이트를 거친 커밋이면 넣는 커밋에서 이미 막히므로,
-샐 수 있는 것은 게이트 밖에서 만든 커밋(우회 사유 커밋·리베이스로 다시 쓴 커밋·다른 사람의 커밋)이다.
-
-```bash
-$ # 위 임시 레포에서 이어서. 커밋은 한 호출에 하나씩.
-$ git commit -q -m base; B=$(git rev-parse HEAD); printf 'zorblat\n' > ../t.txt
-$ echo 'zorblat here' > a.txt; git add a.txt
-$ git commit -q -m 'add a'
-$ echo 'clean' > a.txt; git add a.txt
-$ git commit -q -m 'fix a'
-$ bash "$DT" . pr --terms ../t.txt --from "$B" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["status"],len(d["hits"]))'
-CLEAN 0
-$ git log -p "$B"..HEAD | grep -c '^+zorblat'
-1
-```
-
-→ 닫는 방법: PR 모드에서 범위의 커밋마다(`git log -p --text <from>..HEAD`) 추가 줄을 본다. 비용은 범위 커밋 수에 비례한다.
-→ 먼저 셀 지표: 프로필이 붙은 레포의 머지된 PR 중 커밋 게이트 기록이 없는 커밋이 든 PR 수 — 0이면 지금 구조로 충분하다.
-
 ### `all` 모드의 준비 단계 금지어 검사는 커밋 범위만 본다
 위치: `skills/preflight/classify.sh` `_deny_terms()`.
 
@@ -1421,6 +1398,15 @@ STRICT 정규식은 경로 해석에서 뺀다. 토큰화가 안 되는 줄(여�
 ---
 
 ## 닫힘
+
+### PR 범위는 최종 차이만 봐서 중간 커밋에 넣었다 지운 줄을 못 본다 — 닫힘 (2026-12-11)
+`skills/preflight/deny-terms.sh` · CONTRACT: deny-terms-pr-per-commit
+
+공개 레포는 커밋 이력 자체가 공개라, 최종 차이에 없는 줄도 머지하면 남는다. 먼저 셀 지표(게이트 기록 없는 커밋이 든 PR 수)를 기다리지 않고 닫았다 —
+동결 뒤에는 엔진을 고치지 않기로 해서, 새는 경로를 알고도 남겨 둘 수 없었다.
+→ PR 모드에서 범위의 머지 아닌 커밋마다(첫 부모 대비) 추가 줄·추가 경로를 본다. 새 where 는 `commit-line`·`commit-path`·`commit-binary`(sha7 포함)이고,
+최종 차이에서 이미 걸린 (파일, 목록 줄)은 다시 싣지 않는다. 나머지는 커밋·줄마다 실어, 이력을 다시 쓰기 전에 고칠 자리가 한 번에 보인다. 걸리면 그 커밋을 고치거나 합쳐 이력에서 없애야 한다(prepare 안내에 적었다).
+→ 비용: 이 레포의 최근 10개 PR 범위(머지 아닌 커밋 13개)에서 0.31초 → 0.91초.
 
 ### 기록 에이전트가 실행 표식을 줄 안에 섞으면 기록이 됐는데도 `NOT_RUN` 이 된다 — 닫힘 (2026-12-11)
 `skills/preflight/adapters/claude-code/preflight.js` `autoRecordStatus` · 기록 프롬프트

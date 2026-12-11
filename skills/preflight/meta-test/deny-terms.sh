@@ -96,6 +96,37 @@ cat "$DT/s0.json" "$DT/s1.json" "$DT/s2.json" > "$DT/s-all.json"
   && ok "DT2: 검사기 출력에 금지어 문자열이 없다(대소문자 무시 0건) · 목록을 못 읽으면 SCAN_ERROR(exit 0) · --terms 없으면 exit 2" \
   || ng "DT2: 누출 $(_dtleak "$DT/s-all.json")건 · 목록 없음 rc $_dt2rc $(_dtj "$DT/s3.json" 'd["status"]' $LINENO) · 사용법 rc $_dt2u" "0 · SCAN_ERROR 0 · 2"
 
+# DT2 pr 커밋별 — 한 커밋에서 넣고 다음 커밋에서 지운 줄·경로는 최종 차이에 없어도 commit-line·commit-path(sha7)로 걸린다.
+#  최종 차이에 남은 자리는 line 하나로만 싣는다(커밋별로 다시 싣지 않는다). 병합된 곁가지의 커밋도 본다.
+#  머지 커밋을 건너뛰는 것(--no-merges)은 이 단언으로 가려지지 않는다 — 같은 자리는 중복 제거로 접혀 결과가 같다.
+#  CONTRACT: deny-terms-pr-per-commit
+_dtrepo pc; _dtpcb=$(git -C "$DT/pc" rev-parse HEAD)
+printf 'zebracorp mid\n' > "$DT/pc/m.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: mid'; _dtpc1=$(git -C "$DT/pc" rev-parse --short=7 HEAD)
+printf 'clean\n' > "$DT/pc/m.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: tidy'
+printf 'again zebracorp\n' > "$DT/pc/m.txt"; printf 'x\000y\n' > "$DT/pc/b.dat"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: again'; _dtpc3=$(git -C "$DT/pc" rev-parse --short=7 HEAD)
+printf 'clean\n' > "$DT/pc/m.txt"; git -C "$DT/pc" rm -q "$DT/pc/b.dat"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: tidy again'
+mkdir -p "$DT/pc/퀵실버"; printf 'x\n' > "$DT/pc/퀵실버/f.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: dir'; _dtpc2=$(git -C "$DT/pc" rev-parse --short=7 HEAD)
+git -C "$DT/pc" rm -rq "$DT/pc/퀵실버"; git -C "$DT/pc" "$G" -qm 'chore: rm dir'
+printf 'zebracorp keep\n' > "$DT/pc/k.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: keep'
+git -C "$DT/pc" checkout -q -b side "$_dtpcb"; printf 'zebracorp side\n' > "$DT/pc/s.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: side'
+printf 'clean\n' > "$DT/pc/s.txt"; git -C "$DT/pc" add -A; git -C "$DT/pc" "$G" -qm 'chore: side tidy'
+git -C "$DT/pc" checkout -q main; git -C "$DT/pc" merge -q --no-edit side >/dev/null 2>&1
+"$DTX" "$DT/pc" pr --terms "$OVD/profiles/zebra/terms.txt" --from "$_dtpcb" > "$DT/pc.json" 2>"$DT/pc.err"
+#  커밋 sha 는 실행마다 달라 같은 파일 안 순서가 바뀐다 — 집합으로 비교한다(sorted). 출력 순서 자체는 같은 입력이면 같다.
+_dtpc=$(_dtj "$DT/pc.json" 'd["status"], sorted([(h["where"], h.get("commit"), h.get("file"), h.get("line"), h["term"]) for h in d["hits"] if h["where"] != "commit-msg"], key=repr)' $LINENO)
+_dtpcs=$(git -C "$DT/pc" rev-parse --short=7 side~1)
+_dtpcw=$(python3 -c 'import sys; a=sys.argv[1:]; print("HITS", sorted([("line", None, "k.txt", 1, 3), ("commit-path", a[1], "⟨4⟩/f.txt", None, 4), ("commit-binary", a[2], "b.dat", None, None), ("commit-line", a[0], "m.txt", 1, 3), ("commit-line", a[2], "m.txt", 1, 3), ("commit-line", a[3], "s.txt", 1, 3)], key=repr))' "$_dtpc1" "$_dtpc2" "$_dtpc3" "$_dtpcs")
+[ "$_dtpc" = "$_dtpcw" ] \
+  && [ "$(_dtleak "$DT/pc.json")" = 0 ] \
+  && ok "DT2: pr 는 범위의 커밋마다 본다 — 넣었다 지운 줄·경로·바이너리가 commit-line·commit-path·commit-binary(sha7)로 걸리고, 같은 파일·금지어가 두 커밋에 있으면 둘 다, 최종 차이에 남은 줄은 line 하나, 병합된 곁가지 커밋도 본다 · 출력에 금지어 없음" \
+  || ng "DT2: pr 커밋별 검사가 다르다 ($_dtpc)$(_diag "$DT/pc.err")" "line k.txt · commit-path $_dtpc2 · commit-binary $_dtpc3 · commit-line ${_dtpc1}·${_dtpc3}·${_dtpcs}"
+
+# DT2 pr 커밋별 상한 — 범위의 커밋이 상한을 넘으면 시간 초과를 기다리지 않고 SCAN_ERROR(막는 쪽)와 이유를 낸다
+DT_PER_COMMIT_CAP=3 "$DTX" "$DT/pc" pr --terms "$OVD/profiles/zebra/terms.txt" --from "$_dtpcb" > "$DT/pccap.json" 2>"$DT/pccap.err"
+_dtcap=$(_dtj "$DT/pccap.json" 'd["status"], "상한(3)" in d.get("reason", ""), d["hits"]' $LINENO)
+[ "$_dtcap" = "SCAN_ERROR True []" ] && ok "DT2: pr 커밋별 검사는 범위의 커밋이 상한을 넘으면 SCAN_ERROR 와 상한 사유를 낸다" \
+  || ng "DT2: 커밋 상한 처리가 다르다 ($_dtcap)$(_diag "$DT/pccap.err")" "SCAN_ERROR True []"
+
 # DT2 속성·인코딩 — `* -diff`·`*.txt binary` 속성이어도 내용을 본다(--text) · UTF-16LE 금지어 파일과 NUL 든 바이너리는 binary 로 막는다.
 # _dtattr <이름> <.gitattributes 내용|-> — 레포를 만들고 a.txt 에 금지어 줄을 스테이징해 검사한다. 출력은 $DT/<이름>.json
 _dtattr(){ _dtrepo "$1"; [ "$2" = - ] || { printf '%s\n' "$2" > "$DT/$1/.gitattributes"; git -C "$DT/$1" add -A; git -C "$DT/$1" "$G" -qm 'chore: attrs'; }
