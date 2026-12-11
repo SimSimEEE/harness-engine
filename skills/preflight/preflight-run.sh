@@ -14,7 +14,7 @@
 #     {"action":"recorded","via":"fast-path","repo","mode":"commit","selected":[],"summary":[…],"next":<커밋 명령 안내>}
 #     {"action":"precheck-failed","round","failed":[{lane,rule,summary,fix?,symbol?}],"findingIds","recurrence","priorFile","selected","summary","next"}
 #       PR·all 사전 검사(precheck_gate — 형식 검사기 blocking · 계획 QA 기록 0건) 또는 모든 mode 의 금지어 검사(프로필 deny-terms,
-#       끌 수 없다)에 걸렸다. 단축 경로 기록·워크플로·run-tests 를 내지 않는다.
+#       끌 수 없다)·QA 세션 점검(--qa-session 선언이 보관함에 없거나 만료)에 걸렸다. 단축 경로 기록·워크플로·run-tests 를 내지 않는다.
 #     {"action":"workflow","scriptPath":<preflight.js>,"args":{repo,mode,round,classificationScript,classificationSha256,
 #       prBodyFile?,priorFindings?},"selected":[lane…],"summary":[…]}
 #     PR 게이트가 커밋 게이트의 code-reviewer PASS 를 재사용하면 args.reviewReuse {nonce, forRunNonce, receipt} 가 더해진다(review_gate —
@@ -586,6 +586,8 @@ PY
 # 금지어 검사(deny-terms) — 분류의 denyTerms(프로필 deny-terms 조정의 결정론 검사)가 HITS·SCAN_ERROR 면 **모든 mode** 에서 precheck-failed 다.
 #  사전 검사 스위치(PF_PRECHECK·--no-precheck)의 대상이 아니다 — 끌 수 없다. 아홉째 인자 scope 가 deny 면(commit 모드) 이 검사만 한다.
 #  지적에는 위치(파일:줄·커밋 sha7·body·msg)와 목록 파일의 줄 번호만 싣는다 — 금지어도 줄 내용도 싣지 않는다. 로그에는 rule 이름만 남는다.
+# QA 세션 점검(qa-session) — 분류의 laneMeta['qa-runner'].sessions(--qa-session 선언마다 카테고리 규칙 qa_session 의 답)에
+#  OK 아닌 것이 있으면 **모든 mode** 에서 precheck-failed 다. 금지어처럼 스위치 대상이 아니다 — 선언이 켜고, 선언을 빼면 꺼진다.
 precheck_gate() {
     CHK="$P/pr-format-check.sh" PFRUN="$P/preflight-run.sh" CC_ADAPTER="$CC_ADAPTER" ENGVER="$(pf_engine_version)" python3 - "$@" <<'PY'
 import json, os, re, shlex, subprocess, sys, tempfile, time
@@ -641,14 +643,33 @@ if dt is not None and dt.get('status') != 'CLEAN':
                           'fix': '사유(목록 파일·범위·--body-file/--msg-file 경로)를 고친 뒤 다시 돌려라. 판정이 서지 않으면 막는다'})
         dt_ids = ['deny-terms:scan-error']
 
-ran, skipped, failed, errors = (['deny-terms'] if dt is not None else []), sorted(skip), list(dt_failed), []
+# (0') QA 세션 — --qa-session 으로 선언한 세션이 보관함에 없거나 만료면 막는다. 선언이 없으면 돌지 않는다.
+#  금지어처럼 스위치와 무관하다 — 선언 자체가 켜는 것이고, 끄려면 선언을 뺀다. 경로 외에 토큰 값은 여기 오지 않는다.
+_qm = lm.get('qa-runner') if isinstance(lm.get('qa-runner'), dict) else {}
+qs = [x for x in (_qm.get('sessions') or []) if isinstance(x, dict)]
+qs_ids = []
+_QS_SAY = {'MISSING': '보관함에 없다', 'EXPIRED': '만료됐다', 'ERROR': '점검하지 못했다',
+           'UNSUPPORTED': '이 카테고리에는 세션 점검 규칙이 없다'}
+for x in qs:
+    st = x.get('status')
+    if st == 'OK':
+        continue
+    who = f"{x.get('role')}" + (f":{x.get('site')}" if x.get('site') else '')
+    dt_failed.append({'lane': 'qa-session', 'rule': f"qa-session/{str(st).lower()}", 'symbol': '',
+                      'summary': f"QA 세션 {who} — {_QS_SAY.get(st, st)}" + (f" ({x.get('reason')})" if x.get('reason') else ''),
+                      'fix': x.get('fix') or ('사용자에게 그 역할·사업지 세션을 넣어 달라고 요청한 뒤 다시 돌려라. '
+                                             '재발급·다른 역할 토큰으로 대신하기는 하지 않는다. 세션이 필요 없는 QA 면 --qa-session 을 뺀다')})
+    qs_ids.append(f"qa-session:{str(st).lower()}#{who}")
+dt_ids = dt_ids + qs_ids
+
+ran, skipped, failed, errors = (['deny-terms'] if dt is not None else []) + (['qa-session'] if qs else []), sorted(skip), list(dt_failed), []
 adv_rules = set()
 
 if scope == 'deny' or os.environ.get('PF_PRECHECK', '1') == '0':
     if not failed:
         if scope != 'deny':
             log('skipped', [], ran, ['format', 'plan-qa'], reason='PF_PRECHECK=0')
-        elif dt is not None:
+        elif ran:
             log('pass', [], ran, [])
         sys.exit(0)
     if scope != 'deny':
@@ -705,7 +726,7 @@ if not failed:
 def fid(f):
     sym = re.sub(r'[^a-z0-9_$-]', '', f['symbol'].lower())
     return f"{f['lane']}:{f['rule']}" + (f'#{sym}' if sym else '')
-ids = list(dict.fromkeys(dt_ids + [fid(f) for f in failed if f['lane'] != 'deny-terms']))
+ids = list(dict.fromkeys(dt_ids + [fid(f) for f in failed if f['lane'] not in ('deny-terms', 'qa-session')]))
 try:
     prior = [k for k in json.load(open(priorf)) if isinstance(k, str) and k.find(':') > 0] if priorf else []
 except (OSError, ValueError, TypeError):
@@ -723,8 +744,8 @@ def seen(k):
     if lane == 'pr-quality':
         r = i.split('#')[0].split('@')[0]
         return r in fmt_rules and r not in adv_rules
-    if lane == 'deny-terms':
-        return 'deny-terms' in ran
+    if lane in ('deny-terms', 'qa-session'):
+        return lane in ran
     return 'plan-qa' in ran and k == 'requirements-tracer:qa-records-missing'
 cur = set(ids)
 gone = [k for k in prior if k not in cur]
@@ -757,7 +778,8 @@ except UnicodeEncodeError:
 sys.stdout.buffer.write(b + b'\n')
 PY
 }
-# 사전 검사는 단축 경로 기록·run-tests·workflow 보다 **먼저** 돈다. commit 모드는 금지어 검사(deny-terms)만, PR·all 은 셋 다다.
+# 사전 검사는 단축 경로 기록·run-tests·workflow 보다 **먼저** 돈다. commit 모드는 금지어 검사(deny-terms)와 선언된 QA 세션(qa-session)만,
+#  PR·all 은 넷 다다.
 #  금지어 검사는 PF_PRECHECK=0·--no-precheck 로 끌 수 없다(DECISIONS.md 「프로필 조정 deny-terms — 공개 레포 금지어 검사」).
 precheck_gate "$top" "$tmp/cls.json" "$mode" "$body" "$no_pre" "$round" "${prior:+$tmp/prior.json}" \
     "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' ${cls_args[@]+"${cls_args[@]}"} ${pre_args[@]+"${pre_args[@]}"})" \

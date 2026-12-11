@@ -14,6 +14,8 @@ PR·all 게이트 prepare 는 run-tests·workflow 행동을 내기 전에 두 �
 
 
 
+- 모든 mode 에서 도는 검사가 둘 더 있다 — 금지어(프로필 deny-terms)와 QA 세션(`--qa-session` 선언이 있을 때). 둘 다 스위치로 끌 수 없다.
+  QA 세션 지적 id 는 `qa-session:<status>#<역할>[:<사업지>]` 다.
 - 검사기를 돌리지 못하면 막지 않는다(같은 검사를 워크플로 lane 이 한다). 결과는 관측 로그에 `event: precheck`(outcome pass·failed·skipped, rules)로 남는다.
 - 금지어 검사(`deny-terms`, 프로필 조정)는 이 두 검사와 별개로 **모든 mode** 에서 먼저 본다 — 분류의 `denyTerms.status` 가 `HITS`·`SCAN_ERROR` 면
   `precheck-failed`(rule `deny-terms/hit`·`deny-terms/scan-error`, findingIds `deny-terms:hit#<where>:<파일|sha7>:<줄>:<목록 줄 번호>`·
