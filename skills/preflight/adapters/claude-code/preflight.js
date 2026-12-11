@@ -1580,6 +1580,14 @@ phase('Gate');
 rmPromise = runRemeasure().catch(() => { rmOut = null; });
 // ── QA: 체인끼리는 동시, 체인 안은 순차(runner 의 결과를 reviewer 가 심사한다). Gate 배치와 같은 시각에 시작한다.
 // 전역 phase('QA') 는 부르지 않는다 — Gate 와 동시에 돌므로 QA 에이전트가 phase: 'QA' 옵션을 직접 가진다.
+// 세션 파일 — args.qaSessionFile(메인이 직접 넘긴 것)이 먼저, 없으면 --qa-session 선언 중 첫 OK 경로다(분류 laneMeta.sessions).
+//  사전 검사가 OK 아닌 선언을 막으므로 여기 오는 선언은 모두 OK 다. 둘째부터는 역할별 경로로 함께 알린다 — 경로만, 값은 없다.
+const _qaDeclared = (laneMeta['qa-runner']?.sessions ?? []).filter(x => x?.status === 'OK' && typeof x.path === 'string');
+const _qaSessionFile = args?.qaSessionFile || _qaDeclared[0]?.path || '';
+const _qaSessionRoles = _qaDeclared.length > 1
+    ? `\n**선언된 세션이 ${_qaDeclared.length}개다 — 위 파일은 기본값일 뿐이다. 요청마다 그 경로를 부를 역할의 파일을 골라 쓰고, ` +
+      `보고의 시나리오마다 어느 역할로 불렀는지 적어라:** ${_qaDeclared.map(x => `${x.role}${x.site ? `:${x.site}` : ''}=\`${x.path}\``).join(' · ')}\n`
+    : '';
 // CONTRACT: qa-chain-alongside-gate
 const runQaChain = async chain => {
     const out = [];
@@ -1599,14 +1607,14 @@ const runQaChain = async chain => {
                 //! 세션 토큰은 **경로로만** 넘긴다 — 값이 프롬프트·워크플로 로그에 남지 않게 한다.
                 //!  이게 없으면 QA 는 주문 생성 경로를 못 타고, 실제로 서명키로 세션을 위조한 적이 있다.
                 //!  세션 헤더 이름·함께 보낼 서명 방식은 카테고리 규칙이다(qa_meta 의 sessionHeader·sessionNote).
-                (args?.qaSessionFile
-                    ? `\n**세션이 필요하면 \`${args.qaSessionFile}\` 의 첫 줄을 ` +
+                (_qaSessionFile
+                    ? `\n**세션이 필요하면 \`${_qaSessionFile}\` 의 첫 줄을 ` +
                       (laneMeta['qa-runner']?.sessionHeader
                           ? `\`${laneMeta['qa-runner'].sessionHeader}\` 헤더로 쓴다** `
                           : `세션 값으로 쓴다** (헤더 이름은 카테고리가 주지 않았다 — 레포 문서에서 확인하고 근거를 보고에 적어라) `) +
                       `(\`IDENT=$(head -1 <파일>)\`).${laneMeta['qa-runner']?.sessionNote ? ` ${laneMeta['qa-runner'].sessionNote}` : ''}\n` +
                       `**토큰 값을 보고서에 인용하지 마라.** 세션 만료 응답이면 재발급을 시도하지 말고 ` +
-                      `\`세션 만료 — 검증 불가\` 로 보고해라. 서명키로 세션을 직접 발급하는 것은 **금지**다.\n`
+                      `\`세션 만료 — 검증 불가\` 로 보고해라. 서명키로 세션을 직접 발급하는 것은 **금지**다.\n` + _qaSessionRoles
                     : '') +
                 `\n구조화 출력으로 보고해라. lane 에는 "${lane}" 을 넣어라.\n` +
                 `- ${MAPPING[lane] ?? 'blocking=true 는 커밋·머지를 막아야 하는 것만.'}`,

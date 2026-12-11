@@ -1703,3 +1703,17 @@ for k in ('implementer','change-planner','plan-reviewer'):
   (`pkill -f node` 나 PID 로 죽이는 것은 보지 않는다). 효과(실제 메모리 감소)는 재지 않았다 — 판정 정확도만 meta-test 로 검증했다.
   `eval`·`xargs`·`npm --prefix`·`yarn --cwd`·`pnpm --filter` 처럼 값을 받는 PM 옵션이 앞에 오는 형태는 알아보지 못해 통과한다.
 - **어디**: `hooks/jest-guard.sh`(모드·판정·로그 정본은 머리 주석), 등록 `settings.hooks.json`(PreToolUse·Bash·5초), 검증 meta-test `jest-guard.sh` JG1~JG13.
+
+## 2026-12-11
+
+### QA 세션 사전 점검 — 역할 선언(`--qa-session`)과 카테고리 규칙 `qa_session`
+
+- **무엇**: prepare 가 `--qa-session=<역할>[:<사업지>]` 선언마다 카테고리 규칙 `qa_session(ctx, role, site)` 를 불러
+  보관함의 세션 경로·만료를 묻는다. OK 아닌 답이 있으면 워크플로·테스트 전에 `precheck-failed` 로 막고, OK 경로는 qa-runner 의
+  세션 파일이 된다. 선언이 없으면 아무것도 하지 않는다(규칙이 있는 카테고리에는 안내만 싣는다).
+- **왜**: 세션 없이 QA 워크플로가 돌면 qa-runner 가 끝까지 가서 「세션 요청」으로 멈춘다 — 게이트 한 번이 통째로 버려진다.
+  엔진은 prepare 시점에 어떤 역할이 필요한지 모르므로 메인이 선언한다. 선언 없는 점검(경로가 이미 주어졌을 때 존재만 보기)은
+  이미 쓰이지 않는 실패 유형만 잡는다.
+- **경계**: 토큰 값은 엔진에 들어오지 않는다(규칙은 경로·만료만 답한다). 맞지 않는 세션(역할은 맞는데 권한 판정이 다르거나 다른 사업지)은
+  이 점검이 잡지 못한다 — 사업지 일치는 대상 사업지를 읽을 규칙이 따로 필요하다.
+- **어디에**: `classify.sh`(선언 파싱·규칙 호출) · `preflight-run.sh` precheck_gate(qa-session) · `preflight.js`(세션 파일 선택) · meta-test CH-g2.

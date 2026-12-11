@@ -133,6 +133,11 @@ $P/preflight-run.sh prepare <repo> commit|pr|all [--qa] [--review] [--body-file=
 
 `--qa` 는 dev 배포가 **실제로 끝난 뒤에만** 붙인다.
 
+`--qa-session=<역할>[:<사업지>]` 는 QA 가 쓸 세션을 선언한다(`--qa` 와 함께만, 여럿 가능). 카테고리 규칙 `qa_session` 이 보관함에서
+경로를 찾아 분류의 `laneMeta['qa-runner'].sessions` 에 싣고, 첫 OK 경로가 qa-runner 의 세션 파일이 된다(`args.qaSessionFile` 을 직접 넘기면 그쪽이 먼저).
+없거나 만료면 prepare 가 워크플로·테스트를 띄우기 전에 `precheck-failed`(`qa-session/missing`·`expired`·`error`·`unsupported`)로 막는다 —
+`fix` 대로 사용자에게 세션을 요청하고 다시 돌린다. 선언을 빼면 점검도 빠진다(`PF_PRECHECK` 와 무관).
+
 `--review` 는 `code-reviewer` 를 부른다. **커밋마다 돌지 않는다** — 리뷰의 기본 자리는 PR
 게이트이고, 거기서는 플래그 없이도 돈다. 커밋 게이트에서는 리뷰를 받고 싶은 커밋에만 붙인다.
 

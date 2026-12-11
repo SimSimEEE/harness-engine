@@ -7438,6 +7438,18 @@ def qa_meta(ctx):
     return {'devBaseUrl': 'http://fh-qa.invalid/base', 'fhQaKey': 'fh-qa-value'}
 
 
+def qa_session(ctx, role, site):
+    if role == 'okrole':
+        return {'status': 'OK', 'path': f"/fh-qa/okrole-{site or 'all'}.jwt"}
+    if role == 'oldrole':
+        return {'status': 'EXPIRED', 'fix': 'fh-put-hint'}
+    if role == 'boom':
+        raise RuntimeError('fh-boom')
+    if role == 'relrole':
+        return {'status': 'OK', 'path': 'relative.jwt'}
+    return {'status': 'MISSING', 'fix': 'fh-put-hint'}
+
+
 QA_HINT = {'commit': 'fh-qa-hint-commit', 'pr': 'fh-qa-hint-pr'}
 
 
@@ -7590,6 +7602,39 @@ _chg=$(fhj "$FH/g-bare.json" '"qa-runner" in d["selected"], [k for k in ("devBas
 [ "$_chg" = "True []" ] \
   && ok "CH-g: qa_meta·vault_link 가 없으면 QA 는 돌되 devBaseUrl·repoNote 를 싣지 않는다" \
   || ng "CH-g: 규칙 없는 카테고리의 QA 메타가 어긋난다 ($_chg)" "True []"
+
+# CH-g2 qa_session — --qa-session 선언마다 규칙의 답이 laneMeta sessions 에 실린다. 규칙 없는 카테고리는 UNSUPPORTED,
+#  예외·모양 틀린 답은 ERROR 다. 선언 없이 --qa 면 규칙이 있는 카테고리에만 안내(sessionHint)가 실린다. --qa 없는 선언·형식 틀린 선언은 exit 2.
+for _k in hooks bare; do fhrepo "$FH/s-$_k" "$_k"; printf 'module.exports = 9;\n' > "$FH/s-$_k/x.js"; git -C "$FH/s-$_k" add -A; done
+fhcl "$FH/s-hooks" commit --qa --qa-session=okrole:S1 --qa-session=nope --qa-session=oldrole:S2 --qa-session=boom --qa-session=relrole
+_chs=$(fhj "$FH/s-hooks.json" '[(x["role"], x["site"], x["status"], x.get("path"), x.get("fix"), "fh-boom" in x.get("reason", "") or "절대경로" in x.get("reason", "")) for x in d["laneMeta"]["qa-runner"]["sessions"]], d["laneMeta"]["qa-reviewer"]["sessions"] == d["laneMeta"]["qa-runner"]["sessions"], "sessionHint" in d["laneMeta"]["qa-runner"]' $LINENO)
+_chsw="[('okrole', 'S1', 'OK', '/fh-qa/okrole-S1.jwt', None, False), ('nope', None, 'MISSING', None, 'fh-put-hint', False), ('oldrole', 'S2', 'EXPIRED', None, 'fh-put-hint', False), ('boom', None, 'ERROR', None, None, True), ('relrole', None, 'ERROR', None, None, True)] True False"
+[ "$_chs" = "$_chsw" ] \
+  && ok "CH-g2: --qa-session 선언마다 qa_session 답(OK 경로·MISSING·EXPIRED·예외와 상대경로는 ERROR)이 선언 순서대로 두 QA lane 메타에 실린다" \
+  || ng "CH-g2: 세션 선언 메타가 다르다 ($_chs)$(_diag "$T/fh-cl.err")" "$_chsw"
+fhcl "$FH/s-bare" commit --qa --qa-session=okrole; _chs1=$(fhj "$FH/s-bare.json" '[(x["status"], x["reason"].startswith("category-not-applicable")) for x in d["laneMeta"]["qa-runner"]["sessions"]]' $LINENO)
+fhcl "$FH/s-hooks" commit --qa; _chs2=$(fhj "$FH/s-hooks.json" '"sessions" in d["laneMeta"]["qa-runner"], "--qa-session" in d["laneMeta"]["qa-runner"].get("sessionHint", "")' $LINENO)
+fhcl "$FH/s-bare" commit --qa; _chs3=$(fhj "$FH/s-bare.json" '[k for k in ("sessions", "sessionHint") if k in d["laneMeta"]["qa-runner"]]' $LINENO)
+git -C "$FH/s-bare" -c core.hooksPath=/dev/null "$G" -qm s; printf '# 문서\n' > "$FH/s-bare/n.md"; git -C "$FH/s-bare" add -A
+fhcl "$FH/s-bare" commit --qa --qa-session=okrole; _chs6=$(fhj "$FH/s-bare.json" 'd["notSelected"].get("qa-runner", "").startswith("qa-skipped-no-behavior-change"), "--qa-session 선언은 점검하지 않았다" in d["notSelected"].get("qa-runner", "")' $LINENO)
+fhcl "$FH/s-hooks" commit --qa-session=okrole; _chs4=$?; _chs4e=$(grep -c -- "--qa 와 함께만" "$T/fh-cl.err")
+fhcl "$FH/s-hooks" commit --qa --qa-session=ok/role; _chs5=$?; _chs5e=$(grep -c -- "<역할>\[:<사업지>\]" "$T/fh-cl.err")
+[ "$_chs1" = "[('UNSUPPORTED', True)]" ] && [ "$_chs2" = "False True" ] && [ "$_chs3" = "[]" ] && [ "$_chs6" = "True True" ] && [ "$_chs4" = 2 ] && [ "$_chs4e" = 1 ] && [ "$_chs5" = 2 ] && [ "$_chs5e" = 1 ] \
+  && ok "CH-g2: 규칙 없는 카테고리의 선언은 UNSUPPORTED · 선언 없는 --qa 는 규칙 있는 카테고리에만 안내 · QA 가 빠지면 선언을 점검하지 않았다고 사유에 남긴다 · --qa 없는 선언과 형식 틀린 선언은 exit 2" \
+  || ng "CH-g2: 세션 선언 경계가 다르다 ($_chs1 | $_chs2 | $_chs3 | $_chs6 | rc $_chs4/$_chs4e | rc $_chs5/$_chs5e)" "[('UNSUPPORTED', True)] | False True | [] | True True | rc 2/1 | rc 2/1"
+# prepare 사전 검사 — OK 아닌 선언이 있으면 commit 모드에서도 워크플로·테스트 전에 precheck-failed(끌 수 없다), 모두 OK 면 지나간다.
+_fhprep(){ local o="$1"; shift; rm -f "$FH/$o.log"; mkdir -p "$FH/tmp"
+  env PF_OVERLAY_DIR="$FHO" PF_LOG="$FH/$o.log" TMPDIR="$FH/tmp" "$@" > "$FH/$o.json" 2>"$FH/$o.err"; echo $?; }
+_chp1=$(_fhprep sp1 PF_PRECHECK=0 bash "$FHE/preflight-run.sh" prepare "$FH/s-hooks" commit --qa --qa-session=okrole:S1 --qa-session=nope --qa-session=oldrole:S2)
+_chp1q=$(fhj "$FH/sp1.json" 'd["action"], [(f["lane"], f["rule"], f.get("fix")) for f in d["failed"]], d["findingIds"], "--qa-session=nope" in d["next"]' $LINENO)
+_chp1l=$(python3 -c 'import json,sys; print([(x["outcome"], x["checks"], x["rules"]) for x in map(json.loads, open(sys.argv[1])) if x.get("event") == "precheck"])' "$FH/sp1.log" 2>&1)
+_chp2=$(_fhprep sp2 bash "$FHE/preflight-run.sh" prepare "$FH/s-hooks" commit --qa --qa-session=okrole:S1)
+_chp2q=$(fhj "$FH/sp2.json" 'd["action"] != "precheck-failed"' $LINENO)
+_chp2l=$(python3 -c 'import json,sys; print([(x["outcome"], x["checks"]) for x in map(json.loads, open(sys.argv[1])) if x.get("event") == "precheck"])' "$FH/sp2.log" 2>&1)
+_chpw="0 precheck-failed [('qa-session', 'qa-session/missing', 'fh-put-hint'), ('qa-session', 'qa-session/expired', 'fh-put-hint')] ['qa-session:missing#nope', 'qa-session:expired#oldrole:S2'] True [('failed', ['qa-session'], ['qa-session:qa-session/missing', 'qa-session:qa-session/expired'])]"
+[ "$_chp1 $_chp1q $_chp1l" = "$_chpw" ] && [ "$_chp2 $_chp2q $_chp2l" = "0 True [('pass', ['qa-session'])]" ] \
+  && ok "CH-g2: prepare 가 없거나 만료된 세션 선언을 PF_PRECHECK=0 이어도 precheck-failed(qa-session/missing·expired, 규칙의 fix, next 에 선언 유지)로 막고, 모두 OK 면 통과로 남기고 지나간다" \
+  || ng "CH-g2: 세션 사전 검사가 다르다 ($_chp1 $_chp1q $_chp1l | $_chp2 $_chp2q $_chp2l)$(_diag "$FH/sp1.err")" "$_chpw | 0 True [('pass', ['qa-session'])]"
 
 # CH-h QA_HINT — --qa 없이 코드가 바뀐 분류의 qa 사유. 커밋 게이트·PR 게이트가 각자의 키를 쓴다.
 for _k in hooks bare; do fhrepo "$FH/h-$_k" "$_k"; printf 'module.exports = 3;\n' > "$FH/h-$_k/x.js"; git -C "$FH/h-$_k" add -A

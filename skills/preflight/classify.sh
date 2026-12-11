@@ -5,7 +5,7 @@
 # 특히 "공개 타입 표면"(@types/tsconfig.build.json 의 include 가 전이적으로 닿는 소스)은
 # import 그래프로 정확히 **계산되는** 값이지 추론할 값이 아니다.
 #
-# usage: classify.sh <dir> [commit|pr|all] [--qa] [--review] [--body-file=<PR 본문 초안>] [--msg-file=<커밋 메시지 초안>]
+# usage: classify.sh <dir> [commit|pr|all] [--qa [--qa-session=<역할>[:<사업지>]]…] [--review] [--body-file=<PR 본문 초안>] [--msg-file=<커밋 메시지 초안>]
 #   stdout : 분류 JSON
 #   또한 <gitdir>/claude-preflight.classify.json 에 같은 내용을 쓴다 (receipt 가 자동으로 읽는다).
 #   쓰기를 마치면 쓴 바이트(stdout 과 같다)의 sha256 을 stderr 에 `classify-sha256: <hex>` 한 줄로 낸다 —
@@ -23,13 +23,20 @@
 #   판단이 안 서면 **true 로 기울인다** — lane 을 덜 도는 쪽이 아니라 더 도는 쪽이 안전하다.
 set -uo pipefail
 
-dir="${1:-$PWD}"; mode="${2:-commit}"; qa=0; review=0; body_file=''; msg_file=''; cat_of=''
+dir="${1:-$PWD}"; mode="${2:-commit}"; qa=0; review=0; body_file=''; msg_file=''; cat_of=''; qa_sessions=''
 for _flag in "${@:3}"; do
     case "$_flag" in
         # 조회 전용 — 어느 모드의 스냅숏으로 소속을 판정할지. 분류 모드에서는 받지 않는다(아래).
         --of=commit|--of=pr) cat_of="${_flag#--of=}" ;;
         --qa) qa=1 ;;
         --review) review=1 ;;
+        # QA 가 쓸 세션의 역할·사업지 선언(여럿 가능). 카테고리 규칙 qa_session 이 보관함에서 경로를 찾고,
+        #  없거나 만료면 prepare 가 워크플로를 띄우기 전에 막는다(precheck qa-session). 값(토큰)은 다루지 않는다.
+        --qa-session=?*)
+            _qs="${_flag#--qa-session=}"
+            [[ "$_qs" =~ ^[A-Za-z0-9_]+(:[A-Za-z0-9_]+)?$ ]] \
+                || { echo "--qa-session 은 <역할>[:<사업지>] 이다(영숫자·_): '$_qs'" >&2; exit 2; }
+            qa_sessions="${qa_sessions:+$qa_sessions$'\n'}$_qs" ;;
         # PR 본문만 고친 라운드도 라운드다 — 본문 초안을 받아야 집계에 보인다 (round 이벤트 전용).
         --body-file=?*) body_file="${_flag#--body-file=}" ;;
         # 커밋 메시지 초안 — 사실 주장 검사(claimCheck)만 읽는다. PR 모드는 커밋에서 직접 읽는다.
@@ -37,10 +44,12 @@ for _flag in "${@:3}"; do
         # 빈 인자도 거부한다. 인자가 2개면 이 루프는 돌지 않으므로, 빈 문자열이 오는 것은
         # 호출자가 `commit "$MAYBE_REVIEW"` 처럼 **미설정 변수를 넘긴** 경우뿐이다 — 조용히
         # 봐주면 리뷰를 붙였다고 믿는데 안 도는, 이 플래그의 최악 실패 모드가 그대로 산다.
-        *) echo "알 수 없는 플래그: '$_flag' (쓸 수 있는 것: --qa, --review, --body-file=<경로>, --msg-file=<경로>)" >&2; exit 2 ;;
+        *) echo "알 수 없는 플래그: '$_flag' (쓸 수 있는 것: --qa, --qa-session=<역할>[:<사업지>], --review, --body-file=<경로>, --msg-file=<경로>)" >&2; exit 2 ;;
     esac
 done
 case "$mode" in commit|pr|all|category) ;; *) echo "mode 는 commit|pr|all|category 이다: $mode" >&2; exit 2 ;; esac
+# 세션 선언은 QA 를 돌릴 때만 뜻이 있다 — --qa 없이 붙으면 점검했다고 믿는데 QA 가 안 도는 것이라 거부한다.
+[ -n "$qa_sessions" ] && [ "$qa" != 1 ] && { echo "--qa-session 은 --qa 와 함께만 쓴다" >&2; exit 2; }
 if [ "$mode" = category ]; then
     # 조회는 --of 하나만 받는다(한 번). 분류 플래그(--qa 등)는 lane 선택의 입력이라 조회와 무관하다.
     [ $# -le 3 ] && { [ $# -le 2 ] || [ -n "$cat_of" ]; } || { echo "category 조회는 --of=commit|pr 하나만 받는다: ${*:3}" >&2; exit 2; }
@@ -57,7 +66,7 @@ out="$gitdir/claude-preflight.classify.json"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" GITDIR="$gitdir" ENGINE_VER="$(pf_engine_version)" OVERLAY="$(pf_overlay_dir)" \
-PF_BRANCH="$(pf_branch "$dir")" DIR="$dir" MODE="$mode" CAT_ONLY="$cat_only" QA="$qa" REVIEW="$review" OUT="$out" BODY_FILE="$body_file" MSG_FILE="$msg_file" CC_ADAPTER="$CC_ADAPTER" python3 - <<'PY'
+PF_BRANCH="$(pf_branch "$dir")" DIR="$dir" MODE="$mode" CAT_ONLY="$cat_only" QA="$qa" QA_SESSIONS="$qa_sessions" REVIEW="$review" OUT="$out" BODY_FILE="$body_file" MSG_FILE="$msg_file" CC_ADAPTER="$CC_ADAPTER" python3 - <<'PY'
 import ast, json, os, posixpath, re, shlex, subprocess, sys, time
 from pathlib import Path
 
@@ -172,7 +181,9 @@ def _vgit(vd, *a, timeout=30):
 # 그 밖의 규칙은 전부 선택 사항이고, 소속 카테고리에 없으면 엔진이 "카테고리 비해당" 사유로 남긴다:
 #   vault_docs(ctx, files) · ALL_MODE_FORCED · DEP_KEY_EXTRA · convention(ctx, lane) · vault_link(ctx) ·
 #   VAULT_SYNC · qa_meta(ctx) · QA_HINT{'commit','pr'} · suites(ctx, changed) · vault_dir_fallback(ctx) ·
-#   SECRET_SCAN('auto'|'always', 없으면 'always') · SECRET_SENSITIVE_EXTRA(민감 경로 glob 튜플 — secret-scan.sh 가 읽는다)
+#   SECRET_SCAN('auto'|'always', 없으면 'always') · SECRET_SENSITIVE_EXTRA(민감 경로 glob 튜플 — secret-scan.sh 가 읽는다) ·
+#   qa_session(ctx, role, site) → {'status': 'OK'|'MISSING'|'EXPIRED'|'ERROR', 'path'(OK 면 절대경로), 'reason'?, 'fix'?}
+#     (--qa-session 선언마다 부른다. 토큰 파일을 열지 않고 경로·만료만 답한다 — 값은 엔진에 들어오지 않는다)
 # 절차 요구는 categories/<이름>/procedures.json 이다 — 조회(category 모드)가 낸다.
 # 이 판정은 category 모드(조회)와 분류가 **같은 코드**로 내린다 — 두 곳에서 갈리지 않게.
 # 카테고리 루트는 둘일 수 있다: 엔진의 categories/ 와 오버레이의 categories/(lib.sh pf_overlay_dir).
@@ -1236,7 +1247,9 @@ if QA and not _qa_prod:
                 else '배포 산출물이 주석·포맷만 바뀌었다')
 if QA and _qa_skip:
     notSelected['qa-runner'] = notSelected['qa-reviewer'] = (
-        f'qa-skipped-no-behavior-change — {_qa_skip}.')
+        f'qa-skipped-no-behavior-change — {_qa_skip}.'
+        # 선언했는데 점검이 빠진 것을 사유에 남긴다 — QA 가 안 도니 세션도 필요 없지만, 조용히 빠지면 점검했다고 믿는다.
+        + (' --qa-session 선언은 점검하지 않았다(QA 가 돌지 않는다).' if os.environ.get('QA_SESSIONS') else ''))
 elif QA:
     sequential.append(['qa-runner', 'qa-reviewer'])
     # 빈 목록을 주면 워크플로가 "파일이 아니라 메타를 본다" 로 안내해 탐색을 유발한다.
@@ -1248,6 +1261,31 @@ elif QA:
     # 배포 엔드포인트(devBaseUrl)는 카테고리 규칙이다 — dev 배포가 있는 카테고리만 준다.
     if _rule('qa_meta'):
         _t.update(_rule('qa_meta')(ctx))
+    # 세션 선언(--qa-session) — 카테고리 규칙이 보관함에서 경로를 찾는다. 판정(막기)은 prepare 의 사전 검사가 한다.
+    #  규칙이 없는 카테고리에 선언하면 UNSUPPORTED 다 — 선언했는데 점검이 조용히 빠지면 점검했다고 믿는다.
+    _qs_decl = [x for x in os.environ.get('QA_SESSIONS', '').split('\n') if x]
+    if _qs_decl:
+        _qs_rule, _ss = _rule('qa_session'), []
+        for _d in _qs_decl:
+            _role, _, _site = _d.partition(':')
+            if not _qs_rule:
+                _r = {'status': 'UNSUPPORTED', 'reason': _na('QA 세션 점검(qa_session)')}
+            else:
+                try:
+                    _r = _qs_rule(ctx, _role, _site or None)
+                    _r = dict(_r) if isinstance(_r, dict) else {'status': 'ERROR', 'reason': '규칙이 dict 를 내지 않았다'}
+                except Exception as e:
+                    _r = {'status': 'ERROR', 'reason': f'규칙 실행 실패: {e}'}
+                if _r.get('status') not in ('OK', 'MISSING', 'EXPIRED', 'ERROR'):
+                    _r = {'status': 'ERROR', 'reason': f"규칙이 알 수 없는 status 를 냈다: {str(_r.get('status'))[:40]}"}
+                elif _r['status'] == 'OK' and not (isinstance(_r.get('path'), str) and os.path.isabs(_r['path'])):
+                    _r = {'status': 'ERROR', 'reason': '규칙이 OK 인데 절대경로(path)를 내지 않았다'}
+            _ss.append({'role': _role, 'site': _site or None,
+                        **{k: str(_r[k])[:300] for k in ('status', 'path', 'reason', 'fix') if _r.get(k)}})
+        _t['sessions'] = _ss
+    elif _rule('qa_session'):
+        _t['sessionHint'] = ('세션이 필요한 QA 면 --qa-session=<역할>[:<사업지>] 로 선언해라 — '
+                             '워크플로를 띄우기 전에 보관함에 있는지·만료됐는지 본다')
     if linked:
         _t['repoNote'] = vlink.get('note')   # 레포가 무엇을 하는 곳인지 — 코드에서 재구성하지 않는다
     # 결속된 계획이 QA 로 닫으라고 한 항목. 실행자는 시나리오마다 이 참조를 달고, 심사자는 빠진 것을 본다.
