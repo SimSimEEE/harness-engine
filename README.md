@@ -74,6 +74,8 @@ git clone https://github.com/SimSimEEE/harness-engine.git ~/dev/harness-engine
 - `/plan` — 작업 전에 약속(claim)을 계획으로 만들고 리뷰·승인을 받아 브랜치에 결속한다(`skills/plan/SKILL.md`).
 - `/harness-profile` — 처음 보는 레포에 프로필을 만든다: 현황 점검 → 이력 실측 → 규칙 후보 4축 표 → 사용자가 승인한 것만 기록.
 - `skills/preflight/category.sh <레포>` — 레포의 카테고리·근거 신호·절차 요구 조회(읽기 전용).
+- [`docs/troubleshooting.md`](docs/troubleshooting.md) — 훅 거부·분류 exit·기록 거부·사전 검사 실패를 증상 → 원인 → 조치로 찾는다.
+- [`examples/overlay-minimal/`](examples/overlay-minimal/) — 엔진이 받아들이는 가장 작은 오버레이(카테고리 1 · 규칙 1 · 프로필 1)와 거는 법.
 - `eval/trigger.sh` — 스킬 description 이 불러야 할 요청에서 불리는지 잰다. 케이스 파일은 `TRIGGER_CASES_DIR`(기본 `eval/triggers/`).
 
 ## 검증
