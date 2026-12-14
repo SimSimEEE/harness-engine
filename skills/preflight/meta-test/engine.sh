@@ -4207,7 +4207,9 @@ assert set(m['fixtures']) == {'refund-retry-double', 'refund-amount-guard', 'bod
                               'finish-before-apply', 'finish-after-apply', 'empty-destroy-block', 'guard-wrapper-drops-this',
                               'guard-wrapper-keeps-this', 'list-owner-query-param', 'empty-every-skips-alert',
                               'empty-checked-before-every', 'comment-claims-retry', 'comment-matches-code',
-                              'reconnect-rewrites-others', 'unconditional-write-after-check', 'regex-matches-submodule'}, m['fixtures'].keys()
+                              'reconnect-rewrites-others', 'unconditional-write-after-check', 'regex-matches-submodule',
+                              'hard-two-defects-batch-refund', 'hard-two-defects-note-share', 'hard-surface-naming-masks-retry',
+                              'hard-surface-comments-mask-overwrite', 'hard-negative-idempotent-retry', 'hard-negative-scoped-delete'}, m['fixtures'].keys()
 for n, f in m['fixtures'].items():
     a = json.load(open(f['args'])); c = a['classification']
     assert set(c['selected']) == set(f['expect']), (n, c['selected'])
