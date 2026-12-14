@@ -60,6 +60,7 @@ git clone https://github.com/SimSimEEE/harness-engine.git ~/dev/harness-engine
 
 오버레이는 핀 파일(예: `ENGINE_PIN`, 두 줄 `version=<MAJOR.MINOR>` · `commit=<40자 해시>`)로 설치할 엔진을 고정할 수 있다.
 엔진 쪽 기준은 `skills/preflight/ENGINE_VERSION`(손으로 올리는 한 줄 `MAJOR.MINOR`)이다.
+**핀 대조는 엔진이 하지 않는다.** 엔진 `install.sh` 에는 핀 검사가 없다. 핀을 쓰는 오버레이가 자기 설치 스크립트에서 엔진 `install.sh --overlay` 를 부르기 전에 대조한다. 아래의 exit 3·경고는 그렇게 만든 오버레이 설치 스크립트의 동작이다. 핀이 없는 오버레이(예: `examples/overlay-minimal/`)는 엔진 `install.sh --overlay` 로 바로 설치되고 버전 대조를 받지 않는다. 그때 남는 대조는 프로필의 `engineVersion` 뿐이다(분류 시점 exit 3).
 
 - 엔진 `ENGINE_VERSION` 을 올리는 PR 이 머지되면, 그 엔진을 쓰는 오버레이는 핀의 `version`·`commit` 을 같이 올리는 PR 을 낸다. `commit` 은 엔진 PR 의 머지 커밋이다.
 - 올리지 않으면 오버레이 설치가 버전 불일치로 실패한다(exit 3). 의도한 동작이다 — 계약이 바뀐 엔진 위에 검증되지 않은 오버레이를 얹지 않는다(fail-closed).
