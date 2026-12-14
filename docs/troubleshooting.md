@@ -137,7 +137,18 @@ PASS 일 때 워크플로의 기록 에이전트가 `receipt.sh record` 를 돌�
 - 일반 실패 — `tail` 의 로그를 보고 고친 뒤 다시 `prepare`.
 - **`plan-test-not-run`** (`preflight-run.sh:287`) — "<ref>: 계획이 지목한 테스트가 실행되지 않았다 — <근거>". 테스트는 통과했지만 승인된 계획이 지목한 테스트가 실행 목록에 없다. `tail` 에 "그 파일에서 실행된 이름(일부)" 이 나온다. 조치: 테스트를 추가하거나 이름을 계획과 맞춘다. 계획의 test 를 고치면 재승인(`plan.sh approve`)이 필요하다.
 
-## 7. 로그로 확인
+## 7. 환경 — 게이트가 기대와 다르게 돈다
+
+- **새로 더한 규칙이 게이트에 안 걸린다** (메시지 없음 — 오버레이 레포 자신을 커밋할 때)
+  - 원인: 게이트는 체크아웃이 아니라 **설치된 오버레이**(`config.json` 의 `overlayDir`, 환경변수 `PF_OVERLAY_DIR` 가 설정돼 있으면 그 값)에서 `categories/` 를 읽는다(`skills/preflight/lib.sh:93-111` `pf_overlay_dir`). 커밋하려는 체크아웃의 새 규칙은 설치본에 없으므로 그 규칙 없이 분류된다.
+  - 조치: 분류·기록을 부르는 명령마다 같은 값을 준다 — `PF_OVERLAY_DIR=<오버레이 체크아웃 절대경로>` 를 `classify.sh`·`category.sh`·`preflight-fast.sh`·`preflight-run.sh prepare`(내부에서 `classify.sh` 를 부른다, `preflight-run.sh:67`)와 메인이 직접 하는 `receipt.sh record` 앞에 붙인다. record 도 `classify.sh <레포> category` 를 다시 돌리고(`receipt.sh:505`) 카테고리 루트를 `pf_category_roots` 로 읽는다(`receipt.sh:123`) — 분류 때와 다른 오버레이를 보면 `category-mismatch`·`category-unresolved` 로 거부될 수 있다.
+  - 필요 없는 명령: `receipt.sh verify` 와 그것을 부르는 `hooks/preflight-gate.sh` 는 오버레이를 읽지 않는다(기록의 브랜치·HEAD·인덱스 트리만 대조 — `receipt.sh:1733-1837`). 커밋 명령 자체에는 환경변수를 붙이지 않는다.
+  - 확인: `PF_OVERLAY_DIR=<경로> skills/preflight/category.sh <레포>` 로 카테고리·`procedures` 가 기대대로 나오는지, 분류 JSON 의 `laneMeta` 에 새 규칙의 값이 실렸는지 본다. 값을 빈 문자열로 주면(`PF_OVERLAY_DIR=`) 오버레이 없음이다.
+- **"데이터 스크립트 폴더가 없다: <경로>"** — `skills/preflight/adapters/claude-code/cls-data-script.py:47` (`cls-data-script: … — args 를 만들지 않는다`, exit 1)
+  - 원인: `PF_CLS_DIR` 이 존재하지 않는 경로다. 엔진이 폴더를 만들어 주지 않는다(`os.path.isdir` 검사). `PF_CLS_DIR` 은 `prepare`(`preflight-run.sh:889`)와 `gate-args`(`preflight-run.sh:476`)가 쓴다.
+  - 조치: 폴더를 먼저 만든다(`mkdir -p`). 대상 레포 작업 트리 안이면 같은 스크립트가 "데이터 스크립트 폴더 … 가 대상 레포 작업 트리(…) 안이다"(`:50`)로 거부하므로 gitdir 이나 scratchpad 같은 작업 트리 밖을 준다. 안 주면 기본값은 대상 레포 gitdir 이다.
+
+## 8. 로그로 확인
 
 - 관측 로그: 기본 `~/.claude/preflight-log.jsonl`, `PF_LOG` 로 경로를 바꾼다(`skills/preflight/reference/observability.md`). `denied`·`bypassed`·`hook-unavailable`·`record refused` 가 이벤트 이름이다.
 - 어느 카테고리로 분류되는지: `skills/preflight/category.sh <repo>`(읽기 전용, 파일을 쓰지 않는다).

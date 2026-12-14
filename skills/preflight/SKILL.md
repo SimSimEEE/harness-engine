@@ -36,7 +36,7 @@ test-runner 를 고른 분류의 prepare 출력에는 늘 `testsReuse: {used, re
 `reviewReuse: {used, fromNonce|reason}` 가 있다 — 커밋 게이트 리뷰 PASS 를 재사용하면 `args.reviewReuse` 가 실려 리뷰어를 부르지 않는다(§ 2 「커밋 게이트 리뷰 결과 재사용」). `action=workflow` 면 출력의 `scriptPath`·`args` 를 **그대로** Workflow 에 넣고(§ 2),
 결과를 기록한다(§ 4). PR·all 게이트는 그 앞에 사전 검사를 돌린다 — 결정론으로 판정되는 blocking 이 있으면 워크플로도 테스트도 띄우지 않고
 `action=precheck-failed` 를 낸다(§ 2 「PR 사전 검사」). 분류가 실패하면 stdout 이 비고 classify.sh 의 종료코드로 끝난다. 단축 경로 조건은 `preflight-fast.sh` 와
-같다(commit 이고 `--msg-file` 말고 플래그가 없을 때). worktree 세션이면 `PF_CLS_DIR=<scratchpad>` 를 준다 — `preflight.js` 사본도 거기 생긴다.
+같다(commit 이고 `--msg-file` 말고 플래그가 없을 때). worktree 세션이면 `PF_CLS_DIR=<scratchpad>`(미리 만든 디렉터리 — 없으면 "데이터 스크립트 폴더가 없다" 로 멈춘다)를 준다 — `preflight.js` 사본도 거기 생긴다.
 근거는 DECISIONS.md 「분류 한 번 — preflight-run.sh prepare」.
 
 **단축 경로만(커밋).** `$P/preflight-fast.sh <repo> commit [--msg-file=<초안>]` 는 같은 판정을 하고, 선택이 있으면 기록하지 않고

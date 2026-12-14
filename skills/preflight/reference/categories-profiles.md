@@ -12,6 +12,8 @@
 그 규칙을 가진 카테고리에서만 걸리고, 기본 카테고리는 공통 규칙만 걸린다. **둘 이상에 걸리면 분류하지 않고 exit 3** 이다 — stderr 에
 걸린 카테고리와 근거가 나온다. 카테고리 디렉터리가 빠졌거나 선언(`categories/categories.json`)과 어긋나도 exit 3 이다.
 
+카테고리 규칙 키 중 관례 판정(`convention(ctx, lane)` 이 돌려주는 `conventionScope`·`conventionDoc`·`conventionCheck`)의 계약은 `examples/overlay-minimal/README.md` 「`convention(ctx, lane)` 계약」이 정본이다.
+
 레포의 카테고리·근거·그 카테고리의 절차 요구를 미리 보려면 조회 명령을 쓴다(읽기 전용 — 분류 파일·영수증·로그를 쓰지 않고
 vault 를 fetch 하지 않는다). 판정은 classify.sh 와 같은 코드이고 입력은 commit 모드와 같다:
 
