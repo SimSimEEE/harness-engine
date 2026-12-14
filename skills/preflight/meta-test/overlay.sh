@@ -96,4 +96,13 @@ _o7b=$(PF_OVERLAY_DIR="$OP" bash -c '. "$1/lib.sh"; pf_category_roots' _ "$OC/sk
   && ok "O7: receipt.sh 는 카테고리 디렉터리를 pf_category_roots 로만 찾는다 (두 자리)" \
   || ng "O7: receipt.sh 에 엔진 categories/ 고정 경로가 남았다" "pf_category_roots 2곳 · 고정 경로 0"
 
+# O8 — examples/overlay-minimal 이 적재된다(예제가 엔진 계약에서 어긋나 썩지 않게). 분류도 같은 카테고리다
+EXO="$MT_DIR/../../examples/overlay-minimal"
+ovrepo exmin plain ""; echo '{}' > "$OVT/exmin/acme.config.json"; git -C "$OVT/exmin" add acme.config.json; git -C "$OVT/exmin" "$G" -qm marker
+_o8=$(PF_OVERLAY_DIR="$EXO" ovq "$OVT/exmin" 'd["category"], d["evidence"].get("my-category"), [p["id"] for p in d["procedures"]]')
+_o8b=$(PF_OVERLAY_DIR="$EXO" ovq "$OVT/plain" 'd["category"]')
+[ "$_o8" = "my-category ['acme.config.json'] ['P1']" ] && [ "$_o8b" = generic ] \
+  && ok "O8: examples/overlay-minimal 이 적재되고, 신호가 없으면 기본 카테고리다" \
+  || ng "O8: examples/overlay-minimal 적재가 어긋난다 [$_o8 / 신호 없음: $_o8b]$(_diag "$T/ov.err")" "my-category · acme.config.json · P1 / generic"
+
 if [ "$_ov_saved" = __unset__ ]; then unset PF_OVERLAY_DIR; else export PF_OVERLAY_DIR="$_ov_saved"; fi
