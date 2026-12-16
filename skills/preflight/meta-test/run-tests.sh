@@ -400,3 +400,78 @@ _rt17q=$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-hb/cls.json")" 'd["status"], d["
 [ ! -e "$RTW/jt-wait" ] && [ "$_rt17q" = "FAIL timeout True [('not-verified', True)]" ] && case "$(_rt_tail "$_rt17h")" in *" status=PASS "*) true;; *) false;; esac \
   && ok "RT17: 락을 못 얻은 실행은 jest 를 돌리지 않고 시간 한도에서 timeout 으로 끝나 not-verified FAIL 이다 (대기 시간이 lockWaitMs 에 남고, 락을 쥔 쪽은 PASS)" \
   || ng "RT17: 락 대기 시간 초과 처리가 다르다 ($_rt17q, jest 실행 흔적 $( [ -e "$RTW/jt-wait" ] && echo 있음 || echo 없음), $(_rt_tail "$_rt17h"))$(_diag "$T/py.err")" "FAIL timeout True [('not-verified', True)] · 흔적 없음"
+
+# RT18 — cargo test 회귀 명령: libtest 출력을 읽어 inventory(파일·이름)와 판정을 낸다. cargo 는 PATH 의 가짜 셸 스크립트(RT7 의 python3 shim 처럼)다.
+_rt_cargo_shim(){ local d="$RTW/cargo-$1"; mkdir -p "$d"
+  printf '#!/bin/sh\ncat <<'"'"'EOT'"'"'\n%s\nEOT\nexit %s\n' "$2" "$3" > "$d/cargo"; chmod +x "$d/cargo"; }
+_rt_cg(){ local d="$RTW/cg-$1"; mkdir -p "$d"
+  _rt_synth "$d" "$RTW/s" '{"tscOnly": true, "eslintConfig": false, "_files": ["src/lib.rs"], "suites": [{"name": "rust-tests", "marker": "cargo test --no-fail-fast", "cmd": "cd <스냅숏> && cargo test --no-fail-fast", "why": ["src/lib.rs"]}]}'
+  shift; _rt_run "$RTW/s" "$d/cls.json" "$d/snaps.json" PATH="$RTW/cargo-$1:$PATH"; }
+_rt18_head='   Compiling demo v0.1.0 (/x/demo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+     Running unittests src/lib.rs (target/debug/deps/demo-0123456789abcdef)
+
+running 2 tests
+test util::tests::adds ... ok
+test util::tests::skipped ... ignored'
+_rt_cargo_shim pass "$_rt18_head
+test util::tests::panics - should panic ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/modes.rs (target/debug/deps/modes-fedcba9876543210)
+
+running 1 test
+test modes::both_ways ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests demo
+
+running 1 test
+test src/lib.rs - f (line 3) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s" 0
+_rt_cargo_shim fail "$_rt18_head
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/modes.rs (target/debug/deps/modes-fedcba9876543210)
+
+running 2 tests
+test modes::both_ways ... ok
+test modes::one_way ... FAILED
+
+failures:
+
+failures:
+    modes::one_way
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass \`--test modes\`" 101
+_rt_cargo_shim nosummary 'error[E0432]: unresolved import `nope`
+error: could not compile `demo` (lib test) due to 1 previous error' 101
+_rt_cargo_shim missing 'cargo: command not found' 127
+_rt18a=$(_rt_cg pass pass); _rt18b=$(_rt_cg fail fail); _rt18c=$(_rt_cg nosummary nosummary); _rt18d=$(_rt_cg missing missing)
+_rt18qa=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/cg-pass/cls.json")" 'd["status"], sorted((i["file"], i["name"], i["passed"]) for i in d["inventory"]), d["suites"][0]["counts"]')
+[ "$_rt18qa" = "PASS [('src/lib.rs', 'f (line 3)', True), ('src/lib.rs', 'util::tests::adds', True), ('src/lib.rs', 'util::tests::panics', True), ('tests/modes.rs', 'modes::both_ways', True)] {'fail': 0, 'pass': 4}" ] \
+  && ok "RT18: cargo 통과 출력은 PASS 이고 inventory 에 tests/modes.rs·src/lib.rs 항목과 이름이 들어간다 (ignored 는 뺀다, should panic 꼬리는 이름에서 뺀다)" \
+  || ng "RT18: cargo 통과 출력의 해석이 다르다 ($_rt18qa)$(_diag "$T/py.err")" "PASS · inventory 4건(tests/modes.rs, src/lib.rs)"
+_rt18qb=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/cg-fail/cls.json")" 'd["status"], [(f["rule"], f["file"], f["blocking"]) for f in d["findings"]]')
+case "$(_rt_tail "$_rt18b")|$_rt18qb" in *" status=FAIL "*"|FAIL [('new-test-failure', 'tests/modes.rs', True)]") ok "RT18: FAILED 한 건은 FAIL 이고 new-test-failure 지적의 file 이 그 테스트 파일이다";;
+  *) ng "RT18: cargo 실패 판정이 다르다 ($(_rt_tail "$_rt18b") $_rt18qb)" "FAIL · new-test-failure · tests/modes.rs";; esac
+_rt18qc=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/cg-nosummary/cls.json")" 'd["status"], [(f["rule"], f["blocking"]) for f in d["findings"]]')
+case "$_rt18qc" in "FAIL [('not-verified', True)]") ok "RT18: test result 줄 없이 exit 101(컴파일 실패)이면 FAIL not-verified 다";;
+  *) ng "RT18: 컴파일 실패 출력의 판정이 다르다 ($_rt18qc)" "FAIL not-verified";; esac
+_rt18qd=$(_rt_q "$(_rt_result "$RTW/s" "$RTW/cg-missing/cls.json")" 'd["status"], d["suites"][0].get("reason"), [(f["rule"], f["blocking"]) for f in d["findings"]]')
+case "$_rt18qd" in "FAIL env [('not-verified', True)]") ok "RT18: cargo 없음(exit 127)은 환경 원인 not-verified 다";;
+  *) ng "RT18: cargo 없음 판정이 다르다 ($_rt18qd)" "FAIL env not-verified";; esac
+# RT18 — 하위 crate(`cd <스냅숏>/sub &&`)의 inventory file 은 레포 상대(sub/ 접두)다
+_rt_repo "$RTW/cs"; mkdir -p "$RTW/cs/sub/src"; printf '[package]\nname = "demo"\n' > "$RTW/cs/sub/Cargo.toml"; git -C "$RTW/cs" add -A; git -C "$RTW/cs" "$G" -qm sub
+mkdir -p "$RTW/csc"
+_rt_synth "$RTW/csc" "$RTW/cs" '{"tscOnly": true, "eslintConfig": false, "_files": ["sub/src/lib.rs"], "suites": [{"name": "rust-tests:sub", "marker": "cargo test --no-fail-fast", "cmd": "cd <스냅숏>/sub && cargo test --no-fail-fast", "why": ["sub/src/lib.rs"]}]}'
+_rt_run "$RTW/cs" "$RTW/csc/cls.json" "$RTW/csc/snaps.json" PATH="$RTW/cargo-pass:$PATH" >/dev/null
+_rt18qs=$(_rt_q "$(_rt_result "$RTW/cs" "$RTW/csc/cls.json")" 'd["status"], sorted({i["file"] for i in d["inventory"]})')
+[ "$_rt18qs" = "PASS ['sub/src/lib.rs', 'sub/tests/modes.rs']" ] \
+  && ok "RT18: 하위 crate 실행의 inventory file 은 레포 상대(sub/ 접두)다" || ng "RT18: 하위 crate 의 파일 경로가 다르다 ($_rt18qs)$(_diag "$T/py.err")" "PASS ['sub/src/lib.rs', 'sub/tests/modes.rs']"

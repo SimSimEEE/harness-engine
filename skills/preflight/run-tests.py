@@ -8,6 +8,7 @@
 #     실패 이름을 못 뽑는 출력은 종료코드로만 보고, 기준선도 실패면 가를 수 없으니 not-verified 다.
 #     종료코드가 0 이 아닌데 실패 이름이 0개인 출력(크래시·exit 127·134)도 「못 뽑은」 것이다 — 오류 0개로 읽지 않는다(러너·tsc·eslint 공통).
 #   · 러너가 아닌 회귀 명령(meta-test·계약 검사 등)은 기준선 없이 실패하면 FAIL. meta-test 는 격리 줄과 요약 줄도 본다.
+#   · cargo test 회귀 명령은 libtest 출력을 읽는다(parse_cargo) — 이름 목록을 내고, `test result` 줄이 없으면(컴파일 실패 등) not-verified.
 #   · 환경 원인(모듈 없음)·0개 실행은 FAIL(not-verified) — 못 돌린 검사는 통과가 아니다.
 #   · mutate.sh 는 exit 1 이 판정에 영향 없고, exit 2·못 돌림은 FAIL. MUTATION·REF 줄을 tested[] 로 옮긴다.
 import errno
@@ -15,6 +16,7 @@ import fcntl
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -333,6 +335,52 @@ def parse_unittest(text, root):
             'zero': ran == 0, 'summary': f'Ran {ran} · ' + ('OK' if ok else fm.group(0) if fm else '?')}
 
 
+CARGO_RUN = re.compile(r'^\s*Running (?:unittests )?(\S+) \(')
+CARGO_DOC = re.compile(r'^\s*Doc-tests \S+')
+CARGO_TEST = re.compile(r'^test (.+?) \.\.\. (ok|FAILED|ignored.*)$')
+CARGO_RESULT = re.compile(r'^test result: .*?(\d+) passed; (\d+) failed;', re.M)
+
+
+def parse_cargo(text, root, prefix='', located=True):
+    """cargo test 의 libtest 출력(stdout+stderr). 실패 id 는 '<소스 파일>::<테스트 경로>' — 파일은 `Running` 줄의 경로
+    (prefix 가 있으면 `<prefix>/<경로>` 로 레포 상대), Doc-tests 구간은 이름 앞 `<경로> - ` 가 파일이다.
+    located=False(workspace 실행 — 경로가 크레이트 상대인지 루트 상대인지 확정할 수 없다)이거나 `Running` 줄 앞에 나온 test 줄은
+    file 이 빈 문자열이고 unlocated 로 센다(parse_tap 규약). `test result` 줄이 하나도 없으면(컴파일 실패 등) None."""
+    results = CARGO_RESULT.findall(text)
+    if not results:
+        return None
+    npass, nfail = sum(int(a) for a, _ in results), sum(int(b) for _, b in results)
+    cur, doc = None, False
+    inv, fails, unlocated = [], set(), 0
+    join = lambda p: posixpath.normpath(posixpath.join(prefix, p)) if prefix else p
+    for ln in text.splitlines():
+        m = CARGO_RUN.match(ln)
+        if m:
+            cur, doc = m.group(1), False
+            continue
+        if CARGO_DOC.match(ln):
+            cur, doc = None, True
+            continue
+        m = CARGO_TEST.match(ln)
+        if not m:
+            continue
+        name, res = re.sub(r' - should panic$', '', m.group(1)), m.group(2)
+        if res.startswith('ignored'):
+            continue
+        path = cur
+        if doc:
+            dm = re.match(r'^(\S+) - (.+)$', name)
+            path, name = (dm.group(1), dm.group(2)) if dm else (None, name)
+        f = join(path) if (path and located) else ''
+        unlocated += not f
+        ok = res == 'ok'
+        inv.append({'file': f, 'name': name, 'passed': ok})
+        if not ok:
+            fails.add(f'{f}::{name}')
+    return {'fails': fails if (fails or not nfail) else None, 'inventory': inv, 'counts': {'pass': npass, 'fail': nfail},
+            'zero': npass + nfail == 0, 'unlocated': unlocated, 'summary': f'passed {npass} · failed {nfail}'}
+
+
 def parse_tsc(text, root):
     fails = set()
     n = 0
@@ -402,12 +450,14 @@ def runner_kind(cmd):
         return 'pytest'
     if re.search(r'-m unittest\b', cmd):
         return 'unittest'
+    if re.search(r'\bcargo test\b', cmd):
+        return 'cargo'
     if re.search(r'(^|[\s/])jest\b', cmd):
         return 'jest-text'
     return None
 
 
-PARSERS = {'tap': parse_tap, 'pytest': parse_pytest, 'unittest': parse_unittest, 'jest-text': parse_jest_text, 'tsc': parse_tsc}
+PARSERS = {'tap': parse_tap, 'pytest': parse_pytest, 'unittest': parse_unittest, 'cargo': parse_cargo, 'jest-text': parse_jest_text, 'tsc': parse_tsc}
 
 
 # ── 일꾼 ─────────────────────────────────────────────────────────────────────────────────────────
@@ -828,15 +878,21 @@ class Worker:
             t, b = tr(key, 'target'), tr(key, 'baseline')
             row.update(exit=t['exit'], durationMs=t['durationMs'], logSha256=t['logSha256'])
             rk = runner_kind(cmd)
-            lists = rk == 'tap' or (not rk and name == 'meta-test')   # 테스트 이름 목록을 내는 회귀 명령
+            lists = rk in ('tap', 'cargo') or (not rk and name == 'meta-test')   # 테스트 이름 목록을 내는 회귀 명령
             if t['exit'] == 'timeout' or not lists:
                 self.inv_gaps.append(f'suite:{name}')
             if t['exit'] == 'timeout':
                 row['summary'] = 'timeout'
                 self.add('not-verified', sfile, '', True, f'{name}: 시간 한도(PF_TEST_DEADLINE) 안에 끝나지 않았다')
             elif rk:
-                tp = PARSERS[rk](t['text'], target)
-                bp = PARSERS[rk](b['text'], baseline) if b else None
+                parse = PARSERS[rk]
+                if rk == 'cargo':
+                    # 크레이트 디렉터리(`cd <스냅숏>/<dir> &&`)가 파일 경로의 접두다. workspace 실행은 위치를 확정하지 못한다.
+                    cm = re.match(r'\s*cd ' + re.escape(self.token) + r'(?:/(\S+))?\s+&&', cmd)
+                    cprefix = (shlex.split(cm.group(1))[0] if cm and cm.group(1) else '')
+                    parse = lambda txt, root, _p=cprefix, _l='--workspace' not in cmd: parse_cargo(txt, root, _p, _l)
+                tp = parse(t['text'], target)
+                bp = parse(b['text'], baseline) if b else None
                 row.update(summary=tp['summary'] if tp else last_line(t['text']), counts=tp['counts'] if tp else None)
                 if b:
                     row['baseline'] = {'exit': b['exit'], 'counts': bp['counts'] if bp else None}
@@ -844,7 +900,7 @@ class Worker:
                 if reason:
                     row['reason'] = reason[0]
                     self.add('not-verified', sfile, '', True, f'{name}: {reason[1]}')
-                elif rk in ('pytest', 'unittest') and not tp:
+                elif rk in ('pytest', 'unittest', 'cargo') and not tp:
                     self.add('not-verified', sfile, '', True, f'{name}: exit {t["exit"]}, 요약 줄이 없다 — {last_line(t["text"])}')
                 else:
                     self.judge_diff(name, 'new-test-failure', t, tp, b, bp, lambda i: i.split('::', 1)[0] if '::' in i else '',

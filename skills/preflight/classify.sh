@@ -493,8 +493,8 @@ if MODE == 'category' or os.environ.get('CAT_ONLY') == '1':
 # tsc/jest 가 돌 수 있는 것 — test-runner 의 대상이다
 TESTABLE_EXT = ('.ts', '.tsx', '.js', '.jsx')
 # 사람이 리뷰해야 하는 소스 — 셸 스크립트도 코드다. 이 레포가 그 증거다
-# .py 는 리뷰 대상이지만 test-runner 대상은 아니다 — test-runner 는 tsc/jest 만 돈다
-CODE_EXT = TESTABLE_EXT + ('.sh', '.bash', '.mjs', '.cjs', '.py')
+# .py·.rs 는 리뷰 대상이지만 TESTABLE_EXT 는 아니다 — 그 테스트는 아래 엔진 공통 규칙(Python·Rust 테스트)이 회귀 명령으로 붙인다
+CODE_EXT = TESTABLE_EXT + ('.sh', '.bash', '.mjs', '.cjs', '.py', '.rs')
 def is_code(f):
     return f.endswith(CODE_EXT) and not f.endswith('.d.ts') and not f.startswith('@types/')
 
@@ -944,6 +944,52 @@ if _py_suites:
     _tm.setdefault('eslintConfig', has_eslint())
     _tm.setdefault('suites', []).extend(_py_suites)
     _tm['pythonTests'] = _py_meta
+
+# ── Rust 테스트: .rs 로직 변경이나 Cargo.toml·Cargo.lock 변경이면 그 crate(workspace 면 루트)의 cargo test 를 회귀 명령으로 확정한다.
+# Python 규칙과 같은 이유다 — test-runner 에게 맡기면 "무엇을 도는가" 가 에이전트 판단이 되어 `no-testable-file-change` 로 빠진다.
+# crate = 트리거 파일에서 올라가며 처음 만나는 Cargo.toml 의 디렉터리(스냅숏 기준). 그 위에 `[workspace]` 절이 있는 Cargo.toml 이 있으면 그 루트로 묶는다.
+_WS_RE = re.compile(r'^\s*\[workspace\]', re.M)
+def _rust_suites():
+    _trig = [f for f in changed
+             if (f.endswith('.rs') and logic_changed(f)) or posixpath.basename(f) in ('Cargo.toml', 'Cargo.lock')]
+    def _cargo(d):
+        return posixpath.join(d, 'Cargo.toml') if d else 'Cargo.toml'
+    def _up(d):
+        return posixpath.dirname(d) if d else None
+    groups = {}                       # 그룹 디렉터리 → [트리거 파일]
+    isws = {}
+    for f in sorted(_trig):
+        d = posixpath.dirname(f)
+        while d is not None and not snap_has(_cargo(d)):
+            d = _up(d)
+        if d is None:
+            continue                  # crate 를 못 찾으면 무시
+        root, a = d, d
+        while a is not None:
+            if snap_has(_cargo(a)) and _WS_RE.search(snap_read(_cargo(a)) or ''):
+                root = a; isws[root] = True; break
+            a = _up(a)
+        groups.setdefault(root, []).append(f)
+    if not groups:
+        return [], None
+    _out = []
+    for d in sorted(groups):
+        _lock = snap_has(posixpath.join(d, 'Cargo.lock') if d else 'Cargo.lock')
+        _mk = 'cargo test --no-fail-fast' + (' --locked' if _lock else '') + (' --workspace' if isws.get(d) else '')
+        _out.append({'name': f'rust-tests:{d}' if d else 'rust-tests', 'marker': _mk,
+                     'cmd': f'cd {SNAP_TOKEN}' + (f'/{shlex.quote(d)}' if d else '') + f' && {_mk}', 'why': groups[d]})
+    return _out, {'reason': f'rust-tests — .rs 로직·Cargo 파일 변경 {sum(len(v) for v in groups.values())}개, crate 묶음 {len(groups)}개',
+                  'dirs': [d or '.' for d in sorted(groups)], 'workspace': sorted(d or '.' for d in isws)}
+_rs_suites, _rs_meta = _rust_suites()
+if _rs_suites:
+    if 'test-runner' not in selected:
+        selected['test-runner'] = sorted({f for s in _rs_suites for f in s['why']})
+        notSelected.pop('test-runner', None)
+    _tm = meta.setdefault('test-runner', {})
+    _tm.setdefault('tscOnly', not has_tests())
+    _tm.setdefault('eslintConfig', has_eslint())
+    _tm.setdefault('suites', []).extend(_rs_suites)
+    _tm['rustTests'] = _rs_meta
 
 xr = sorted(set(types_files) | set(surface_hits))
 if xr:
