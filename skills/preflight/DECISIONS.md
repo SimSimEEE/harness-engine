@@ -1717,3 +1717,24 @@ for k in ('implementer','change-planner','plan-reviewer'):
 - **경계**: 토큰 값은 엔진에 들어오지 않는다(규칙은 경로·만료만 답한다). 맞지 않는 세션(역할은 맞는데 권한 판정이 다르거나 다른 사업지)은
   이 점검이 잡지 못한다 — 사업지 일치는 대상 사업지를 읽을 규칙이 따로 필요하다.
 - **어디에**: `classify.sh`(선언 파싱·규칙 호출) · `preflight-run.sh` precheck_gate(qa-session) · `preflight.js`(세션 파일 선택) · meta-test CH-g2.
+
+## 2026-12-16
+
+### Rust 테스트를 분류기가 확정한다
+
+- **왜**: Rust 레포의 PR 게이트에서 `test-runner` 가 `no-testable-file-change` 로 빠져, 계획의 `how: test` 항목이 전부 MISSING 이 됐다 —
+  `.rs` 는 `CODE_EXT` 에 없었고, 있었어도 test-runner 는 tsc·jest 만 돈다. Python 과 같은 문제(위 「Python 테스트를 분류기가 확정한다」)다.
+- **무엇**: `classify.sh` 의 엔진 공통 규칙(Python 블록 바로 뒤). `CODE_EXT` 에 `.rs` 를 더했다(주석 판정 `_commentish` 는 `.rs` 에 C 계열 주석을 쓴다).
+  트리거는 `.rs` 로직 변경(`logic_changed` — 주석·공백만이면 제외) 또는 `Cargo.toml`·`Cargo.lock` 변경. 트리거 파일에서 올라가며 처음 만나는
+  `Cargo.toml` 의 디렉터리(스냅숏 기준)가 crate 다. 그 위(자기 포함) 조상에 `[workspace]` 절이 있는 `Cargo.toml` 이 있으면 그 루트로 묶는다. crate 를 못
+  찾으면 무시한다. 묶은 디렉터리마다 회귀 명령 하나: `cd <스냅숏>[/<dir>] && cargo test --no-fail-fast[ --locked][ --workspace]` — 그 디렉터리에
+  `Cargo.lock` 이 있으면 `--locked`, workspace 면 `--workspace`. 이름은 `rust-tests`(루트)·`rust-tests:<dir>`. `laneMeta.test-runner.rustTests` 에
+  사유·디렉터리·workspace 루트를 싣는다. 카테고리 suites 에 **더한다**.
+- **출력 해석**: `run-tests.py` 의 `parse_cargo` — `Running …` 줄이 현재 파일(하위 crate 면 `<dir>/` 접두), `Doc-tests` 구간은 이름 앞 `<경로> - ` 가 파일이다.
+  `test … ok|FAILED` 줄이 inventory(file·name·passed), 실패는 `<파일>::<이름>`. ignored 는 세지 않는다. 합계는 `test result:` 줄의 합이고 그 줄이 없으면
+  (컴파일 실패 등) 요약 없음 → not-verified. cargo 없음(exit 127)은 환경 원인 not-verified.
+- **기록 단계**: `marker` 가 명령 문자열(`cargo test --no-fail-fast …`)이라 `suite-not-run` 이 그대로 적용된다. `receipt.sh` 는 고치지 않았다.
+- **한계**: `cargo` 가 PATH 에 없으면 env not-verified(설치는 하지 않는다). `target/` 은 스냅숏 안에 새로 빌드한다 — 캐시가 없어 느리다(`PF_TEST_DEADLINE` 1800초 안).
+  workspace 는 `Running` 경로가 어느 crate 기준인지 확정할 수 없어 항목 file 이 빈 문자열이고 `inventoryGaps`(`…:no-location`)에 남는다 — 그 파일을 지목한
+  계획 항목은 "실행 안 됨" 이 아니라 미정이다. 플랫폼 `cfg` 로 빠진 테스트는 목록에 없다. `[workspace]` 판정은 줄 머리의 `[workspace]` 절 텍스트 매칭이다
+  (`exclude`·`default-members` 는 보지 않는다).

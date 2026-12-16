@@ -297,6 +297,8 @@ def _st(v):
 #    describe 경로는 생략하지 않는다 — 제목만으로 고르면 다른 describe 의 같은 제목이 대신 닫는다.
 #  - inventory name 형식: jest --json 은 fullName(ancestorTitles 와 title 을 **공백 한 칸**으로 이은 것, 없으면 ' > ' 로 이음) ·
 #    node TAP 은 `suite > sub > test` · meta-test 회귀 명령은 ✅/❌ 줄의 글자(file 은 회귀 명령 스크립트 경로).
+#    cargo test 는 `file` 이 `Running` 줄의 소스 경로(레포 상대 — 하위 crate 면 그 디렉터리를 앞에 붙인다), name 은 libtest 테스트 경로
+#    (`mod::tests::name`)다. Doc-tests 는 `<경로> - <항목> (line N)` 에서 앞이 file, 나머지가 name. workspace 실행은 file 을 확정하지 못한다.
 #    pytest·unittest·jest 텍스트·그 밖의 회귀 명령은 이름 목록을 내지 않는다(result.inventoryGaps).
 #    TAP 항목에 location 이 없으면 file 이 빈 문자열이라 파일로 대조할 수 없다 — 그 실행도 inventoryGaps(`…:no-location`)에 남는다.
 # 항목 판정(값 여럿이면 가장 나쁜 것): not-run > failed > undecided > closed.

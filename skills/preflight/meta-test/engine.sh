@@ -5166,6 +5166,45 @@ grep -qF '워킹트리에만 있는 차이는 막지 않는다' "$_SK" && grep -
   && ok "SKILL.md·design.md 가 새 결속(워킹트리 차이는 목록만 · --qa 예외)을 말한다" || ng "새 결속 서술이 없다" "막지 않는다 · qa-worktree-differs"
 
 
+echo "== Rust 테스트: 회귀 명령은 분류기가 확정한다 (카테고리 무관) =="
+# DECISIONS.md 2026-12-16 「Rust 테스트를 분류기가 확정한다」. .rs 로직 변경 또는 Cargo.toml·Cargo.lock 변경 → test-runner 선택과
+# crate(workspace 면 루트)별 cargo test 명령 확정. cargo 는 실제로 돌리지 않는다 — 분류 결과만 본다.
+_rsc(){ ixj "$1" '" | ".join(s["name"] + "=" + s["cmd"] for s in (d["laneMeta"].get("test-runner") or {}).get("suites") or [] if s["name"].startswith("rust-tests"))'; }
+rsrepo(){ ixrepo "$1"; mkdir -p "$1/$2/src"
+  printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$1/$2/Cargo.toml"
+  printf 'pub fn f() -> u32 {\n    1\n}\n' > "$1/$2/src/lib.rs"; }
+# (a) 루트 crate + Cargo.lock
+RS="$T/rs-a"; rsrepo "$RS" .; printf '# lock\n' > "$RS/Cargo.lock"; git -C "$RS" add -A; git -C "$RS" "$G" -qm init
+printf 'pub fn f() -> u32 {\n    2\n}\n' > "$RS/src/lib.rs"; git -C "$RS" add -A; O=$(ixcl "$RS" commit)
+[ "$(ixj "$O" 'd["selected"].get("test-runner")')" = "['src/lib.rs']" ] \
+  && ok "rs(a): .rs 로직 변경 → test-runner 를 고른다" || ng "rs(a): Rust 변경에 test-runner 가 안 붙는다 ($(ixj "$O" 'd["notSelected"].get("test-runner")'))" "['src/lib.rs']"
+[ "$(_rsc "$O")" = 'rust-tests=cd <스냅숏> && cargo test --no-fail-fast --locked' ] \
+  && ok "rs(a): 루트 crate + Cargo.lock → cd <스냅숏> && cargo test --no-fail-fast --locked" || ng "rs(a): 명령이 다르다 ($(_rsc "$O"))" "rust-tests=cd <스냅숏> && cargo test --no-fail-fast --locked"
+[ "$(ixj "$O" 'd["laneMeta"]["test-runner"]["rustTests"]["reason"].split(" ")[0]')" = "rust-tests" ] \
+  && ok "rs(a): laneMeta 에 rustTests 사유가 남는다" || ng "rs(a): rustTests 사유가 분류에 없다" "rust-tests"
+# (b) 하위 crate(lock 없음)
+RS="$T/rs-b"; rsrepo "$RS" sub; git -C "$RS" add -A; git -C "$RS" "$G" -qm init
+printf 'pub fn f() -> u32 {\n    2\n}\n' > "$RS/sub/src/lib.rs"; git -C "$RS" add -A; O=$(ixcl "$RS" commit)
+[ "$(_rsc "$O")" = 'rust-tests:sub=cd <스냅숏>/sub && cargo test --no-fail-fast' ] \
+  && ok "rs(b): 하위 crate(lock 없음) → cd <스냅숏>/sub && cargo test --no-fail-fast" || ng "rs(b): 하위 crate 명령이 다르다 ($(_rsc "$O"))" "rust-tests:sub=cd <스냅숏>/sub && cargo test --no-fail-fast"
+# (c) workspace 루트 + 멤버 crate 변경 → 하나로 묶여 --workspace
+RS="$T/rs-c"; ixrepo "$RS"; mkdir -p "$RS/crates/a/src" "$RS/crates/b/src"
+printf '[workspace]\nmembers = ["crates/a", "crates/b"]\n' > "$RS/Cargo.toml"; printf '# lock\n' > "$RS/Cargo.lock"
+for _m in a b; do printf '[package]\nname = "m%s"\nversion = "0.1.0"\n' "$_m" > "$RS/crates/$_m/Cargo.toml"; printf 'pub fn f() -> u32 {\n    1\n}\n' > "$RS/crates/$_m/src/lib.rs"; done
+git -C "$RS" add -A; git -C "$RS" "$G" -qm init
+for _m in a b; do printf 'pub fn f() -> u32 {\n    2\n}\n' > "$RS/crates/$_m/src/lib.rs"; done; git -C "$RS" add -A; O=$(ixcl "$RS" commit)
+[ "$(_rsc "$O")" = 'rust-tests=cd <스냅숏> && cargo test --no-fail-fast --locked --workspace' ] \
+  && ok "rs(c): workspace 루트 + 멤버 두 crate 변경 → 명령 하나로 묶여 --workspace" || ng "rs(c): workspace 묶음이 다르다 ($(_rsc "$O"))" "rust-tests=cd <스냅숏> && cargo test --no-fail-fast --locked --workspace"
+# (d) .rs 주석만 바뀌면 붙지 않는다
+RS="$T/rs-d"; rsrepo "$RS" .; git -C "$RS" add -A; git -C "$RS" "$G" -qm init
+printf '// note\npub fn f() -> u32 {\n    1\n}\n' > "$RS/src/lib.rs"; git -C "$RS" add -A; O=$(ixcl "$RS" commit)
+[ -z "$(_rsc "$O")" ] && ok "rs(d): .rs 주석만 바뀌면 rust-tests 가 없다" || ng "rs(d): 주석 변경에 rust-tests 가 붙었다 ($(_rsc "$O"))" "(없음)"
+# (e) Cargo.toml 만 바뀌어도 붙는다
+RS="$T/rs-e"; rsrepo "$RS" .; git -C "$RS" add -A; git -C "$RS" "$G" -qm init
+printf '[package]\nname = "demo"\nversion = "0.2.0"\n' > "$RS/Cargo.toml"; git -C "$RS" add -A; O=$(ixcl "$RS" commit)
+[ "$(_rsc "$O")" = 'rust-tests=cd <스냅숏> && cargo test --no-fail-fast' ] \
+  && ok "rs(e): Cargo.toml 만 바뀌어도 붙는다" || ng "rs(e): Cargo.toml 변경에 명령이 안 붙는다 ($(_rsc "$O"))" "rust-tests=cd <스냅숏> && cargo test --no-fail-fast"
+
 echo "== lane 은 스냅숏을 읽는다 (#8 P2) =="
 SNT="$HOME/.claude/skills/preflight/snapshot.sh"
 snp(){ "$SNT" "$@" 2>"$T/snp.err"; }

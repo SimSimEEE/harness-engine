@@ -129,7 +129,9 @@ eslint·관례 검사의 "변경 파일" 은 이 범위의 파일이다. 파일 
      해결(그 `python3` 에 설치하거나 가상환경을 활성화한 셸에서 실행)을 적는다. 명령을 `.venv/bin/python` 등으로 바꿔 돌리지 마라.
    - 회귀 명령이 `Ran 0 tests`·`NO TESTS RAN`·`no tests ran` 으로 끝나면 테스트를 찾지 못한 것이다 — FAIL 이고, reason 에 '0개 실행'과
      분류기 판정 근거(프롬프트의 러너 근거)를 적는다. 환경 문제로 쓰지 마라.
-   - 스냅숏에 `package.json`·`tsconfig.json` 이 없는 레포(Python 만)면 1~3(tsc·jest)은 없다 — 돌리지 말고 그 사실을 적는다.
+   - Rust 레포의 회귀 명령은 `cd <스냅숏>[/<dir>] && cargo test --no-fail-fast [--locked] [--workspace]` 다 — 마찬가지로 글자 그대로 돌린다.
+     판정은 종료 코드와 `test result:` 줄(통과·실패 합)로 한다. `cargo` 가 PATH 에 없거나 `test result` 줄 없이 끝나면(컴파일 실패) FAIL(못 돌림)이다.
+   - 스냅숏에 `package.json`·`tsconfig.json` 이 없는 레포(Python·Rust 만)면 1~3(tsc·jest)은 없다 — 돌리지 말고 그 사실을 적는다.
    - 목록에 없으면 이 단계는 없다.
 1. `npx tsc --noEmit` — 타입 에러 0건 확인
 2. `npx jest --no-coverage` — 전체 테스트 실행
