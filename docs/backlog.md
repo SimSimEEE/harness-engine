@@ -1216,7 +1216,21 @@ $ for d in review review-sonnet pass2-opus pass2-sonnet; do bash skills/prefligh
 opus   일치 73/73 · FAIL id 고정 60 80 80 80 100 100 100 100 100 100 (평균 90%)
 sonnet 일치 74/74 · FAIL id 고정 60 60 80 100 100 100 100 100 100 100 (평균 90%)
 ```
-  - 한계: 12-03 뒤 `preflight.js` 가 바뀌어 지금 프롬프트로는 다시 재지 않았다.
+  - **지금 프롬프트로 재측정 (2026-12-14)**: harness 3b9d1fd, 설치본 정의(code-reviewer `c088c20` — `model: sonnet`, pr-quality `cb57b2f`),
+    헤드리스 오케스트레이터 sonnet, 입력마다 k=5. 12-03 의 15개에 어려운 입력 6개(`hard-*`, #110)를 더했다.
+    - code-reviewer 기존 15개: 74/75 일치(12-03 73/73). 어긋난 1회는 PASS 입력 `refund-amount-guard` 에서 새 가드 `!(amount > 0)` 가
+      `Infinity` 를 통과시킨다는 지적이다. 라벨 기준으로는 오판으로 세지만 지적 자체는 맞는 경계 사례라 라벨은 고치지 않는다.
+    - code-reviewer `hard-*` 6개: 30/30 일치. 결함이 둘인 두 입력은 10회 모두 두 결함을 다 지적했다 — `score` 는 판정 단어만 비교하므로
+      결과 파일의 지적 본문을 열어 셌다(`note-share` 는 두 결함을 지적 하나에 함께 쓴 회차가 있다). 표면 결함이 가린 두 입력도 매번 실제 결함을 잡았다.
+    - pr-quality 10개: 49/50 일치(12-03 과 같다). `body-gate-flow-narration` 을 12-03 과 같이 1회 PASS 로 놓쳤다.
+    - 지적 id 고정률은 입력별 40~100% 다(`guard-wrapper-drops-this`·`hard-two-defects-note-share` 40%). 같은 결함을 다른 rule 로 부르는 문제는 남아 있다.
+    - 실행 105회 중 4회는 판정 뒤 헤드리스 세션이 결과 파일을 쓰기 전에 허락을 물으며 끝나 결과가 비었다. 같은 `run` 을 다시 돌려 빈 번호만 채웠다.
+      로그상 그 4회의 판정도 기대와 같았다.
+
+```bash
+$ bash skills/preflight/eval/flip.sh score <out>/review --min-agree=0 @<out>/review/runs.txt   # 21입력 · 105결과
+$ bash skills/preflight/eval/flip.sh score <out>/prq --min-agree=0 @<out>/prq/runs.txt         # 10입력 · 50결과
+```
   - 재현: 절감 변경 뒤 같은 입력을 같은 k 로 돌려 비교한다(`--lane-model=<lane>=<model>` 로 모델만 바꿔 잴 수 있다). pr-quality 는 `body-*`·`branch-*`·`commit-*` 입력 10개로 같은 세 명령을 돌린다.
 
 ```bash
