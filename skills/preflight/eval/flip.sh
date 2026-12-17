@@ -17,6 +17,8 @@
 #       한 번씩 돌린다 — <out>/<입력>/result-<i>.json, 읽히는 결과는 다시 돌리지 않는다(이어 채움). 통과한 결과를
 #       <out>/runs.txt 에 더하고, 하나라도 실패하면 exit 1. --model 은 헤드리스 오케스트레이터 모델(기본 sonnet),
 #       --jobs 는 동시 실행 수(기본 3), FLIP_PERMISSION_MODE 는 권한 모드(기본 auto).
+#       결과 저장 Write 는 `--allowedTools 'Edit(//<out 실경로>/**)'` 로 <out> 아래만 미리 허용한다(고쳤다 2026-12-17 —
+#       전엔 105회 중 4회가 저장 직전 허락을 묻고 끝났다). 권한 모드·다른 도구는 그대로다.
 #       --agent 는 그 lane 정의를 파일에서 읽어 --agents 로 주입한다(frontmatter 의 description·model·tools, 본문이 prompt).
 #       manifest 의 injected 에 실경로·sha1 을 남기고, 다른 정의(또는 주입 없음)로 이미 돈 디렉터리면 거부한다.
 #   flip.sh score <out> [--min-agree=R] [--json] <fixture>=<result> ... | @<runs-file>
@@ -218,7 +220,11 @@ def run_one(job):
     cmd = [claude, '-p', prompt, '--model', model,
            '--permission-mode', os.environ.get('FLIP_PERMISSION_MODE') or 'auto',
            # Workflow 는 작업 폴더·추가 폴더 밖의 scriptPath 를 거부한다 — 래퍼 자리와 preflight.js 자리를 둘 다 연다
-           '--add-dir', OUT, '--add-dir', wfdir]
+           '--add-dir', OUT, '--add-dir', wfdir,
+           # 결과 저장 Write 가 허락을 묻고 끝나는 실행이 있었다(2026-12-14, 105회 중 4회). 권한 모드는 그대로 두고
+           #  <out> 아래 쓰기만 미리 허용한다. 경로를 좁힌 파일 쓰기 규칙은 `Edit(//<실경로>/**)` 다 — `Write(…)` 꼴은 경로가 먹지 않았다
+           #  (2026-12-17 헤드리스 실측: Edit 규칙은 그 폴더만 쓰고 다른 폴더는 거부, Write(//…) 는 그 폴더도 거부). 앞의 `//` 가 절대경로 표시.
+           '--allowedTools', f'Edit(/{os.path.realpath(OUT)}/**)']
     if agents_file: cmd += ['--agents', agents_file]
     log = os.path.join(logs, f'run-{n}-{i}.log')
     try:
@@ -245,7 +251,10 @@ with open(rf, 'a') as f:
         if line not in have: f.write(line + '\n'); have.add(line)
 if bad:
     print(f'실패 {len(bad)}건 — 결과 파일이 없거나 lanes 가 든 JSON 이 아니다:', file=sys.stderr)
-    for n, i, log in bad: print(f'  {n} #{i}  로그: {log}', file=sys.stderr)
+    for n, i, log in bad:
+        try: denied = re.search(r'permission|허락|denied', open(log, errors='replace').read(), re.I)
+        except OSError: denied = None
+        print(f'  {n} #{i}  로그: {log}' + ('  (로그에 권한 관련 문구가 있다 — 결과 저장이 막혔을 수 있다)' if denied else ''), file=sys.stderr)
     print('같은 명령을 다시 돌리면 빈 번호만 다시 돈다.', file=sys.stderr)
     sys.exit(1)
 print(f'완료. 집계: flip.sh score {OUT} @{rf}')
