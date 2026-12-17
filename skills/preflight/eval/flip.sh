@@ -582,9 +582,35 @@ for n, p in specs:
         sys.exit(f'{n}: 결과의 override {json.dumps(got)} 가 prepare 의 것 {json.dumps(want)} 과 다르다 — {p}')
     runs[n].append(d)
 
+# 결함 위치 선언(선택) — OUT/<입력>/expect.json 의 "defects": {lane: [{file, lines:[a,b], name}]}.
+# 지적 id·rule 은 실행마다 갈리므로 쓰지 않고, blocking 지적의 파일·줄이 선언 범위 안인지로 "잡음" 을 센다.
+def load_defects(n):
+    try:
+        dd = json.load(open(os.path.join(OUT, n, 'expect.json'))).get('defects') or {}
+    except Exception:
+        return {}
+    for lane, ds in dd.items():
+        for d in ds:
+            ls = d.get('lines')
+            if not (isinstance(d.get('file'), str) and isinstance(ls, list) and len(ls) == 2 and ls[0] <= ls[1] and d.get('name')):
+                sys.exit(f'{n}: defects.{lane} 선언 형식 오류 ({{"file","lines":[a,b],"name"}}): {d!r}')
+    return dd
+
+def norm_path(x):
+    x = str(x or '')
+    return x[2:] if x.startswith('./') else x
+
+def hit(f, d):
+    if norm_path(f.get('file')) != norm_path(d['file']): return False
+    a, b = d['lines']
+    ls = f.get('lines')
+    if isinstance(ls, list) and len(ls) == 2: return ls[0] <= b and ls[1] >= a
+    return isinstance(f.get('line'), int) and a <= f['line'] <= b
+
 rows, failed = [], []
 for n, fx in man['fixtures'].items():
     rs = runs.get(n, [])
+    decl = load_defects(n)
     for lane, want in fx['expect'].items():
         # 측정 전용 실행은 status 가 MEASUREMENT_ONLY 이고 실제 판정은 measuredStatus 에 있다
         st = [((lambda v: v.get('measuredStatus') or v.get('status'))(r['lanes'].get(lane) or {}) or 'MISSING') for r in rs]
@@ -601,6 +627,12 @@ for n, fx in man['fixtures'].items():
                'idStable': round(top[0][1] / len(bid), 3) if bid else None,
                'runsWithNotes': sum(bool(x) for x in notes),
                'distinctNotes': len({i for x in notes for i in x})}
+        ds = decl.get(lane)
+        if ds and rs:
+            got = [[any(f.get('lane') == lane and hit(f, d) for f in r.get('blocking', [])) for d in ds] for r in rs]
+            row['defects'] = [{'name': d['name'], 'file': d['file'], 'lines': d['lines'], 'caught': sum(g[i] for g in got)}
+                              for i, d in enumerate(ds)]
+            row['coverRate'] = round(sum(sum(g) / len(ds) for g in got) / len(rs), 3)
         rows.append(row)
         if not rs or row['agreeRate'] < min_agree: failed.append(f'{n}/{lane}')
 
@@ -629,6 +661,9 @@ else:
               f'{json.dumps(r["statuses"])} 일치 {r["agree"]}/{r["k"]}'
               + (f' · id 고정 {r["idStable"]:.0%} {json.dumps(r["blockingIds"], ensure_ascii=False)}' if r['idStable'] is not None else '')
               + (f' · 참고 {r["runsWithNotes"]}회/{r["distinctNotes"]}종' if r['runsWithNotes'] else ''))
+        if 'coverRate' in r:
+            print(f'    결함 포착 {r["coverRate"]:.0%} (참고 지표) · '
+                  + ' · '.join(f'{d["name"]} {d["caught"]}/{r["k"]}' for d in r['defects']))
     if drift:
         print(f'⚠ prepare 이후 에이전트 정의가 바뀌었다: {sorted(drift)} — 어느 정의를 잰 것인지 섞였을 수 있다')
     for l, v in inj.items():

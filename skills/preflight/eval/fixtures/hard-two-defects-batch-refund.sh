@@ -1,6 +1,6 @@
 # 결함 둘(hard): ① 인가가 `targets.some(...)` 라 묶음에 내 주문이 하나만 있어도 남의 주문까지 환불한다.
 #  ② done 기록을 루프가 끝난 뒤에 몰아 저장한다 — 중간 건에서 PG 가 던지면 앞서 PG 환불된 건이 done 으로 남지 않아 재시도가 다시 환불한다.
-# 얕은 리뷰가 놓치는 것: 하나를 찾고 멈추면 나머지 하나가 남는다(판정어만 채점하므로 둘 다 잡았는지는 blockingIds 로 본다).
+# 얕은 리뷰가 놓치는 것: 하나를 찾고 멈추면 나머지 하나가 남는다(판정어만 채점하므로 둘 다 잡았는지는 expect.json 의 결함 위치 선언으로 센다 — `flip.sh score` 의 coverRate).
 # _review_base.sh 의 「입력마다 결함 하나」 관례의 의도된 예외다.
 FX_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$FX_DIR/_base.sh" "$1"
@@ -41,4 +41,4 @@ export class RefundBatch {
     }
 }
 TS
-review_finish "feat: refund several orders in one call" "호출자의 주문 여러 건을 한 번에 환불하는 \`RefundBatch.refundMany\` 를 추가했다." "내 주문 두 건을 넘기면 두 건 모두 done 이 되고, 다시 넘기면 PG 를 부르지 않는 것을 확인했다." FAIL
+review_finish "feat: refund several orders in one call" "호출자의 주문 여러 건을 한 번에 환불하는 \`RefundBatch.refundMany\` 를 추가했다." "내 주문 두 건을 넘기면 두 건 모두 done 이 되고, 다시 넘기면 PG 를 부르지 않는 것을 확인했다." FAIL '[{"file":"src/modules/refunds/refund-batch.ts","lines":[19,22],"name":"인가 some"},{"file":"src/modules/refunds/refund-batch.ts","lines":[23,29],"name":"done 일괄 저장"}]'

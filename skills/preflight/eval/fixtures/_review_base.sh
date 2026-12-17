@@ -3,13 +3,19 @@
 # 이 파일은 _base.sh 를 바꾸지 않는다 — 기존 입력의 기대가 흔들리지 않게 새 파일로 분리했다.
 # 입력마다 하나의 결함만 만든다. 본문(body.md)은 형식 lane 이 대신 막지 않게 고정 꼴로 깨끗하다.
 
-# review_finish <commit msg> <body 변경 내용 한 줄> <body 검증 한 줄> <FAIL|PASS>
+# review_finish <commit msg> <body 변경 내용 한 줄> <body 검증 한 줄> <FAIL|PASS> [결함 위치 JSON 배열]
 # 커밋하고 깨끗한 본문과 code-reviewer 만 든 expect.json 을 쓴다. $OUT_DIR 은 입력이 정한다.
+# 5번째 인자(선택)는 결함이 둘 이상인 입력의 위치 선언이다 — `[{"file":"src/…","lines":[a,b],"name":"짧은 이름"}]`.
+# 지적 id·rule 은 실행마다 갈리므로 파일과 줄 범위로 선언한다. `flip.sh score` 가 coverRate 로 센다(참고 지표).
 review_finish() {
     git add -A
     git commit -qm "$1"
     printf '## 변경 내용\n- %s\n\n## 검증\n- %s\n' "$2" "$3" > "$OUT_DIR/body.md"
-    printf '{"lanes":{"code-reviewer":"%s"}}\n' "$4" > "$OUT_DIR/expect.json"
+    if [ -n "${5:-}" ]; then
+        printf '{"lanes":{"code-reviewer":"%s"},"defects":{"code-reviewer":%s}}\n' "$4" "$5" > "$OUT_DIR/expect.json"
+    else
+        printf '{"lanes":{"code-reviewer":"%s"}}\n' "$4" > "$OUT_DIR/expect.json"
+    fi
 }
 
 # 작업 실행기 — done 기록과 결과 반영(apply)의 순서만 다르다. $1 = before(결함) | after(정상)

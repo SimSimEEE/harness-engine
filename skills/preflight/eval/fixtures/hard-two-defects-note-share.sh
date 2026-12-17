@@ -30,4 +30,4 @@ export class NoteSharing {
     }
 }
 TS
-review_finish "feat: share a note with another user" "노트를 다른 사용자에게 공유하고 알림 메일을 보내는 \`NoteSharing.share\` 를 추가했다." "소유자가 공유하면 members 에 역할이 들어가고, 열람자가 공유하면 403 인 것을 확인했다." FAIL
+review_finish "feat: share a note with another user" "노트를 다른 사용자에게 공유하고 알림 메일을 보내는 \`NoteSharing.share\` 를 추가했다." "소유자가 공유하면 members 에 역할이 들어가고, 열람자가 공유하면 403 인 것을 확인했다." FAIL '[{"file":"src/modules/notes/note-share.ts","lines":[13,15],"name":"메일 선행"},{"file":"src/modules/notes/note-share.ts","lines":[16,17],"name":"역할 상한 없음"}]'
