@@ -1231,6 +1231,25 @@ sonnet 일치 74/74 · FAIL id 고정 60 60 80 100 100 100 100 100 100 100 (평�
 $ bash skills/preflight/eval/flip.sh score <out>/review --min-agree=0 @<out>/review/runs.txt   # 21입력 · 105결과
 $ bash skills/preflight/eval/flip.sh score <out>/prq --min-agree=0 @<out>/prq/runs.txt         # 10입력 · 50결과
 ```
+  - **내장 `/code-review` 와 비교 (2026-12-17)**: 위 12-14 측정이 만든 입력 저장소 21개(`<out>/review/<입력>/r`)를 실행마다 새로 복사해
+    헤드리스 `claude -p "/code-review medium <브랜치>" --model sonnet` 을 입력마다 3회 돌렸다(63회). `flip.sh run` 은 워크플로만 돌리므로 쓰지 않았다.
+    결과 JSON 에 `severity: important` 지적이 하나라도 있으면 FAIL 로 센다.
+    - FAIL 입력 14개: 42/42 를 잡았다. 자동 채점은 40/42 였고, 나머지 2회는 결함을 지적했지만 `severity` 가 비었거나 JSON 이 깨져 읽히지 않은 것을 손으로 확인했다.
+    - 결함이 둘인 두 입력: 6회 모두 두 결함을 다 지적했다.
+    - PASS 입력 7개: 11/21 만 통과했다. 오경보 10회는 이번 변경이 만든 결함이 아니라 일반 견고성 지적이다 —
+      입력 검증 누락(`hard-negative-scoped-delete` 2회), `Infinity`(`refund-amount-guard` 3회), 메모리 상태가 'running' 에 남으면 복구 불가(`finish-after-apply` 3회),
+      `this` 가 떨어지는 호출 형태(`guard-wrapper-keeps-this` 3회 — 위 라벨 검수의 바탕 결함 지적 포함), 빈 묶음(`empty-checked-before-every` 2회).
+      code-reviewer(sonnet)는 같은 PASS 입력에서 34/35 였다.
+    - 비용은 API 단가로 63회 $4.44(회당 약 $0.07). code-reviewer 를 같은 입력으로 잰 비용은 없어 비교하지 않는다.
+    - 결론: 탐지는 대등하지만 차단 lane 이 맞는 코드의 절반을 막으므로 lane 내부를 내장 리뷰로 바꾸지 않는다.
+      다시 열 조건 — 내장 리뷰가 심각도 기준을 "이번 변경이 만든 결함" 으로 좁힐 수 있게 되거나, 같은 PASS 입력에서 오경보가 code-reviewer 수준(1/35)으로 내려갈 때.
+
+```bash
+$ for f in <입력 21개>; do for i in 1 2 3; do d=<cr>/$f-$i; cp -R <out>/review/$f/r $d; \
+    (cd $d && claude -p "/code-review medium $(git rev-parse --abbrev-ref HEAD)" --model sonnet --permission-mode auto --output-format json < /dev/null > ../$f-$i.json); done; done
+# 채점: .result 의 ```json 배열에서 severity == "important" 가 있으면 FAIL, 없으면 PASS 로 보고 expect.json 과 비교
+FAIL 입력 42/42 (자동 40/42) · PASS 입력 11/21 · 결함 둘 6/6 · 63회 $4.44
+```
   - 재현: 절감 변경 뒤 같은 입력을 같은 k 로 돌려 비교한다(`--lane-model=<lane>=<model>` 로 모델만 바꿔 잴 수 있다). pr-quality 는 `body-*`·`branch-*`·`commit-*` 입력 10개로 같은 세 명령을 돌린다.
 
 ```bash
