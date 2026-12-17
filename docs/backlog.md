@@ -1227,6 +1227,13 @@ sonnet 일치 74/74 · FAIL id 고정 60 60 80 100 100 100 100 100 100 100 (평�
     - 실행 105회 중 4회는 판정 뒤 헤드리스 세션이 결과 파일을 쓰기 전에 허락을 물으며 끝나 결과가 비었다. 같은 `run` 을 다시 돌려 빈 번호만 채웠다.
       고쳤다(2026-12-17): `flip.sh run` 이 헤드리스 세션에 `--allowedTools 'Edit(//<out 실경로>/**)'` 를 줘 <out> 아래 쓰기만 미리 허용한다(권한 모드 불변). 헤드리스 실측으로 규칙이 그 폴더 쓰기만 허용하는 것을 확인했다(`Write(//…)` 꼴은 경로가 먹지 않는다). flip run 자체로는 다시 재지 않았다.
       로그상 그 4회의 판정도 기대와 같았다.
+    - **결함 포착률(coverRate)**: 결함이 둘인 입력은 `FAIL` 이라는 판정어만으로는 둘 다 잡았는지 모른다. 그래서 픽스처가 expect.json 에
+      `"defects": {"code-reviewer": [{"file": "…", "lines": [a, b], "name": "짧은 이름"}]}` 로 결함 위치를 선언할 수 있다(`_review_base.sh` 의
+      `review_finish` 5번째 인자; id·rule 은 실행마다 갈려 쓰지 않는다). `flip.sh score` 는 그 lane 의 blocking 지적 중 파일이 같고 줄(`line`, 또는
+      `lines` 가 범위와 겹침)이 범위 안인 것이 있으면 그 결함을 잡은 것으로 세어, 입력별로 `coverRate`(실행 평균)와 결함별 포착 횟수를 사람이 읽는 출력의
+      `결함 포착` 줄과 `--json` 의 `rows[].coverRate`·`rows[].defects` 에 더한다. 참고 지표이며 exit 코드·`--min-agree` 는 일치율만 본다. 선언이 없는
+      입력은 출력이 그대로다. 지금 선언한 입력은 `hard-two-defects-batch-refund`·`hard-two-defects-note-share` 둘이다. 12-14 결과 파일로 다시 세면
+      batch-refund 100%(5/5·5/5), note-share 80%(메일 선행 5/5·역할 상한 3/5) 다 — 후자의 2회는 두 결함을 지적 하나(13행)에 함께 써서 줄 매칭이 둘째를 놓친다.
 
 ```bash
 $ bash skills/preflight/eval/flip.sh score <out>/review --min-agree=0 @<out>/review/runs.txt   # 21입력 · 105결과
