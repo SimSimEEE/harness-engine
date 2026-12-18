@@ -10,6 +10,10 @@ blocking 없이 끝났다. 게이트가 요구한 것이 아니라 참고를 쫓
 
 ## 열림
 
+### `tests-tampered` 거부 메시지가 어느 호출이 문제인지 보여 주지 않는다
+
+"nonce 를 언급한 도구 호출이 N건" 만 낸다 — 첫 호출의 명령 앞부분(`non-canonical-cmd` 처럼)을 함께 내게 한다. 판정 경로(`tests-evidence.py`)라 동결 뒤에 연다.
+
 ### 같은 `PF_CLS_DIR` 로 두 레포 게이트를 겹쳐 돌리면 앞 게이트의 분류 데이터 스크립트가 덮인다
 위치: `skills/preflight/adapters/claude-code/cls-data-script.py`(`NAME = 'claude-preflight.classify.wf.js'`) · `preflight-run.sh` prepare.
 
