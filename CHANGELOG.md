@@ -4,6 +4,17 @@
 동작이 바뀌는 변경만 MINOR 를 올린다. 태그는 `v<MAJOR.MINOR>.<n>` 이고, 인계·고정 지점에만 단다.
 각 항목의 `#N` 은 이 레포의 PR 번호다. 문서·측정 기록만 바꾼 PR 은 묶어서 적는다.
 
+## v2.10.2 (2026-12-17)
+
+문서만 바꿨다. ENGINE_VERSION 은 2.10 그대로이고 엔진 동작은 바뀌지 않는다. 12-17 인계 재시험에서 문서만으로 풀리지 않은 곳을 메운다 (#122)
+
+- SKILL.md: Workflow 가 작업 폴더 밖 `scriptPath` 를 거부할 때의 정해진 대처 — `PF_CLS_DIR` 로 prepare 를 다시 돌려 사본 경로를 받는다
+- SKILL.md: 결정론 테스트의 세 명령 앞에 `cd`·환경변수를 붙이지 않는다 — 붙이면 `tests-tampered`(after)·`non-canonical-cmd`(start·wait)로 거부된다
+- reference/categories-profiles.md: 카테고리 규칙 키 전체 표(필수·선택·없을 때 기본 동작, `convention` 을 정의하면 `conventionScope` 기본값이 빠진다)와 `ctx` 속성 목록
+- troubleshooting.md: after-tests·`run-tests.sh` 에는 `PF_OVERLAY_DIR` 가 필요 없다(7절), 첫 게이트 소요 시간, `tests-tampered` 에 걸리는 호출 모양
+- troubleshooting.md·examples/overlay-minimal/README.md: 소스 줄 번호 인용을 파일·함수 이름으로 바꿨다(줄 번호는 이미 밀려 있었다)
+- backlog: `tests-tampered` 거부 메시지가 문제 호출을 보여 주게 하기
+
 ## v2.10.1 (2026-12-17)
 
 v2.10.0 태그 뒤에 머지된 변경이다. ENGINE_VERSION 은 2.10 그대로다.

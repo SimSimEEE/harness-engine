@@ -197,6 +197,9 @@ prepare 출력의 세 명령을 **글자 그대로**, 각각 **별도 Bash 호�
 명령을 고치거나 다른 경로로 부르지 마라. 결과 디렉터리(`<공통 gitdir>/claude-preflight.tests/<nonce>/`)를 셸·Write 로 만지지 마라 — 기록 단계가
 메인 세션 전사에서 정본 명령과 그 출력을 대조해 `tests-no-evidence`(detail `non-canonical-cmd` 포함)·`tests-tampered` 로 거부한다. 로그는 Read 로 본다.
 `afterCmd` 뒤의 출력 후처리(`| jq …`·`> 파일; …` 같은 파이프·리다이렉트·다음 명령)는 받지만, 그 꼬리가 nonce 나 결과 디렉터리(`claude-preflight.tests`)를 언급하면 `tests-tampered` 로 거부한다.
+**세 명령의 앞에는 아무것도 붙이지 마라** — `cd <경로> &&`·`PF_OVERLAY_DIR=…`·`env …` 같은 접두를 붙이면 정본과 글자가 달라져 기록이 거부된다
+(`afterCmd` 는 `tests-tampered`, start·wait 는 `tests-no-evidence` 의 `non-canonical-cmd`). 거부 메시지는 어느 호출이 문제인지 보여 주지 않으므로 처음부터 지킨다.
+명령은 엔진·레포를 절대경로로 담고 있어 `cd` 가 필요 없고, 저장된 분류를 읽으므로 `PF_OVERLAY_DIR` 도 필요 없다(`docs/troubleshooting.md` 7절).
 test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFallback` — 러너를 정하지 못했다)을 낼 때뿐이다.
 옛 스위치 `PF_TESTS` 가 환경에 남아 있으면 분류가 exit 2 로 멈춘다(값과 상관없이 — `unset PF_TESTS` 뒤 다시 돌린다).
 
@@ -214,6 +217,13 @@ test-runner 에이전트가 도는 것은 after-tests 가 FALLBACK(`args.testsFa
 
 **`preflight-run.sh prepare` 의 출력(`action=workflow`)이 이 호출의 인자다** — `Workflow({ scriptPath: <출력의 scriptPath>, args: <출력의 args> })`.
 `round`·`priorFindings`·`prBodyFile` 은 prepare 의 `--round=N`·`--prior=<파일>`·`--body-file=<초안>` 에서 채워진다. 아래는 그 인자의 뜻이다.
+
+**scriptPath 는 세션이 읽을 수 있는 자리여야 한다.** Workflow 는 세션의 작업 폴더·추가된 폴더 밖의 scriptPath 를 "읽을 수 있는 파일이 아니다" 로
+거부한다. 엔진 체크아웃·설치본이 작업 폴더 밖이면 기본 scriptPath(엔진의 `preflight.js`)가 그렇다 — 심링크 경로로 주거나 Read 로 먼저 읽어도 같다.
+정해진 대처는 하나다: prepare 를 `PF_CLS_DIR=<세션이 읽을 수 있고 대상 작업 트리 밖인, 이미 있는 폴더>` 로 **다시** 돌린다(작업 폴더 안 대상 레포의 gitdir —
+`git rev-parse --absolute-git-dir` — 또는 세션 scratchpad). prepare 가 `preflight.js` 의 같은 바이트 사본을 그 폴더에 만들어 scriptPath 로 내고,
+`action=run-tests` 면 after-tests 가 같은 값을 낸다. 인라인 `script` 로 옮겨 적거나 손으로 복사하지 않는다 — 16만 바이트를 다시 쓰면 글자가 바뀔 수 있고,
+손 사본은 엔진이 바이트가 같다고 보증하지 않는다(prepare 사본을 확인하려면 `cmp <엔진의 preflight.js> <scriptPath>`).
 
 ```
 Workflow({ scriptPath: "$P/adapters/claude-code/preflight.js" 의 절대경로 (심링크면 원본 경로; 읽을 수 있는 파일이어야 한다),

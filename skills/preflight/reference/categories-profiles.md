@@ -14,6 +14,54 @@
 
 카테고리 규칙 키 중 관례 판정(`convention(ctx, lane)` 이 돌려주는 `conventionScope`·`conventionDoc`·`conventionCheck`)의 계약은 `examples/overlay-minimal/README.md` 「`convention(ctx, lane)` 계약」이 정본이다.
 
+### 카테고리 규칙 키 (`categories/<이름>/rules.py`)
+
+`classify.sh` 의 「카테고리」 주석과 `_rule(<이름>)` 을 부르는 자리에서 뽑은 전체 목록이다. 엔진은 **소속 카테고리의** `rules.py` 만 읽고(`_rule`),
+선택 키가 없으면 아래 「없을 때」대로 돈다. 그 사유 문자열은 `category-not-applicable — <무엇> 은(는) 카테고리 <이름> 의 규칙이 아니다`(`_na`)다.
+키를 더하거나 고치면 이 표와 `classify.sh` 「카테고리」 주석을 같이 고친다.
+
+| 키 | 형 | 필수 | 엔진이 쓰는 곳 | 없을 때 |
+|---|---|---|---|---|
+| `match(ctx)` | 함수 → 근거 신호 목록(비면 비소속) | **필수** | 소속 판정. `fallback` 카테고리의 `match` 는 부르지 않지만 있어야 한다 | 적재 실패(exit 3, "rules.py 에 match(ctx) 가 없다") |
+| `procedures.json` | 파일 `{"procedures": [{id, text}…]}` (키가 아니라 같은 디렉터리의 파일) | **필수** | 조회(`category.sh`)·요청 시점 훅의 절차 줄 | 적재 실패(exit 3) |
+| `convention(ctx, lane)` | 함수 → dict | 선택 | 선택된 `code-reviewer`·`test-runner` 의 `laneMeta` 에 `update` | 엔진이 `conventionScope` = `_na('사내 관례 판정')` 을 넣어 관례 판정을 끈다. **정의하면 이 기본값이 사라진다** — 일부 lane 만 끄려면 그 lane 에 `{'conventionScope': '<사유>'}` 를 직접 돌려준다 |
+| `suites(ctx, changed)` | 함수 → `[{name, cmd, why, …}]` | 선택 | 레포 회귀 스위트. `why` 의 파일로 test-runner 를 고르고 결정론 실행기가 `cmd` 를 돌린다 | 카테고리 스위트 없음(엔진 공통 Python·Rust 스위트는 따로 더해진다) |
+| `vault_docs(ctx, files)` | 함수 → 경로 목록 | 선택 | `vault-linter` 대상 | 대상 없음(`no-vault-doc-change`) |
+| `vault_link(ctx)` | 함수 → `{status, note?, source?, …}` (`REGISTERED` 면 연결) | 선택 | vault 등록 조회 | 조회하지 않고 `NOT_APPLICABLE` |
+| `VAULT_SYNC` | 참 값 | 선택 | PR·all 모드에서 등록된 레포면 `vault-sync` 선택 | `vault-sync` 미선택(`_na`) |
+| `vault_dir_fallback(ctx)` | 함수 → 경로 문자열 | 선택 | `VAULT_DIR`·`config.json` 의 `vaultDir` 가 둘 다 없을 때 vault 위치 | vault 위치 없음(`''`) |
+| `DEP_KEY_EXTRA` | 정규식 문자열 튜플 | 선택 | `package.json` diff 에서 타입·의존성 lane(`crossrepo-impact`)을 고르는 줄 패턴에 더한다 | `version`·`dependencies`·`devDependencies`·`peerDependencies` 줄만 |
+| `ALL_MODE_FORCED` | lane 이름 튜플 | 선택 | `mode=all` 에서 대상이 없어도 강제로 돌 lane 에 더한다 | `code-reviewer`·`test-runner`·`crossrepo-impact` 만 |
+| `SECRET_SCAN` | `'auto'` \| `'always'` | 선택 | `'auto'` 면 결정론 스캔이 CLEAN 일 때 `secret-scanner` 를 건너뛴다(`mode=all` 은 늘 `'always'`). `secret-scan.sh`·기록 단계도 같은 값을 읽는다 | `'always'`(알 수 없는 값도 같다) |
+| `SECRET_SENSITIVE_EXTRA` | glob 문자열 튜플 | 선택 | `secret-scan.sh` 의 민감 경로에 더한다(형식이 틀리면 스캔 실패) | 엔진 기본 민감 경로만 |
+| `qa_meta(ctx)` | 함수 → dict(예: `devBaseUrl`) | 선택 | `--qa` 라운드의 QA 대상 메타에 합친다 | 배포 엔드포인트 없음 |
+| `QA_HINT` | `{'commit': 문자열, 'pr': 문자열}` | 선택 | `--qa` 없이 코드가 바뀐 라운드의 `qa-runner`·`qa-reviewer` 미선택 사유(dev 배포 안내) | 사유가 `_na('dev 배포 안내')` |
+| `qa_session(ctx, role, site)` | 함수 → `{'status': 'OK'\|'MISSING'\|'EXPIRED'\|'ERROR', 'path'(OK 면 절대경로), 'reason'?, 'fix'?}` | 선택 | `--qa-session` 선언마다 보관함 점검(토큰 값은 읽지 않는다) | 선언하면 `UNSUPPORTED` → prepare 사전 검사 `qa-session/unsupported` 로 막힌다. 선언이 없으면 무관 |
+
+선언 파일 `categories/categories.json` 은 `{"categories": [이름…], "fallback"?: 이름}` 이다. `fallback`(전체에서 하나)은 어느 카테고리에도 신호가 없을 때만 소속된다.
+
+### `ctx` 속성
+
+규칙 함수가 받는 `ctx` 는 `classify.sh` 의 `ctx = types.SimpleNamespace(…)` 하나다. 넘어가는 속성은 아래가 전부다.
+
+| 속성 | 값 |
+|---|---|
+| `root` | 레포 루트(`pathlib.Path`, `git rev-parse --show-toplevel`) |
+| `dir` | 같은 레포 루트(문자열) |
+| `mode` | `'commit'`·`'pr'`·`'all'`. 조회(`category.sh`)는 `'commit'` 이다 |
+| `qa` | `--qa` 라운드면 `True` |
+| `selfdir` | 엔진의 `skills/preflight` 디렉터리(절대경로 문자열) |
+| `catdir` | `match` 를 부를 때는 **그 카테고리의** 디렉터리, 그 밖의 규칙에서는 소속 카테고리 디렉터리(`Path`). 규칙 파일 옆의 검사기·데이터 경로를 만들 때 쓴다 |
+| `snap_token` | 회귀 명령 안의 스냅숏 경로 자리 표시(`'<스냅숏>'`). `suites` 의 `cmd` 에 넣으면 실행 때 스냅숏 경로로 바뀐다 |
+| `snap_has(rel)` | 스냅숏(commit 은 인덱스, pr 은 HEAD)에 그 레포 상대 경로가 있는가 |
+| `snap_read(rel)` | 스냅숏의 그 파일 내용(문자열), 없으면 `None` |
+| `snap_under(prefix, suffixes)` | `prefix/` 아래(깊이 무관)에 `suffixes` 로 끝나는 스냅숏 파일이 있는가 |
+| `git(*args)` | 레포 루트에서 `git <args>` 를 돌린 stdout(실패면 `''`) |
+| `vgit(vd, *args, timeout=30)` | `git -C <vd> <args>` 의 `(returncode, stdout, stderr)`. 터미널 프롬프트를 끈다(vault 조회용) |
+| `vault_dir()` | vault 위치(`VAULT_DIR` → `config.json` 의 `vaultDir` → `vault_dir_fallback(ctx)`), 없으면 `''`. `match` 안에서는 소속이 정해지기 전이라 폴백 규칙을 부를 수 없다 |
+
+`ctx` 의 속성은 엔진 내부 계약이다 — 위에 없는 이름(분류 중간값 등)에 기대지 않는다.
+
 레포의 카테고리·근거·그 카테고리의 절차 요구를 미리 보려면 조회 명령을 쓴다(읽기 전용 — 분류 파일·영수증·로그를 쓰지 않고
 vault 를 fetch 하지 않는다). 판정은 classify.sh 와 같은 코드이고 입력은 commit 모드와 같다:
 
