@@ -1738,3 +1738,32 @@ for k in ('implementer','change-planner','plan-reviewer'):
   workspace 는 `Running` 경로가 어느 crate 기준인지 확정할 수 없어 항목 file 이 빈 문자열이고 `inventoryGaps`(`…:no-location`)에 남는다 — 그 파일을 지목한
   계획 항목은 "실행 안 됨" 이 아니라 미정이다. 플랫폼 `cfg` 로 빠진 테스트는 목록에 없다. `[workspace]` 판정은 줄 머리의 `[workspace]` 절 텍스트 매칭이다
   (`exclude`·`default-members` 는 보지 않는다).
+
+## 2026-12-28
+
+### 결정론 테스트 실행이 체크아웃의 요구 node 를 쓴다
+
+- **왜**: 세션 셸의 `PATH` 맨 앞 node 가 v16 인데 레포는 node 22 를 요구(`.nvmrc`·`engines`)했다. node 16 에서는 jest 워커가 동적 import 에서
+  죽어 jest 가 끝나지 않았고 테스트 7건이 실패했다 — 같은 코드가 node 22 로는 45개 스위트 8,666건 전부 통과한다. 데스크톱 앱 세션의 `PATH` 에는
+  nvm 설치본의 `bin` 이 이름순으로 전부 들어 있어 가장 낮은 버전이 잡히고, 앱을 다시 띄워도 같다. 정본 명령(start·wait·after)은 글자 그대로
+  실행돼야 해서(`non-canonical-cmd`·`tests-tampered`) 세션이 `PATH` 를 바꿔 줄 수 없다 — 맞출 수 있는 곳은 엔진뿐이다.
+- **무엇**: `run-tests.py` 일꾼이 체크아웃(target·baseline·mutation 각각)마다 요구 node 를 읽어 nvm 설치본(`$NVM_DIR/versions/node`, 그다음
+  `~/.nvm/versions/node`)에서 고르고, 그 `bin` 을 그 체크아웃에서 도는 모든 자식(eslint·tsc·러너·회귀 명령·관례 검사)의 `PATH` 앞에 둔다.
+  - 요구: `.nvmrc` 의 첫 줄(숫자 꼴 `22`·`22.15`·`v22.15.1`). 없거나 숫자 꼴이 아니면(`lts/*` 등) `package.json` 의 `engines.node` 범위식.
+  - `.nvmrc` 선택 순서: 셸 `PATH` 의 node 가 정확히 맞으면 그대로 → 정확히 맞는 설치본(`nvm-exact`) → 셸 `PATH` 의 node 가 같은 major 면 그대로 →
+    같은 major 의 최신 설치본(`nvm-major`) → 셸 `PATH` 그대로(불일치).
+  - `engines.node` 선택 순서: 셸 `PATH` 의 node 가 범위를 채우면 그대로 → 범위를 채우는 **가장 낮은 major 의 최신** 설치본(`nvm-range`) → 셸 `PATH` 그대로.
+    `>=22` 에 가장 높은 설치본(홀수·최신 major)을 고르지 않는다 — 선언된 하한에 가까운 줄이 레포가 실제로 돌려 본 버전일 가능성이 높다.
+  - 고른 설치본은 `node --version` 으로 다시 재서 디렉터리 이름과 같을 때만 쓴다.
+- **기록**: `result.json` 의 `node.<role>` = `{source, required, basis, used, satisfied}`. 이름만 싣는다(설치 경로·환경 값 없음).
+  `basis` 는 `no-requirement`·`unparsed`·`path`·`nvm-exact`·`nvm-major`·`nvm-range`. 요구가 있으면 `wait` 요약에 `node:` 줄이 나온다.
+- **못 맞출 때**: 맞는 설치본이 없으면 지금처럼 셸 `PATH` 의 node 로 돌리고, `satisfied: false` 와 blocking 이 아닌 `not-verified` 지적
+  (`환경 원인 — … 요구 node 와 실제 node 가 다르다`, file 은 `.nvmrc`·`package.json`, symbol 은 `node:<role>`)을 남긴다. 요약에는 `MISMATCH` 가 붙는다.
+  **blocking 으로 두지 않은 이유**: 판정 로직을 바꾸지 않기 위해서다 — 테스트가 그 node 로 깨지면 이미 기존 규칙(`new-test-failure`·`not-verified`)이
+  막고, 통과하면 막을 근거가 없다(`engines` 를 넓게 적어 두고 다른 node 로 도는 레포를 새로 막게 된다). 지적은 깨진 원인을 node 로 짚게 하는 단서다.
+- **바꾸지 않은 것**: 정본 명령의 글자, 판정(차집합·not-verified 규칙), 증거 대조(`tests-evidence.py`). 요구가 없는 레포(`no-requirement`)는
+  node 를 재지도 않고 `PATH` 도 그대로다.
+- **한계**: nvm 설치본만 본다(fnm·volta·asdf 는 보지 않는다 — 그 환경에서 불일치면 지적만 나온다). 설치는 하지 않는다. nvm alias(`lts/*`·`node`·`stable`)와
+  `engines` 의 하이픈 범위·프리릴리스는 해석하지 않고 `unparsed` 로 남긴다. `.nvmrc` 의 major 만 같은 설치본으로 돌면 `satisfied: true` 다(minor 차이는 `basis` 로만 보인다).
+  `node_modules` 는 원본 레포 것을 링크하므로 네이티브 모듈이 다른 node ABI 로 빌드돼 있으면 따로 깨진다.
+- **어디에**: `run-tests.py`(`node_requirement`·`node_range`·`node_installs`·`node_select`, `Worker.run` 의 `PATH`) · `run-tests.sh` 머리 주석 · meta-test RT19.

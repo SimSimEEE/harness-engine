@@ -475,3 +475,106 @@ _rt_run "$RTW/cs" "$RTW/csc/cls.json" "$RTW/csc/snaps.json" PATH="$RTW/cargo-pas
 _rt18qs=$(_rt_q "$(_rt_result "$RTW/cs" "$RTW/csc/cls.json")" 'd["status"], sorted({i["file"] for i in d["inventory"]})')
 [ "$_rt18qs" = "PASS ['sub/src/lib.rs', 'sub/tests/modes.rs']" ] \
   && ok "RT18: 하위 crate 실행의 inventory file 은 레포 상대(sub/ 접두)다" || ng "RT18: 하위 crate 의 파일 경로가 다르다 ($_rt18qs)$(_diag "$T/py.err")" "PASS ['sub/src/lib.rs', 'sub/tests/modes.rs']"
+
+# RT19 — 요구 node(DECISIONS.md 2026-12-28): 체크아웃의 .nvmrc(없으면 engines.node)에 맞는 nvm 설치본의 bin 이 자식 PATH 앞에 온다.
+#  가짜 node 는 버전만 찍는 셸 스크립트이고, 가짜 jest 는 자기 PATH 에서 잡힌 `node --version` 과 $PWD 를 $NODE_TRACE 에 남긴다.
+#  셸 PATH 의 node 는 v16.17.0 으로 고정하고 HOME 을 빈 디렉터리로 둔다(실제 ~/.nvm 을 읽지 않는다).
+_rt_nvm(){ local d="$RTW/nvm-$1" v; shift; mkdir -p "$d/versions/node"
+  for v in "$@"; do mkdir -p "$d/versions/node/v$v/bin"; printf '#!/bin/sh\necho v%s\n' "$v" > "$d/versions/node/v$v/bin/node"; chmod +x "$d/versions/node/v$v/bin/node"; done; }
+mkdir -p "$RTW/n16" "$RTW/home-nv"; printf '#!/bin/sh\necho v16.17.0\n' > "$RTW/n16/node"; chmod +x "$RTW/n16/node"
+# 레포: <이름> <기준선 .nvmrc> <대상 .nvmrc> [package.json] — 빈 값이면 .nvmrc 를 두지 않는다. 기준선 커밋은 _rt19b_<이름>.
+_rt19pkg='{"name":"x","scripts":{"test":"jest"}}'
+_rt_nrepo(){ local r="$RTW/nr-$1"; _rt_repo "$r" "${4:-$_rt19pkg}"
+  [ -z "$2" ] || { echo "$2" > "$r/.nvmrc"; git -C "$r" add .nvmrc; git -C "$r" "$G" -qm base; }
+  eval "_rt19b_$1=\$(git -C \"\$r\" rev-parse HEAD)"
+  echo t > "$r/target.marker"; [ -z "$3" ] || echo "$3" > "$r/.nvmrc"; git -C "$r" add -A; git -C "$r" "$G" -qm target
+  mkdir -p "$r/node_modules/.bin"
+  cat > "$r/node_modules/.bin/jest" <<'SH'
+#!/bin/sh
+for a in "$@"; do case "$a" in --outputFile=*) out=${a#--outputFile=};; esac; done
+printf '%s %s\n' "$(node --version)" "$PWD" >> "$NODE_TRACE"
+printf '{"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,"numFailedTestSuites":0,"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResults":[{"status":"passed","fullName":"a ok","title":"ok"}]}]}\n' "$PWD" > "$out"
+SH
+  chmod +x "$r/node_modules/.bin/jest"; }
+# 실행: <이름> <nvm 이름> → 완료 출력. 결과는 _rt_nres <이름> '<식>'. 추적은 $RTW/nt-<이름>
+_rt_nrun(){ local r="$RTW/nr-$1" d="$RTW/nc-$1" b; mkdir -p "$d"; eval "b=\$_rt19b_$1"
+  _rt_synth "$d" "$r" '{"tscOnly": false, "eslintConfig": false, "_files": ["m.txt"]}' "" "$b"
+  _rt_run "$r" "$d/cls.json" "$d/snaps.json" HOME="$RTW/home-nv" NVM_DIR="$RTW/nvm-$2" PATH="$RTW/n16:$PATH" NODE_TRACE="$RTW/nt-$1" PF_JEST_LOCK="$RTW/jlock-nv"; }
+_rt_nres(){ _rt_q "$(_rt_result "$RTW/nr-$1" "$RTW/nc-$1/cls.json")" "($2)"; }
+_rt_nseen(){ cut -d' ' -f1 "$RTW/nt-$1" 2>/dev/null | tr '\n' ' '; }
+_rt19nd='[(k, v.get("basis"), v.get("used"), v.get("satisfied")) for k, v in sorted(d["node"].items())]'
+
+# 정확히 맞는 설치본 — 셸 PATH 는 v16 이지만 target·baseline 둘 다 v22.15.1 로 돈다. 결과에는 버전·근거 이름만 남고 경로는 없다.
+_rt_nvm ex 16.17.0 22.15.1 22.20.0; _rt_nrepo ex 22.15.1 22.15.1; _rt19a=$(_rt_nrun ex ex)
+_rt19q=$(_rt_nres ex "d['status'], $_rt19nd, [f for f in d['findings']], d['node']['target']['source'], d['node']['target']['required']")
+_rt19want="('PASS', [('baseline', 'nvm-exact', 'v22.15.1', True), ('target', 'nvm-exact', 'v22.15.1', True)], [], '.nvmrc', '22.15.1')"
+[ "$_rt19q" = "$_rt19want" ] && [ "$(_rt_nseen ex)" = "v22.15.1 v22.15.1 " ] \
+  && ok "RT19: .nvmrc 22.15.1 이면 셸 PATH 의 node(v16)가 아니라 nvm 설치본 v22.15.1 로 target·baseline 러너가 돌고 result.json node 에 버전·근거(nvm-exact)가 남는다" \
+  || ng "RT19: 요구 node 선택이 다르다 [$_rt19q | 러너가 본 node: $(_rt_nseen ex)]$(_diag "$T/py.err")" "$_rt19want · v22.15.1 v22.15.1"
+_rt19p=$(python3 - "$(_rt_result "$RTW/nr-ex" "$RTW/nc-ex/cls.json")" "$RTW" <<'PY' 2>"$T/py.err"
+import json, sys
+print(sys.argv[2] in json.dumps(json.load(open(sys.argv[1]))['node'], ensure_ascii=False))
+PY
+)
+case "$_rt19a" in *"node: baseline=v22.15.1(nvm-exact) target=v22.15.1(nvm-exact)"*) _rt19l=y;; *) _rt19l=n;; esac
+[ "$_rt19p" = False ] && [ "$_rt19l" = y ] \
+  && ok "RT19: result.json node 에는 설치 경로가 실리지 않고(이름만), wait 요약에 node 줄이 나온다" \
+  || ng "RT19: node 기록·요약 줄이 다르다 [경로 포함=$_rt19p 요약 줄=$_rt19l]$(_diag "$T/py.err")" "False · y"
+
+# 정확한 설치본이 없으면 같은 major 의 최신
+_rt_nvm mj 16.17.0 22.9.0 22.20.0 24.1.0; _rt_nrepo mj 22.15.1 22.15.1; _rt_nrun mj mj >/dev/null
+_rt19q=$(_rt_nres mj "d['status'], $_rt19nd"); _rt19want="('PASS', [('baseline', 'nvm-major', 'v22.20.0', True), ('target', 'nvm-major', 'v22.20.0', True)])"
+[ "$_rt19q" = "$_rt19want" ] && [ "$(_rt_nseen mj)" = "v22.20.0 v22.20.0 " ] \
+  && ok "RT19: 정확히 맞는 설치본이 없으면 같은 major 의 최신(v22.20.0)을 쓴다 (nvm-major)" \
+  || ng "RT19: 같은 major 선택이 다르다 [$_rt19q | $(_rt_nseen mj)]$(_diag "$T/py.err")" "$_rt19want"
+
+# 맞는 설치본이 없으면 지금처럼 셸 PATH 의 node 로 돌고, 불일치가 blocking 아닌 not-verified(환경 원인)로 드러난다 — 판정은 그대로 PASS
+_rt_nvm no 16.17.0 18.20.0; _rt_nrepo no 22.15.1 22.15.1; _rt19a=$(_rt_nrun no no)
+_rt19q=$(_rt_nres no "d['status'], $_rt19nd, [(f['rule'], f['file'], f['symbol'], f['blocking'], '환경 원인' in f['summary'] and 'v16.17.0' in f['summary']) for f in d['findings']]")
+_rt19want="('PASS', [('baseline', 'path', 'v16.17.0', False), ('target', 'path', 'v16.17.0', False)], [('not-verified', '.nvmrc', 'node:baseline', False, True), ('not-verified', '.nvmrc', 'node:target', False, True)])"
+case "$_rt19a" in *"MISMATCH 22.15.1"*) _rt19l=y;; *) _rt19l=n;; esac
+[ "$_rt19q" = "$_rt19want" ] && [ "$(_rt_nseen no)" = "v16.17.0 v16.17.0 " ] && [ "$_rt19l" = y ] \
+  && ok "RT19: 맞는 설치본이 없으면 셸 PATH 의 node 로 돌고(판정 불변), 요구와 다른 node 가 not-verified(환경 원인, blocking 아님)와 요약의 MISMATCH 로 드러난다" \
+  || ng "RT19: 설치본 없음 처리가 다르다 [$_rt19q | $(_rt_nseen no) | 요약 MISMATCH=$_rt19l]$(_diag "$T/py.err")" "$_rt19want"
+
+# 대상과 기준선의 .nvmrc 가 다르면 체크아웃마다 따로 고른다 — 기준선(16)은 셸 PATH 의 v16 그대로, 대상(22.15.1)은 설치본
+_rt_nrepo df 16 22.15.1; _rt_nrun df ex >/dev/null
+_rt19q=$(_rt_nres df "d['status'], $_rt19nd"); _rt19want="('PASS', [('baseline', 'path', 'v16.17.0', True), ('target', 'nvm-exact', 'v22.15.1', True)])"
+[ "$_rt19q" = "$_rt19want" ] && [ "$(_rt_nseen df)" = "v22.15.1 v16.17.0 " ] \
+  && ok "RT19: 대상과 기준선의 .nvmrc 가 다르면 체크아웃마다 따로 고른다 (대상 v22.15.1 · 기준선은 셸 PATH 의 v16 그대로)" \
+  || ng "RT19: 체크아웃별 선택이 다르다 [$_rt19q | $(_rt_nseen df)]$(_diag "$T/py.err")" "$_rt19want"
+
+# .nvmrc 가 없으면 package.json engines.node — 범위를 채우는 가장 낮은 major 의 최신. 못 읽는 .nvmrc(lts/*)는 engines 로 넘어간다
+_rt_nvm rg 16.17.0 22.15.1 22.3.0 24.1.0
+_rt_nrepo en "" "" '{"name":"x","scripts":{"test":"jest"},"engines":{"node":">=22"}}'; _rt_nrun en rg >/dev/null
+_rt_nrepo lt 'lts/*' 'lts/*' '{"name":"x","scripts":{"test":"jest"},"engines":{"node":"^22.1.0 || 24"}}'; _rt_nrun lt rg >/dev/null
+_rt19q="$(_rt_nres en "d['node']['target']")|$(_rt_nres lt "d['node']['target']")|$(_rt_nseen en)|$(_rt_nseen lt)"
+_rt19t="{'basis': 'nvm-range', 'required': '%s', 'satisfied': True, 'source': 'package.json engines.node', 'used': 'v22.15.1'}"
+_rt19want="$(printf "$_rt19t" '>=22')|$(printf "$_rt19t" '^22.1.0 || 24')|v22.15.1 v22.15.1 |v22.15.1 v22.15.1 "
+[ "$_rt19q" = "$_rt19want" ] \
+  && ok "RT19: .nvmrc 가 없거나 못 읽는 꼴(lts/*)이면 engines.node 범위를 채우는 가장 낮은 major 의 최신 설치본을 쓴다 (nvm-range)" \
+  || ng "RT19: engines.node 선택이 다르다 [$_rt19q]$(_diag "$T/py.err")" "$_rt19want"
+
+# 요구를 해석하지 못하면(.nvmrc lts/*, engines 없음) 지금처럼 돌고 unparsed 로만 남는다. 요구가 없으면 no-requirement 이고 node 를 재지 않는다
+_rt_nrepo up 'lts/*' 'lts/*'; _rt_nrun up ex >/dev/null
+_rt19q="$(_rt_nres up "d['status'], d['node']['target'], d['findings']")|$(_rt_nseen up)|$(_rt_q "$(_rt_result "$RTW/jr" "$RTW/jc-w2/cls.json")" 'd["node"]')"
+_rt19want="('PASS', {'basis': 'unparsed', 'required': 'lts/*', 'satisfied': None, 'source': '.nvmrc', 'used': 'v16.17.0'}, [])|v16.17.0 v16.17.0 |{'baseline': {'basis': 'no-requirement'}, 'target': {'basis': 'no-requirement'}}"
+[ "$_rt19q" = "$_rt19want" ] \
+  && ok "RT19: 해석하지 못하는 요구(lts/*)는 셸 PATH 그대로 돌고 unparsed 로 남는다. 요구가 없는 레포는 no-requirement 다" \
+  || ng "RT19: 해석 불가·요구 없음 처리가 다르다 [$_rt19q]$(_diag "$T/py.err")" "$_rt19want"
+
+# 범위식 해석(node_range) — 읽는 꼴과 읽지 않는 꼴
+_rt19q=$(python3 -B - "$(dirname "$RT")/run-tests.py" <<'PY' 2>"$T/py.err"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('rt', sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+T = [('>=22', (22, 0, 0), 1), ('>=22', (16, 17, 0), 0), ('^22.1.0', (22, 15, 1), 1), ('^22.1.0', (22, 0, 9), 0), ('^22.1.0', (23, 0, 0), 0),
+     ('18 || 20', (20, 1, 0), 1), ('18 || 20', (19, 0, 0), 0), ('>=18 <23', (22, 9, 9), 1), ('>=18 <23', (23, 0, 0), 0), ('22.x', (22, 3, 0), 1),
+     ('~22.15', (22, 15, 9), 1), ('~22.15', (22, 16, 0), 0), ('>= 22', (25, 0, 0), 1), ('>22', (22, 9, 0), 0), ('>22', (23, 0, 0), 1),
+     ('<=22', (22, 9, 0), 1), ('<=22', (23, 0, 0), 0), ('^0.2.3', (0, 2, 9), 1), ('^0.2.3', (0, 3, 0), 0), ('*', (1, 0, 0), 1), ('=22.15.1', (22, 15, 1), 1)]
+bad = [(s, v) for s, v, w in T if bool(m.node_range(s)(v)) != bool(w)]
+print(bad, [m.node_range(s) is None for s in ('18 - 20', 'lts/*', '>=22.0.0-rc.1', '')])
+PY
+)
+[ "$_rt19q" = "[] [True, True, True, True]" ] \
+  && ok "RT19: engines.node 범위식(>=·>·<·<=·^·~·x·||·공백 결합) 21건의 판정이 맞고, 하이픈 범위·태그·프리릴리스·빈 값은 해석하지 않는다" \
+  || ng "RT19: 범위식 해석이 다르다 [$_rt19q]$(_diag "$T/py.err")" "[] [True, True, True, True]"
