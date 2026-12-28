@@ -409,6 +409,172 @@ def child_env_drop(name):
             or (name.startswith('CLAUDE') and re.search(r'TOKEN|SECRET', name) is not None))
 
 
+# ── node 버전 ────────────────────────────────────────────────────────────────────────────────────
+# 검사 대상 체크아웃이 요구하는 node(.nvmrc, 없거나 못 읽으면 package.json engines.node)를 nvm 설치본에서 찾아 그 bin 을 자식 PATH 앞에 둔다
+#  (DECISIONS.md 2026-12-28). 정본 명령은 글자 그대로 실행돼야 해서 세션이 PATH 를 바꿔 줄 수 없다 — 셸 PATH 맨 앞의 node 가 레포 요구와
+#  다르면(실측: v16 으로 node 22 레포의 jest 워커가 죽었다) 엔진이 맞춰야 한다. 못 맞추면 지금처럼 돌리고 불일치를 결과에 남긴다.
+NODE_DIR_RE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
+
+
+def _node_partial(s):
+    """'22' · 'v22.15' · '22.x' · '22.15.1' → 정수 튜플(길이 0~3). 숫자 꼴이 아니면 None."""
+    s = s.strip()
+    if s[:1] in ('v', 'V'):
+        s = s[1:]
+    if s in ('', '*', 'x', 'X'):
+        return ()
+    out = []
+    for part in s.split('.'):
+        if part in ('x', 'X', '*'):
+            break
+        if not part.isdigit():
+            return None
+        out.append(int(part))
+    return tuple(out) if len(out) <= 3 else None
+
+
+def _node_pad(p):
+    return tuple(p) + (0,) * (3 - len(p))
+
+
+def _node_bump(p):
+    """부분 버전 p 가 덮는 구간의 배타 상한. () 는 상한 없음(None)."""
+    if not p:
+        return None
+    return _node_pad(p[:-1] + (p[-1] + 1,))
+
+
+def node_range(spec):
+    """engines.node 의 범위식 → 버전 튜플을 받는 판정 함수. 읽지 못하는 꼴(하이픈 범위·프리릴리스·태그)은 None — 지어내지 않는다."""
+    if not isinstance(spec, str) or not spec.strip() or len(spec) > 200:
+        return None
+    sets = []
+    for alt in spec.split('||'):
+        alt = re.sub(r'(>=|<=|>|<|=|\^|~)\s+', r'\1', alt.strip())
+        if ' - ' in alt:
+            return None
+        comps = []
+        for tok in alt.split() or ['*']:
+            m = re.match(r'^(>=|<=|>|<|=|\^|~)?(.*)$', tok)
+            op, p = m.group(1) or '', _node_partial(m.group(2))
+            if p is None:
+                return None
+            lo, hi = (0, 0, 0), None
+            if op in ('', '='):
+                lo, hi = _node_pad(p), _node_bump(p)
+            elif op == '>=':
+                lo = _node_pad(p)
+            elif op == '>':
+                lo = _node_bump(p) or (float('inf'),)
+            elif op == '<':
+                hi = _node_pad(p)
+            elif op == '<=':
+                hi = _node_bump(p)
+            elif op == '~':
+                lo, hi = _node_pad(p), _node_bump(p[:2])
+            else:   # ^ — 가장 왼쪽의 0 아닌 자리까지 고정
+                lo = _node_pad(p)
+                k = next((i for i, x in enumerate(p) if x), len(p) - 1)
+                hi = _node_bump(p[:k + 1])
+            comps.append((lo, hi))
+        sets.append(comps)
+    return lambda v: any(all(lo <= v and (hi is None or v < hi) for lo, hi in comps) for comps in sets)
+
+
+def node_requirement(root):
+    """체크아웃의 요구 node → {'source', 'required', 'kind': 'nvmrc'|'engines', …} 또는 None(요구 없음).
+    읽었지만 해석하지 못한 요구는 kind 'unparsed' 다."""
+    unparsed = None
+    try:
+        lines = [l.strip() for l in open(os.path.join(root, '.nvmrc'), encoding='utf-8', errors='replace').read(4096).splitlines()]
+        line = next((l for l in lines if l and not l.startswith('#')), '')
+        if line:
+            p = _node_partial(line)
+            if p:
+                return {'source': '.nvmrc', 'required': line[:40], 'kind': 'nvmrc', 'partial': p}
+            unparsed = {'source': '.nvmrc', 'required': line[:40], 'kind': 'unparsed'}
+    except OSError:
+        pass
+    try:
+        pkg = json.load(open(os.path.join(root, 'package.json'), encoding='utf-8'))
+        spec = ((pkg.get('engines') or {}) if isinstance(pkg, dict) else {}).get('node')
+    except Exception:
+        spec = None
+    if isinstance(spec, str) and spec.strip():
+        fn = node_range(spec)
+        if fn:
+            return {'source': 'package.json engines.node', 'required': spec.strip()[:40], 'kind': 'engines', 'range': fn}
+        unparsed = unparsed or {'source': 'package.json engines.node', 'required': spec.strip()[:40], 'kind': 'unparsed'}
+    return unparsed
+
+
+def node_installs(env):
+    """nvm 설치본 — {(major, minor, patch): bin 디렉터리}. $NVM_DIR 가 먼저, 그다음 ~/.nvm."""
+    out = {}
+    for base in (env.get('NVM_DIR'), os.path.join(os.path.expanduser('~'), '.nvm')):
+        d = os.path.join(base, 'versions', 'node') if base else None
+        try:
+            names = os.listdir(d) if d else []
+        except OSError:
+            continue
+        for n in names:
+            m = NODE_DIR_RE.match(n)
+            b = os.path.join(d, n, 'bin')
+            if m and os.access(os.path.join(b, 'node'), os.X_OK):
+                out.setdefault(tuple(int(x) for x in m.groups()), b)
+    return out
+
+
+def node_probe(env, bindir=None):
+    """그 PATH 에서 잡히는 node 의 버전 튜플. 없거나 못 읽으면 None."""
+    path = (bindir + os.pathsep if bindir else '') + env.get('PATH', '')
+    try:
+        p = subprocess.run(['node', '--version'], env={**env, 'PATH': path}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = NODE_DIR_RE.match((p.stdout or '').strip())
+    return tuple(int(x) for x in m.groups()) if m and p.returncode == 0 else None
+
+
+def node_select(root, env):
+    """(기록, bin 디렉터리 또는 None). 기록은 이름만 싣는다 — 경로·환경 값은 싣지 않는다.
+    basis: no-requirement · unparsed · path(셸 PATH 의 node 그대로) · nvm-exact · nvm-major(같은 major 의 최신) · nvm-range(engines 범위).
+    satisfied: 실제 node 가 요구를 채우는가(nvmrc 는 major 일치, engines 는 범위). 요구를 모르면 None.
+    셸 PATH 의 node 가 요구를 정확히 채우면 건드리지 않는다. 다음이 정확히 맞는 설치본, 다음이 major 만 맞는 PATH·설치본이다."""
+    req = node_requirement(root)
+    if not req:
+        return {'basis': 'no-requirement'}, None
+    rec = {'source': req['source'], 'required': req['required']}
+    cur = node_probe(env)
+    fmt = lambda v: 'v%d.%d.%d' % v if v else None
+    if req['kind'] == 'unparsed':
+        return {**rec, 'basis': 'unparsed', 'used': fmt(cur), 'satisfied': None}, None
+    inst = node_installs(env)
+    if req['kind'] == 'nvmrc':
+        p = req['partial']
+        exact = lambda v: v[:len(p)] == p
+        major = lambda v: v[0] == p[0]
+        steps = (('path', exact), ('nvm-exact', exact), ('path', major), ('nvm-major', major))
+        ok = major
+    else:
+        ok = req['range']
+        steps = (('path', ok), ('nvm-range', ok))
+    for basis, fn in steps:
+        if basis == 'path':
+            if cur and fn(cur):
+                return {**rec, 'basis': 'path', 'used': fmt(cur), 'satisfied': True}, None
+            continue
+        cands = [v for v in inst if fn(v)]
+        if cands:
+            # engines 범위는 채우는 가장 낮은 major 의 최신 — 선언된 하한에 가장 가까운 줄을 쓴다(>=22 에 홀수·최신 major 를 고르지 않는다)
+            v = max(c for c in cands if c[0] == min(x[0] for x in cands)) if basis == 'nvm-range' else max(cands)
+            got = node_probe(env, inst[v])
+            if got == v:
+                return {**rec, 'basis': basis, 'used': fmt(got), 'satisfied': True}, inst[v]
+    return {**rec, 'basis': 'path', 'used': fmt(cur), 'satisfied': bool(cur and ok(cur))}, None
+
+
 # scripts.test 앞의 환경 할당(`VAR=v jest …`·`cross-env VAR=v jest …`)을 러너 환경으로 옮긴다 — jest 를 직접 부르면 빠지는 값이다.
 #  반환 (env, status). status: no-prefix · ok · unparsed:<사유>. 셸 연산자·치환이 든 꼴은 옮기지 않고 사유만 남긴다(지어내지 않는다).
 ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
@@ -482,6 +648,7 @@ class Worker:
         self.cur_log = None    # 지금 판정 중인 검사의 로그 파일 이름 — 지적에 붙어 tests-failed 가 꼬리를 보인다
         self.procs = set()
         self.lock = threading.Lock()
+        self.node_bins = {}    # 체크아웃 경로 → 자식 PATH 앞에 둘 node bin (node_select)
 
     def add(self, rule, file, symbol, blocking, summary):
         # 같은 키(rule·file·symbol)의 두 번째 원인은 버리지 않고 summary 에 잇는다 — file 이 빈 not-verified 는 원인이
@@ -532,6 +699,9 @@ class Worker:
         env = {k: v for k, v in os.environ.items() if not child_env_drop(k)}
         for k, v in (env_extra or {}).items():
             env[k] = (env.get(k, '') + ' ' + v).strip() if k == 'NODE_OPTIONS' else v
+        nb = self.node_bins.get(cwd)
+        if nb:
+            env['PATH'] = nb + os.pathsep + env.get('PATH', '')
         t = time.time()
         with open(log, 'wb') as lf:
             p = subprocess.Popen(['/bin/bash', '-c', cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=lf,
@@ -704,6 +874,21 @@ class Worker:
         for p in (target, baseline, mut):
             if p:
                 self.link_node_modules(p)
+        # 체크아웃마다 요구 node 를 따로 정한다 — 대상과 기준선의 .nvmrc 가 다를 수 있다. 이름(버전·근거)만 결과에 싣는다.
+        cenv = {k: v for k, v in os.environ.items() if not child_env_drop(k)}
+        res['node'] = {}
+        for role, p in (('target', target), ('baseline', baseline), ('mutation', mut)):
+            if not p:
+                continue
+            rec, nb = node_select(p, cenv)
+            res['node'][role] = rec
+            if nb:
+                self.node_bins[p] = nb
+            if rec.get('satisfied') is False:
+                self.cur_log = None
+                self.add('not-verified', rec['source'].split()[0], f'node:{role}', False,
+                         f'환경 원인 — {role} 체크아웃의 요구 node({rec["source"]} {rec["required"]})와 실제 node({rec.get("used") or "없음"})가 다르고 '
+                         '맞는 nvm 설치본이 없다. 아래 실패가 있으면 이 node 로 돈 결과다 — 요구 버전을 설치한다(nvm install)')
         sub = lambda c, p: str(c).replace(self.token, shlex.quote(p))
         jobs = {}   # key → (role, cmd, cwd, env)
         files = [f for f in ((self.cls.get('selected') or {}).get('test-runner') or []) if isinstance(f, str)
@@ -1043,6 +1228,10 @@ def digest_text(d, nonce):
     tail = f'pf-tests-done nonce={nonce} status={st} exit={0 if st == "PASS" else 1} sha256={sha}'
     head = [f'run-tests nonce={nonce} status={st} runner={(r.get("runner") or {}).get("kind")}'
             + (f'({(r.get("runner") or {}).get("basis")})' if r.get('runner') else '')]
+    nd = [f'{k}={v.get("used")}({v.get("basis")}{"" if v.get("satisfied") is not False else ",MISMATCH " + str(v.get("required"))})'
+          for k, v in sorted((r.get('node') or {}).items()) if isinstance(v, dict) and v.get('basis') != 'no-requirement']
+    if nd:
+        head.append(('node: ' + ' '.join(nd))[:200])
     for s in r.get('suites') or []:
         head.append(f'suite {s.get("name")}: exit={s.get("exit")} {s.get("summary") or ""}'.rstrip()[:200])
     for k in ('eslint', 'convention', 'tsc', 'jest'):

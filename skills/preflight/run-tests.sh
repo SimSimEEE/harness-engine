@@ -31,6 +31,10 @@
 #
 # 환경: PF_TEST_DEADLINE(초, 양의 정수, 기본 1800) — 시작부터 이 시간이 지나면 남은 실행을 끝내고 not-verified FAIL. 형식이 틀리면 start 가 결과 디렉터리를 만들기 전에 거부한다.
 #   일꾼은 검사·회귀 명령에 호출자의 PF_*·CLAUDE_CONFIG_DIR·CLAUDE_HOME·CLAUDE_PLUGIN_ROOT·TOKEN/SECRET 세션 변수를 넘기지 않는다(result.json envDropped).
+#   node: 체크아웃(target·baseline·mutation 각각)의 `.nvmrc`(없거나 숫자 꼴이 아니면 `package.json` `engines.node`)가 요구하는 node 를 nvm 설치본
+#     (`$NVM_DIR/versions/node`, 그다음 `~/.nvm/versions/node`)에서 찾아 그 `bin` 을 자식 `PATH` 앞에 둔다 — 셸 `PATH` 의 node 가 이미 맞으면 그대로 둔다.
+#     맞는 설치본이 없으면 셸 `PATH` 그대로 돌리고 blocking 이 아닌 not-verified(환경 원인)와 요약의 `MISMATCH` 로 알린다. 설치는 하지 않는다.
+#     result.json `node.<role>` 에 `source`·`required`·`basis`·`used`·`satisfied` 가 남는다(이름만). 규칙은 DECISIONS.md 2026-12-28.
 #   PF_JEST_WORKERS(기본 2) — 회귀 러너가 jest 면 `--maxWorkers=<값>` 으로 넘긴다. 양의 정수 또는 `1%`~`100%`. 형식이 틀리면 start 가 결과 디렉터리를 만들기 전에 거부한다(exit 2).
 #     값은 start 가 meta.json 에 담아 일꾼이 그대로 쓴다(result.json `runner.maxWorkers`). jest 는 기본이 CPU 수-1 개 워커라 ts-jest 레포에서 메모리를 넘겼다.
 #   PF_JEST_LOCK(기본 ~/.cache/harness-engine/jest.lock — TMPDIR 과 무관해 세션끼리 공유된다) — 회귀 러너(target·baseline)는 이 파일에 flock 을 잡고 돈다. 같은 머신의 다른 게이트와 겹쳐 돌지 않는다.
